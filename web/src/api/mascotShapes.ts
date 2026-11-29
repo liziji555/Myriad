@@ -273,12 +273,12 @@ export function resolveMascotColor(
   color?: string | null,
   isMaster?: boolean,
 ): MascotColorDef {
+  if (isMaster) return MASCOT_COLORS[0]!;
   if (color) {
     const wanted = LEGACY_COLORS[color] ?? color;
     const exact = MASCOT_COLORS.find((item) => item.id === wanted);
     if (exact) return exact;
   }
-  if (isMaster) return MASCOT_COLORS[0]!;
   const h = hashSeed(`color:${id}`);
   return CHROMATIC_COLORS[h % CHROMATIC_COLORS.length]!;
 }

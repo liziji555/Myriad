@@ -164,7 +164,6 @@ export function BotMascot({
       ) : isMaster ? (
         <TaijiMascot
           state={canonicalState}
-          yin={colorDef.id === "black" ? undefined : colorDef.stops[1]}
           dark={isDark}
           small={size < 40}
         />

@@ -229,26 +229,27 @@ export function AvatarStudioModal({
                     </button>
                   ))}
                 </div>
+                <p className="sa-studio-section-label">选择颜色（11 色）</p>
+                <div className="sa-color-grid">
+                  {MASCOT_COLORS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="sa-color-swatch"
+                      title={item.label}
+                      aria-label={item.label}
+                      aria-pressed={color === item.id}
+                      style={{
+                        background: item.stops[1],
+                      }}
+                      onClick={() => setColor(item.id)}
+                    />
+                  ))}
+                </div>
               </>
             )}
 
-            <p className="sa-studio-section-label">{isMaster ? "选择阴半的颜色（12 色）" : "选择渐变配色（12 色）"}</p>
-            <div className="sa-color-grid">
-              {MASCOT_COLORS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="sa-color-swatch"
-                  title={item.label}
-                  aria-label={item.label}
-                  aria-pressed={color === item.id}
-                  style={{
-                    background: `linear-gradient(135deg, ${item.stops[0]}, ${item.stops[1]}, ${item.stops[2]})`,
-                  }}
-                  onClick={() => setColor(item.id)}
-                />
-              ))}
-            </div>
+            {isMaster && <p className="sa-links-hint">主控固定为黑白太极，可以上传图片替换。</p>}
           </>
         ) : (
           <div className="sa-upload-drop">
