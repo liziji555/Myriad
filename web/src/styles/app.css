@@ -5383,7 +5383,18 @@ button.sa-row:hover {
 
 /* ---- Bot 回复按 Markdown 画 ---------------------------------------------- */
 .sa-md {
+  min-width: 0;
+  max-width: 100%;
   white-space: normal;
+}
+/* 长代码行和宽表格在自己里面横向滚动，不把消息列撑宽。 */
+.sa-msg:has(> .sa-md),
+.sa-card:has(> .sa-md) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.sa-md-code,
+.sa-md-table {
+  min-width: 0;
 }
 .sa-md > * {
   margin: 0;

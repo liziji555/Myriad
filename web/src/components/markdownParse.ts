@@ -204,7 +204,7 @@ function parseLines(lines: string[]): Block[] {
           rows.push(head.map((_, column) => parseInline(cells[column] ?? "")));
           i += 1;
         }
-        blocks.push({ kind: "table", align, head: head.map(parseInline), rows });
+        blocks.push({ kind: "table", align, head: head.map((cell) => parseInline(cell)), rows });
         continue;
       }
     }

@@ -95,4 +95,34 @@ describe("parseMarkdown", () => {
     expect(list.items.map((item) => item.checked)).toEqual([true, false]);
     expect(blocks[1]?.kind).toBe("quote");
   });
+
+  it("表格后面紧跟的列表不算表格行", () => {
+    const blocks = parseMarkdown("| a | b |\n|---|---|\n| 1 | 2 |\n- 用 `x | y` 这种写法");
+    expect(blocks.map((block) => block.kind)).toEqual(["table", "list"]);
+  });
+
+  it("缩进的代码块去掉围栏的缩进", () => {
+    expect(parseMarkdown("  ```py\n  if x:\n      y()\n  ```")).toEqual([
+      { kind: "code", lang: "py", text: "if x:\n    y()" },
+    ]);
+  });
+});
+
+describe("链接", () => {
+  it("地址里成对的括号保留", () => {
+    expect(parseInline("[锈](https://en.wikipedia.org/wiki/Rust_(language))。")).toEqual([
+      {
+        kind: "link",
+        href: "https://en.wikipedia.org/wiki/Rust_(language)",
+        children: [{ kind: "text", text: "锈" }],
+      },
+      { kind: "text", text: "。" },
+    ]);
+  });
+
+  it("文字本身是网址时只有一个链接，指向括号里的地址", () => {
+    expect(parseInline("[https://a.b](https://c.d)")).toEqual([
+      { kind: "link", href: "https://c.d", children: [{ kind: "text", text: "https://a.b" }] },
+    ]);
+  });
 });
