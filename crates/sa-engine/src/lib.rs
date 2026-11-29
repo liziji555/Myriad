@@ -121,8 +121,8 @@ impl Engine {
                 harness_command: String::new(),
                 is_master: true,
                 role: "主控中枢".into(),
-                avatar_shape: "orb".into(),
-                avatar_color: "obsidian".into(),
+                avatar_shape: "kunpeng".into(),
+                avatar_color: "abyss".into(),
                 avatar_image: String::new(),
             };
             bots::insert(tx, &bot)?;
