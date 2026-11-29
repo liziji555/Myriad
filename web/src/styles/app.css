@@ -5402,9 +5402,6 @@ button.sa-row:hover {
 .sa-md > * + * {
   margin-top: 0.65em;
 }
-.sa-md > p:has(+ .sa-caret) {
-  display: inline;
-}
 .sa-md :is(li, blockquote) > * {
   margin: 0;
 }

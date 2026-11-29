@@ -2,7 +2,10 @@ import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { parseMarkdown, type Block, type Inline } from "./markdownParse";
 import { splitMentions } from "./mentions";
 
-function renderInlines(inlines: Inline[], mentions: readonly string[]): ReactNode {
+function renderInlines(
+  inlines: Inline[],
+  mentions: readonly string[],
+): ReactNode {
   return inlines.map((inline, index) => {
     switch (inline.kind) {
       case "text":
@@ -25,21 +28,40 @@ function renderInlines(inlines: Inline[], mentions: readonly string[]): ReactNod
         return <br key={index} />;
       case "link":
         return (
-          <a key={index} href={inline.href} target="_blank" rel="noreferrer noopener">
+          <a
+            key={index}
+            href={inline.href}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
             {renderInlines(inline.children, mentions)}
           </a>
         );
       case "strong":
-        return <strong key={index}>{renderInlines(inline.children, mentions)}</strong>;
+        return (
+          <strong key={index}>
+            {renderInlines(inline.children, mentions)}
+          </strong>
+        );
       case "em":
         return <em key={index}>{renderInlines(inline.children, mentions)}</em>;
       case "del":
-        return <del key={index}>{renderInlines(inline.children, mentions)}</del>;
+        return (
+          <del key={index}>{renderInlines(inline.children, mentions)}</del>
+        );
     }
   });
 }
 
-function CodeBlock({ lang, text }: { lang: string; text: string }) {
+function CodeBlock({
+  lang,
+  text,
+  tail,
+}: {
+  lang: string;
+  text: string;
+  tail?: ReactNode;
+}) {
   const [copied, setCopied] = useState(false);
   const copy = () => {
     void navigator.clipboard?.writeText(text).then(() => {
@@ -56,43 +78,90 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
         </button>
       </div>
       <pre>
-        <code>{text}</code>
+        <code>
+          {text}
+          {tail}
+        </code>
       </pre>
     </div>
   );
 }
 
-function renderBlocks(blocks: Block[], mentions: readonly string[]): ReactNode {
+/** `tail`（流式输出的光标）跟在最后一块的文字末尾，不另起一行。 */
+function renderBlocks(
+  blocks: Block[],
+  mentions: readonly string[],
+  tail?: ReactNode,
+): ReactNode {
+  if (blocks.length === 0) return tail;
   return blocks.map((block, index) => {
+    const end = index === blocks.length - 1 ? tail : undefined;
     switch (block.kind) {
       case "paragraph":
-        return <p key={index}>{renderInlines(block.inlines, mentions)}</p>;
+        return (
+          <p key={index}>
+            {renderInlines(block.inlines, mentions)}
+            {end}
+          </p>
+        );
       case "heading": {
-        const Tag = `h${Math.min(block.level + 2, 6)}` as "h3" | "h4" | "h5" | "h6";
+        const Tag = `h${Math.min(block.level + 2, 6)}` as
+          "h3" | "h4" | "h5" | "h6";
         return (
           <Tag key={index} data-level={block.level}>
             {renderInlines(block.inlines, mentions)}
+            {end}
           </Tag>
         );
       }
       case "code":
-        return <CodeBlock key={index} lang={block.lang} text={block.text} />;
+        return (
+          <CodeBlock
+            key={index}
+            lang={block.lang}
+            text={block.text}
+            tail={end}
+          />
+        );
       case "quote":
-        return <blockquote key={index}>{renderBlocks(block.blocks, mentions)}</blockquote>;
+        return (
+          <blockquote key={index}>
+            {renderBlocks(block.blocks, mentions, end)}
+          </blockquote>
+        );
       case "rule":
-        return <hr key={index} />;
+        return (
+          <Fragment key={index}>
+            <hr />
+            {end}
+          </Fragment>
+        );
       case "list": {
         const items = block.items.map((item, at) => {
           const only = item.blocks.length === 1 ? item.blocks[0] : undefined;
+          const itemEnd = at === block.items.length - 1 ? end : undefined;
           // 只有一段话的列表项不套 <p>，行距才紧。
           const body =
-            only?.kind === "paragraph"
-              ? renderInlines(only.inlines, mentions)
-              : renderBlocks(item.blocks, mentions);
+            only?.kind === "paragraph" ? (
+              <>
+                {renderInlines(only.inlines, mentions)}
+                {itemEnd}
+              </>
+            ) : (
+              renderBlocks(item.blocks, mentions, itemEnd)
+            );
           return (
-            <li key={at} data-task={item.checked === null ? undefined : item.checked}>
+            <li
+              key={at}
+              data-task={item.checked === null ? undefined : item.checked}
+            >
               {item.checked !== null && (
-                <input type="checkbox" checked={item.checked} readOnly disabled />
+                <input
+                  type="checkbox"
+                  checked={item.checked}
+                  readOnly
+                  disabled
+                />
               )}
               {body}
             </li>
@@ -108,30 +177,41 @@ function renderBlocks(blocks: Block[], mentions: readonly string[]): ReactNode {
       }
       case "table":
         return (
-          <div key={index} className="sa-md-table">
-            <table>
-              <thead>
-                <tr>
-                  {block.head.map((cell, at) => (
-                    <th key={at} style={{ textAlign: block.align[at] ?? undefined }}>
-                      {renderInlines(cell, mentions)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {block.rows.map((row, at) => (
-                  <tr key={at}>
-                    {row.map((cell, column) => (
-                      <td key={column} style={{ textAlign: block.align[column] ?? undefined }}>
+          <Fragment key={index}>
+            <div className="sa-md-table">
+              <table>
+                <thead>
+                  <tr>
+                    {block.head.map((cell, at) => (
+                      <th
+                        key={at}
+                        style={{ textAlign: block.align[at] ?? undefined }}
+                      >
                         {renderInlines(cell, mentions)}
-                      </td>
+                      </th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, at) => (
+                    <tr key={at}>
+                      {row.map((cell, column) => (
+                        <td
+                          key={column}
+                          style={{
+                            textAlign: block.align[column] ?? undefined,
+                          }}
+                        >
+                          {renderInlines(cell, mentions)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {end}
+          </Fragment>
         );
     }
   });
@@ -152,8 +232,7 @@ export function Markdown({ content, mentions = NO_MENTIONS, tail }: Props) {
   const blocks = useMemo(() => parseMarkdown(content), [content]);
   return (
     <div className="sa-msg-body sa-md">
-      {renderBlocks(blocks, mentions)}
-      {tail}
+      {renderBlocks(blocks, mentions, tail)}
     </div>
   );
 }
