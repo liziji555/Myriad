@@ -5547,7 +5547,7 @@ button.sa-row:hover {
   overflow-y: auto;
 }
 /* 菜单会伸到左栏外面（窄条时尤其），要盖在中间画布上面。 */
-.sa-sidebar:has(.sa-settings-menu) {
+.sa-shell .sa-sidebar:has(.sa-settings-menu) {
   z-index: 40;
   overflow: visible;
 }
