@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { connectionLabel, type DesktopState } from "../api/desktop";
 import type { GlobalBotSignal, Presence, PresenceState } from "../api/presence";
 import type { Bot, BotId, Harness, Room, RoomId } from "../api/types";
@@ -124,12 +124,13 @@ export function Sidebar({
   const [orderMode, setOrderMode] = useState<ListOrderMode>(loadOrderMode);
   const narrow = docked && collapsed;
   const [menuOpen, setMenuOpen] = useState(false);
-  const footRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (!menuOpen) return;
     const onDown = (event: PointerEvent) => {
-      if (!footRef.current?.contains(event.target as Node)) setMenuOpen(false);
+      // 底栏里别的按钮（版本号、连接）也算外面：点了它们菜单要收起。
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target?.closest(".sa-settings-menu, .sa-settings-button")) setMenuOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMenuOpen(false);
@@ -447,7 +448,7 @@ export function Sidebar({
 
       </div>
 
-      <footer className="sa-sidebar-foot" ref={footRef}>
+      <footer className="sa-sidebar-foot">
         {menuOpen && (
           <ul className="sa-settings-menu" role="menu" aria-label="设置">
             {NAV.map((item) => (
