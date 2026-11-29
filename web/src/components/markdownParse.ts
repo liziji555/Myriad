@@ -218,7 +218,7 @@ function parseLines(lines: string[]): Block[] {
 
 const WORD = /[\p{L}\p{N}]/u;
 
-export function parseInline(source: string): Inline[] {
+export function parseInline(source: string, inLink = false): Inline[] {
   const out: Inline[] = [];
   let text = "";
   const flush = () => {
@@ -261,7 +261,7 @@ export function parseInline(source: string): Inline[] {
       i += run;
       continue;
     }
-    if (ch === "[") {
+    if (ch === "[" && !inLink) {
       const close = matchBracket(source, i);
       if (close > 0 && source[close + 1] === "(") {
         const end = matchParen(source, close + 1);
@@ -269,14 +269,14 @@ export function parseInline(source: string): Inline[] {
           const href = safeHref(source.slice(close + 2, end).split(/\s+/)[0] ?? "");
           if (href) {
             flush();
-            out.push({ kind: "link", href, children: parseInline(source.slice(i + 1, close)) });
+            out.push({ kind: "link", href, children: parseInline(source.slice(i + 1, close), true) });
             i = end + 1;
             continue;
           }
         }
       }
     }
-    if (ch === "h" && /^https?:\/\//.test(source.slice(i, i + 8)) && !WORD.test(source[i - 1] ?? "")) {
+    if (!inLink && ch === "h" && /^https?:\/\//.test(source.slice(i, i + 8)) && !WORD.test(source[i - 1] ?? "")) {
       const match = /^https?:\/\/[^\s<>"'`，。；、！？）】》]+/.exec(source.slice(i));
       if (match) {
         const href = match[0].replace(/[.,;:!?)\]*_~]+$/, "");
@@ -315,7 +315,7 @@ export function parseInline(source: string): Inline[] {
           flush();
           out.push({
             kind: ch === "~" ? "del" : size === 2 ? "strong" : "em",
-            children: parseInline(inner),
+            children: parseInline(inner, inLink),
           });
           i = end + size;
           continue;
