@@ -111,13 +111,26 @@ export function StageBar({
           ) : null}
           <h1 className="sa-room-title">{room?.name ?? "主控对话"}</h1>
           {roomBadge && <span className="sa-tag">{roomBadge}</span>}
-          {singleRow && singleRow.state !== "idle" && singleRow.state !== "off" && (
-            <span className="sa-island-status">{singleRow.text}</span>
-          )}
           {waitingCount > 0 && <span className="sa-island-alert">{waitingCount} 待处理</span>}
           <span className="sa-island-arrow" aria-hidden="true">
             →
           </span>
+        </button>
+      )}
+      {docked && singleRow && singleRow.state !== "idle" && singleRow.state !== "off" && (
+        <button
+          type="button"
+          className="sa-island-status"
+          data-state={singleRow.state}
+          disabled={!(singleRow.messageId || singleRow.taskId)}
+          title={
+            singleRow.messageId || singleRow.taskId
+              ? `${singleRow.text}（点一下去看）`
+              : singleRow.text
+          }
+          onClick={() => onPick(singleRow)}
+        >
+          {singleRow.text}
         </button>
       )}
 

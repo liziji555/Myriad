@@ -5541,16 +5541,47 @@ button.sa-row:hover {
   border-radius: var(--sa-radius-md);
   background: var(--sa-bg-raised, var(--sa-bg));
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  /* 窗口矮的时候在自己里面滚动，不顶出屏幕。 */
+  max-height: calc(100vh - 72px);
+  max-height: calc(100dvh - 72px);
+  overflow-y: auto;
+}
+/* 菜单会伸到左栏外面（窄条时尤其），要盖在中间画布上面。 */
+.sa-sidebar:has(.sa-settings-menu) {
+  z-index: 40;
+}
+.sa-shell:not([data-rooms="open"]) .sa-sidebar:has(.sa-settings-menu) {
+  position: relative;
+}
+.sa-sidebar[data-collapsed="true"] .sa-settings-menu .sa-row-label {
+  display: inline;
 }
 .sa-sidebar[data-collapsed="true"] .sa-settings-menu .sa-row {
   justify-content: flex-start;
   padding: 0 var(--sa-space-2);
 }
+.sa-island-pill {
+  flex: none;
+}
 .sa-island-status {
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 360px;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font: inherit;
   font-size: var(--sa-text-xs);
   color: var(--sa-fg-muted);
+  text-align: left;
+  cursor: pointer;
+}
+.sa-island-status:disabled {
+  cursor: default;
+}
+.sa-island-status:not(:disabled):hover {
+  color: var(--sa-fg);
 }
