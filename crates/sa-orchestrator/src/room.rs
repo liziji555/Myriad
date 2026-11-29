@@ -3,6 +3,7 @@
 use crate::agent::AgentTool;
 use crate::ask::AskBotTool;
 use crate::episode::Job;
+use crate::handoff_tool::{ReadTeamActivityTool, SendToBotTool};
 use crate::manage_bots::{CreateBotTool, CreateRoomTool, UpdateBotTool};
 use crate::work::CreateTaskTool;
 use crate::{render_prompt, router, RoomLink, Shared};
@@ -138,12 +139,12 @@ pub(crate) async fn run(shared: Arc<Shared>, room_id: RoomId, link: Arc<RoomLink
         tokio::select! {
             _ = link.wake.notified() => {}
             Some(done) = lanes.join_next(), if !lanes.is_empty() => {
-                finished(&room_id, &link, &sessions, &mut owed, done).await;
+                finished(&shared, &room_id, &link, &sessions, &mut owed, done).await;
             }
             _ = shared.shutdown.cancelled() => {
                 // 等正在说的都收好尾（标成中断）再走。
                 while let Some(done) = lanes.join_next().await {
-                    finished(&room_id, &link, &sessions, &mut owed, done).await;
+                    finished(&shared, &room_id, &link, &sessions, &mut owed, done).await;
                 }
                 // 人点了停止又马上关掉：还没记进会话记录的停止现在记上，重启之后才不会再答。
                 if !link.dismissals.lock().unwrap().is_empty() {
@@ -193,6 +194,7 @@ pub(crate) async fn run(shared: Arc<Shared>, room_id: RoomId, link: Arc<RoomLink
 
 /// 一个 Bot 说完了（或被停下、出错）：腾出它的道；它该看的人类消息还没看到，就让它再说一轮。
 async fn finished(
+    shared: &Arc<Shared>,
     room_id: &RoomId,
     link: &RoomLink,
     sessions: &Sessions,
@@ -216,7 +218,9 @@ async fn finished(
     link.lanes.lock().unwrap().retain(|(id, _)| id != &bot_id);
     link.speaking.lock().unwrap().retain(|id| id != &bot_id);
     // 主 Agent 派出去的成员做完了（做成、出错都算）：结果交回给它。
-    link.episode().settle(&bot_id, reply, for_lead);
+    link.episode().settle(&bot_id, reply.clone(), for_lead);
+    // 交给它在这里做的跨房间委派：记下结果、往上汇报，被停下就级联取消。
+    settle_handoffs(shared, room_id, sessions, &bot_id, reply, &result).await;
     match &result {
         Ok(()) => {}
         Err(error) if error.ends_with(STOPPED) => {
@@ -256,6 +260,41 @@ async fn finished(
     if !unseen.is_empty() {
         link.episode().push(Job::new(bot_id, 0).replying(unseen));
     }
+}
+
+/// 一轮结束时收尾交给这个 Bot 在这个房间里做的委派：它这一轮有没有看到要看的那条，由会话记录说了算。
+async fn settle_handoffs(
+    shared: &Arc<Shared>,
+    room_id: &RoomId,
+    sessions: &Sessions,
+    bot_id: &BotId,
+    reply: Option<MessageId>,
+    result: &Result<(), String>,
+) {
+    let (engine, room, bot) = (shared.engine.clone(), room_id.clone(), bot_id.clone());
+    let open = match db(move || engine.open_handoffs_for(&room, &bot)).await {
+        Ok(open) => open,
+        Err(error) => {
+            tracing::warn!(room = %room_id, "查不到交给它的委派：{error}");
+            return;
+        }
+    };
+    if open.is_empty() {
+        return;
+    }
+    let open = match sessions.get(bot_id) {
+        Some(session) => {
+            let session = session.lock().await;
+            open.into_iter()
+                .map(|(handoff, seq)| (handoff, session.seen(seq)))
+                .collect()
+        }
+        None => open
+            .into_iter()
+            .map(|(handoff, _)| (handoff, false))
+            .collect(),
+    };
+    crate::handoff_tool::settle(shared, open, reply, result).await;
 }
 
 /// 房间和里面没停用的 Bot，按进房间的先后排。
@@ -341,7 +380,10 @@ async fn work(
             if message.kind == MessageKind::Routine && message.created_at < shared.started_at {
                 continue;
             }
-            let targeted = matches!(message.kind, MessageKind::Routine | MessageKind::Event);
+            let targeted = matches!(
+                message.kind,
+                MessageKind::Routine | MessageKind::Event | MessageKind::Handoff
+            );
             let Some(target) = message.mentions.first().filter(|_| targeted) else {
                 continue;
             };
@@ -523,7 +565,9 @@ async fn owe_unread(
         // 人点名的话也一样：点了两个，人只停了其中一个，另一个还排着。
         // 没做完的定时任务由调度器重做，这里再补一次就做了两遍。
         let targets = match message.kind {
-            MessageKind::Event => &message.mentions[..message.mentions.len().min(1)],
+            MessageKind::Event | MessageKind::Handoff => {
+                &message.mentions[..message.mentions.len().min(1)]
+            }
             MessageKind::Chat if Some(message.seq) == last_chat => &message.mentions[..],
             _ => continue,
         };
@@ -1028,6 +1072,9 @@ async fn turn(
                 }
                 // 中枢主控独享建队与建房工具（借鉴 DS-Bot 三级治理）；普通 Bot 只能参与协作与向队友派活。
                 if bot.is_master {
+                    tools.register(ReadTeamActivityTool {
+                        shared: shared.clone(),
+                    });
                     tools.register(CreateBotTool {
                         shared: shared.clone(),
                         room_id: room_id.clone(),
@@ -1048,6 +1095,13 @@ async fn turn(
                     from: bot.clone(),
                     hop: live_hop.clone(),
                     blind: job.blind,
+                    said_in: draft.id.clone(),
+                });
+                // 跨房间派活：交给任意一个 Bot，做完结果自动交回（见 handoff_tool）。
+                tools.register(SendToBotTool {
+                    shared: shared.clone(),
+                    room_id: room_id.clone(),
+                    from: bot.clone(),
                     said_in: draft.id.clone(),
                 });
                 tools
@@ -2028,6 +2082,27 @@ impl RoomInbox {
             let mine = matches!(&message.sender, Sender::Bot { bot_id } if bot_id == &self.bot_id);
             match message.kind {
                 MessageKind::Chat => {}
+                // 跨房间委派的委派单和结果汇报只交给点到的那个 Bot。
+                MessageKind::Handoff if message.mentions.first() != Some(&self.bot_id) => {
+                    if message.seq > handled {
+                        skipped_undispatched_user = true;
+                    }
+                    see(message.seq, waiting, &mut next_last_seq, &mut next_ahead);
+                    continue;
+                }
+                MessageKind::Handoff => {
+                    // 不在运行中插话：做完手上这一轮再接，结果才对得上是哪一轮做的。
+                    if only_local_chat {
+                        return None;
+                    }
+                    see(message.seq, waiting, &mut next_last_seq, &mut next_ahead);
+                    inputs.push(UserInput {
+                        content: self.handoff_input(&message).await,
+                        message_id: Some(message.id.to_string()),
+                        message_seq: Some(message.seq),
+                    });
+                    continue;
+                }
                 // 定时任务只交给负责它的那个 Bot，别的 Bot 不用看。
                 // 外面来的事也一样：只交给指定的那个 Bot，没指定的谁都不用看。
                 MessageKind::Routine | MessageKind::Event
@@ -2229,6 +2304,41 @@ impl RoomInbox {
             inputs,
             renew_events,
         })
+    }
+
+    /// 委派单交给接手 Bot 时的样子：谁派的、做完怎么交回。结果汇报原样给。
+    async fn handoff_input(&self, message: &Message) -> String {
+        let engine = self.shared.engine.clone();
+        let id = message.id.clone();
+        let handoff = db(move || engine.handoff_by_target_message(&id))
+            .await
+            .ok()
+            .flatten();
+        let Some(handoff) = handoff else {
+            return message.content.clone();
+        };
+        let from = match self.names.get(&handoff.from_bot_id) {
+            Some(name) => name.clone(),
+            None => {
+                let engine = self.shared.engine.clone();
+                let from = handoff.from_bot_id.clone();
+                db(move || engine.get_bot(&from))
+                    .await
+                    .map_or_else(|_| "另一个 Bot".to_string(), |bot| bot.name)
+            }
+        };
+        let back = match handoff.mode {
+            sa_protocol::HandoffMode::Wait => format!(
+                "做完直接回复结果：你这一轮最后的回复会作为结果自动交回给「{from}」，不用再去找它。"
+            ),
+            sa_protocol::HandoffMode::FireAndForget => {
+                format!("「{from}」不等结果，做完按需要告诉用户即可。")
+            }
+        };
+        format!(
+            "【「{from}」用 send_to_bot 委派给你的活（委派单 {}）】\n{}\n\n（{back}需要别的 Bot 帮忙可以继续用 send_to_bot 派活，结果交回来后再汇总。）",
+            handoff.id, message.content
+        )
     }
 
     fn apply_scan(&mut self, scan: InboxScan) -> Vec<UserInput> {

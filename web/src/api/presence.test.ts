@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RoomChat } from "./chat";
-import { speakersOf, presenceOf, presenceSummary } from "./presence";
-import type { Bot, Message, Task, ToolStep } from "./types";
+import { globalBotSignalsOf, speakersOf, presenceOf, presenceSummary } from "./presence";
+import type { Bot, BotHandoff, Message, Task, ToolStep } from "./types";
 
 const ROOM = "room_1";
 const bot = (n: number, patch: Partial<Bot> = {}): Bot =>
@@ -152,5 +152,67 @@ describe("speakersOf", () => {
     expect(speakersOf({ ...base, speaking: "bot_1", speakers: ["bot_1", "bot_2"] })).toEqual(["bot_1", "bot_2"]);
     expect(speakersOf({ ...base, speaking: "bot_1" } as never)).toEqual(["bot_1"]);
     expect(speakersOf(undefined)).toEqual([]);
+  });
+});
+
+describe("globalBotSignalsOf 与跨房间委派", () => {
+  const handoff = (patch: Partial<BotHandoff> = {}): BotHandoff => ({
+    id: "hnd_1",
+    root_id: "hnd_1",
+    parent_handoff_id: null,
+    origin_room_id: "room_m",
+    target_room_id: "room_c",
+    from_bot_id: "bot_1",
+    to_bot_id: "bot_2",
+    origin_message_id: null,
+    target_message_id: null,
+    prompt: "把登录页的 bug 修掉，顺便补测试",
+    mode: "wait",
+    state: "running",
+    result_summary: "",
+    error: "",
+    depth: 1,
+    created_at: 1,
+    updated_at: 1,
+    completed_at: null,
+    ...patch,
+  });
+  const team = [bot(1, { name: "主控" }), bot(2, { name: "Coder" })];
+
+  it("接手的在干活、可以取消委派；派活的在等回报", () => {
+    const signals = globalBotSignalsOf(team, {}, {}, {}, [handoff()]);
+    expect(signals.bot_2).toMatchObject({
+      mascotState: "working",
+      roomId: "room_c",
+      stopTarget: { kind: "handoff", handoffId: "hnd_1", roomId: "room_c" },
+      stopLabel: "取消这件委派",
+    });
+    expect(signals.bot_2!.text).toContain("处理「主控」的委派");
+    expect(signals.bot_1).toMatchObject({ mascotState: "sending", roomId: "room_m" });
+    expect(signals.bot_1!.text).toBe("等 Coder 回报（1 件委派）");
+  });
+
+  it("接手的又派出子委派时显示在等子 Bot 回报", () => {
+    const signals = globalBotSignalsOf(team, {}, {}, {}, [handoff({ state: "waiting" })]);
+    expect(signals.bot_2!.mascotState).toBe("sending");
+    expect(signals.bot_2!.text).toContain("等子 Bot 回报");
+  });
+
+  it("结束了的、不等结果的委派不让派活的一直等", () => {
+    const done = globalBotSignalsOf(team, {}, {}, {}, [handoff({ state: "done" })]);
+    expect(done.bot_1!.mascotState).toBe("idle");
+    expect(done.bot_2!.mascotState).toBe("idle");
+    const fire = globalBotSignalsOf(team, {}, {}, {}, [handoff({ mode: "fire_and_forget" })]);
+    expect(fire.bot_1!.mascotState).toBe("idle");
+    expect(fire.bot_2!.mascotState).toBe("working");
+  });
+
+  it("需要人批准的仍然比委派更靠前", () => {
+    const waiting = message(9, {
+      sender: { kind: "bot", bot_id: "bot_2" },
+      steps: [{ ...step("waiting", "执行 rm"), approval: undefined }],
+    });
+    const signals = globalBotSignalsOf(team, { room_c: chat([waiting]) }, {}, {}, [handoff()]);
+    expect(signals.bot_2!.mascotState).toBe("waiting");
   });
 });

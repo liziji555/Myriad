@@ -1,6 +1,6 @@
 use crate::{
-    ApprovalId, ArtifactId, BotId, LinkId, MessageId, Millis, NoticeId, QueuedId, RoomId,
-    RoutineId, RuleId, RunId, TaskId,
+    ApprovalId, ArtifactId, BotId, HandoffId, LinkId, MessageId, Millis, NoticeId, QueuedId,
+    RoomId, RoutineId, RuleId, RunId, TaskId,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -401,6 +401,9 @@ pub enum MessageKind {
     /// 外面发生的事（GitHub 上新开了 issue、有人评论、CI 跑完了）：内容是给人看的一句话加原文，
     /// `mentions` 是该看这件事的 Bot；空着就只是摆在时间线上，没有 Bot 接。
     Event,
+    /// 跨房间委派（`send_to_bot`）：发给接手 Bot 的委派单，或子任务都结束后交回发起方的汇报。
+    /// 发送者是派活（或交回结果）的 Bot，`mentions` 的第一个是要接手看的那个 Bot。
+    Handoff,
 }
 
 str_enum!(MessageKind {
@@ -410,6 +413,7 @@ str_enum!(MessageKind {
     Delivery => "delivery",
     Routine => "routine",
     Event => "event",
+    Handoff => "handoff",
 });
 
 /// 房间之外的地方。
@@ -732,6 +736,120 @@ pub struct Run {
     pub ended_at: Option<Millis>,
     pub report: Option<Report>,
     pub error: Option<String>,
+}
+
+/// 一件跨房间委派现在走到哪了。
+///
+/// ```text
+/// running ──┬→ waiting（它又派出了要等结果的子委派）──→ running（子委派都结束，结果交回来了）
+///           ├→ done / failed
+///           └→ cancelled（人取消、人停下接手的 Bot，或者上级委派被取消）
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HandoffState {
+    /// 建好了，委派单还没投出去。
+    Pending,
+    /// 接手的 Bot 在做（或排着队要做）。
+    Running,
+    /// 接手的 Bot 又派出了要等结果的子委派，在等它们做完。
+    Waiting,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+str_enum!(HandoffState {
+    Pending => "pending",
+    Running => "running",
+    Waiting => "waiting",
+    Done => "done",
+    Failed => "failed",
+    Cancelled => "cancelled",
+});
+
+impl HandoffState {
+    /// 已经结束，不会再动了。
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// 派活的人要不要等结果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HandoffMode {
+    /// 做完之后把结果交回给派活的 Bot，并叫醒它接着做。
+    #[default]
+    Wait,
+    /// 派出去就不管了，做完也不交回。
+    FireAndForget,
+}
+
+str_enum!(HandoffMode {
+    Wait => "wait",
+    FireAndForget => "fire_and_forget",
+});
+
+/// 一件 Bot 之间的跨房间委派：协作树上的一个节点。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BotHandoff {
+    pub id: HandoffId,
+    /// 整棵协作树的根。根节点就是它自己。
+    pub root_id: HandoffId,
+    /// 派活的 Bot 当时正在处理的那件委派。顶层的没有。
+    pub parent_handoff_id: Option<HandoffId>,
+    /// 在哪个房间里派的活。
+    pub origin_room_id: RoomId,
+    /// 在哪个房间里干活（默认是接手 Bot 的 1v1 房间）。
+    pub target_room_id: RoomId,
+    pub from_bot_id: BotId,
+    pub to_bot_id: BotId,
+    /// 派活时所在的那条回复。
+    pub origin_message_id: Option<MessageId>,
+    /// 投到接手房间里的那条委派单。
+    pub target_message_id: Option<MessageId>,
+    /// 要做什么。
+    pub prompt: String,
+    pub mode: HandoffMode,
+    pub state: HandoffState,
+    /// 做完时的结果（接手 Bot 最后一条回复，截短过）。
+    pub result_summary: String,
+    /// 失败或取消的原因。
+    pub error: String,
+    /// 在协作树里第几层，顶层是 1。
+    pub depth: u32,
+    #[ts(type = "number")]
+    pub created_at: Millis,
+    #[ts(type = "number")]
+    pub updated_at: Millis,
+    #[ts(type = "number | null")]
+    pub completed_at: Option<Millis>,
+}
+
+/// 一个 Bot 此刻的忙闲（主控派活前用 `read_team_activity` 看）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BotWorkloadSnapshot {
+    pub bot_id: BotId,
+    pub name: String,
+    pub role: String,
+    pub harness: Harness,
+    pub enabled: bool,
+    pub is_master: bool,
+    /// 正在哪些房间里说话。
+    pub speaking_rooms: Vec<RoomId>,
+    /// 在哪些房间里排着队。
+    pub queued_rooms: Vec<RoomId>,
+    /// 交给它、还没结束的委派有几件。
+    pub handoffs_assigned: u32,
+    /// 它派出去、还没结束的委派有几件。
+    pub handoffs_delegated: u32,
+    /// 它负责、正在做的任务有几个。
+    pub working_tasks: u32,
 }
 
 /// 房间里现在谁在说话、谁在排队。没有人说话、没有人排队、也不在挑人，表示这一轮交流结束了。

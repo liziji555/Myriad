@@ -9,8 +9,10 @@ import type {
   Share,
   AuditPage,
   Bot,
+  BotHandoff,
   BotId,
   CreateBotRequest,
+  HandoffId,
   CreateRoomRequest,
   CreateLinkRequest,
   CreateRoutineRequest,
@@ -179,6 +181,18 @@ export const api = {
   listNotices: () => request<Notice[]>("/api/notices"),
   dismissNotice: (id: NoticeId) =>
     postJson<Notice>(`/api/notices/${encodeURIComponent(id)}/dismiss`, {}),
+  /** Bot 之间的跨房间委派，最新的在前。可按房间（派活或干活的）筛、只看没结束的。 */
+  listHandoffs: (query: { roomId?: RoomId; activeOnly?: boolean; limit?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (query.roomId) params.set("room_id", query.roomId);
+    if (query.activeOnly) params.set("active_only", "true");
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    const search = params.toString();
+    return request<BotHandoff[]>(`/api/handoffs${search ? `?${search}` : ""}`);
+  },
+  /** 取消一件委派和它下面还没结束的子委派，正在做的 Bot 会停下。 */
+  cancelHandoff: (id: HandoffId) =>
+    postJson<BotHandoff>(`/api/handoffs/${encodeURIComponent(id)}/cancel`, {}),
   listRoutines: () => request<Routine[]>("/api/routines"),
   createRoutine: (body: CreateRoutineRequest) => postJson<Routine>("/api/routines", body),
   updateRoutine: (id: RoutineId, body: UpdateRoutineRequest) =>
