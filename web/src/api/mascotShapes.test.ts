@@ -31,21 +31,21 @@ function fakeBot(overrides: Partial<Bot> = {}): Bot {
 }
 
 describe("mascotShapes", () => {
-  it("resolves master defaults to orb + obsidian and sub-bots deterministically", () => {
+  it("resolves master defaults to blob + black and sub-bots deterministically", () => {
     const masterShape = resolveMascotShape("b-master", "", true);
     const masterColor = resolveMascotColor("b-master", "", true);
-    expect(masterShape.id).toBe("orb");
-    expect(masterColor.id).toBe("obsidian");
+    expect(masterShape.id).toBe("blob");
+    expect(masterColor.id).toBe("black");
 
     const subColor1 = resolveMascotColor("b-sub-1", "", false);
     const subColor2 = resolveMascotColor("b-sub-1", "", false);
     expect(subColor1.id).toBe(subColor2.id);
-    expect(subColor1.id).not.toBe("obsidian");
+    expect(subColor1.id).not.toBe("black");
 
-    expect(resolveMascotShape("b-sub-1", "cat", false).id).toBe("cat");
-    expect(resolveMascotColor("b-sub-1", "aurora", false).id).toBe("aurora");
-    expect(MASCOT_SHAPES.length).toBe(12);
-    expect(MASCOT_COLORS.length).toBe(12);
+    expect(resolveMascotShape("b-sub-1", "cat", false).id).toBe("cloud");
+    expect(resolveMascotColor("b-sub-1", "aurora", false).id).toBe("blue");
+    expect(MASCOT_SHAPES.length).toBe(8);
+    expect(MASCOT_COLORS.length).toBe(11);
   });
 
   it("maps tool names and presence states into granular mascot animations", () => {

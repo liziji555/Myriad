@@ -69,7 +69,7 @@ interface Props {
 }
 
 /**
- * 形象工作室弹窗：支持自由切换 12 种自建动态角色造型 × 12 种渐变配色，
+ * 形象工作室弹窗：支持自由切换 8 种造型 × 11 种颜色，
  * 实时切换 9 种生命态预览，或上传自定义图片头像。
  */
 export function AvatarStudioModal({
@@ -207,7 +207,7 @@ export function AvatarStudioModal({
           <>
             {!isMaster && (
               <>
-                <p className="sa-studio-section-label">选择造型（12 款）</p>
+                <p className="sa-studio-section-label">选择造型（8 款）</p>
                 <div className="sa-shape-grid">
                   {MASCOT_SHAPES.map((item) => (
                     <button

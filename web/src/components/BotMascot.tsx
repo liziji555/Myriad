@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   mascotStateFromPresence,
   mascotTimingFor,
@@ -31,7 +31,7 @@ export interface BotMascotProps {
 }
 
 /**
- * Myriad 自建参数化动态角色模型（Grok Bot 风格 12 种立体造型 × 12 种渐变 + 完整生命态动效）。
+ * 子 Bot 形象：8 种造型 × 11 种纯色，带各状态的动作。
  * 支持：空闲呼吸/随机眨眼/眼神追踪、思考歪头眯眼、搜索扫视、按造型工作编舞、派活前冲、
  * 等待审批跳动、完成欢呼 ^ ^、报错摇头 > <、停止/停用平静闭眼休眠。
  */
@@ -50,7 +50,6 @@ export function BotMascot({
   showBadge = true,
   className,
 }: BotMascotProps) {
-  const uid = useId().replace(/:/g, "");
   const rootRef = useRef<HTMLSpanElement>(null);
   const [poked, setPoked] = useState(false);
   const [isDark, setIsDark] = useState(() =>
@@ -122,9 +121,6 @@ export function BotMascot({
   const stops = isDark && colorDef.darkStops ? colorDef.darkStops : colorDef.stops;
   const eyeFill = isDark ? colorDef.eyeDark : colorDef.eyeLight;
   const eyeY = 104 + (shapeDef.eyeOffsetY ?? 0);
-  const gradId = `sa-g-${uid}`;
-  const sheenId = `sa-s-${uid}`;
-  const shadowId = `sa-d-${uid}`;
 
   const style: CSSProperties = {
     "--sa-mascot-size": `${size}px`,
@@ -168,7 +164,7 @@ export function BotMascot({
       ) : isMaster ? (
         <TaijiMascot
           state={canonicalState}
-          yin={colorDef.id === "obsidian" ? undefined : colorDef.stops[1]}
+          yin={colorDef.id === "black" ? undefined : colorDef.stops[1]}
           dark={isDark}
           small={size < 40}
         />
@@ -179,29 +175,8 @@ export function BotMascot({
           role="presentation"
           focusable="false"
         >
-          <defs>
-            <linearGradient id={gradId} x1="18%" y1="10%" x2="86%" y2="92%">
-              <stop offset="0%" stopColor={stops[0]} />
-              <stop offset="52%" stopColor={stops[1]} />
-              <stop offset="100%" stopColor={stops[2]} />
-            </linearGradient>
-            <radialGradient id={sheenId} cx="32%" cy="24%" r="58%">
-              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.42" />
-              <stop offset="55%" stopColor="#ffffff" stopOpacity="0.06" />
-              <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id={shadowId} cx="68%" cy="78%" r="64%">
-              <stop offset="0%" stopColor="#000000" stopOpacity="0.24" />
-              <stop offset="60%" stopColor="#000000" stopOpacity="0.04" />
-              <stop offset="100%" stopColor="#000000" stopOpacity="0" />
-            </radialGradient>
-          </defs>
-
           <g className="sa-mascot-body">
-            {/* 立体造型本体 + 顶部高光 + 底部体积阴影 */}
-            <path d={shapeDef.path} fill={`url(#${gradId})`} />
-            <path d={shapeDef.path} fill={`url(#${sheenId})`} />
-            <path d={shapeDef.path} fill={`url(#${shadowId})`} />
+            <path d={shapeDef.path} fill={stops[1]} />
 
             {/* 完成态星光微粒 */}
             <g className="sa-mascot-sparkles" fill={stops[0]}>

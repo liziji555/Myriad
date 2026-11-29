@@ -34,8 +34,8 @@ const PRESETS: readonly {
     role: "界面与交互",
     persona: "负责界面设计、React/TypeScript 组件实现与交互细节打磨，注重视觉整洁与响应式体验。",
     tier: "strong",
-    shape: "cat",
-    color: "aurora",
+    shape: "cloud",
+    color: "blue",
   },
   {
     name: "后端工匠",
@@ -43,22 +43,22 @@ const PRESETS: readonly {
     persona: "负责服务端架构、API 设计、并发安全与单元测试，修改后主动运行验证。",
     tier: "strong",
     shape: "hex",
-    color: "cobalt",
+    color: "blue",
   },
   {
     name: "代码审查",
     role: "质量把关",
     persona: "负责审查代码改动、边界条件、安全隐患与性能问题，给出直接可落地的改进建议。",
     tier: "mid",
-    shape: "shield",
-    color: "emerald",
+    shape: "hex",
+    color: "green",
   },
   {
     name: "资料调研",
     role: "情报检索",
     persona: "负责快速检索代码库与公开资料，提炼结构化结论与来源，不凭印象猜测。",
     tier: "mid",
-    shape: "sprout",
+    shape: "teardrop",
     color: "cyan",
   },
 ];
@@ -179,7 +179,7 @@ export function BotCreateModal({ onCreate, onClose }: Props) {
           />
           <div className="sa-create-hero-copy">
             <strong>{name.trim() || "给新 Bot 选个专属形象"}</strong>
-            <small>12 款自建动态角色造型 × 12 种渐变，也支持上传图片</small>
+            <small>8 种造型 × 11 种颜色，也支持上传图片</small>
             <button
               type="button"
               className="sa-button sa-button-quiet"
