@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseInline, parseMarkdown, safeHref } from "./markdown";
+import { parseInline, parseMarkdown, safeHref } from "./markdownParse";
 
 describe("parseInline", () => {
   it("反引号是代码，里面的星号不算强调", () => {

@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { parseMarkdown, type Block, type Inline } from "./markdown";
+import { parseMarkdown, type Block, type Inline } from "./markdownParse";
 import { splitMentions } from "./mentions";
 
 function renderInlines(inlines: Inline[], mentions: readonly string[]): ReactNode {
