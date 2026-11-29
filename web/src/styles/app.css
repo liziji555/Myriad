@@ -5380,3 +5380,160 @@ button.sa-row:hover {
   padding-right: 0;
   justify-content: center;
 }
+
+/* ---- Bot 回复按 Markdown 画 ---------------------------------------------- */
+.sa-md {
+  white-space: normal;
+}
+.sa-md > * {
+  margin: 0;
+}
+.sa-md > * + * {
+  margin-top: 0.65em;
+}
+.sa-md > p:has(+ .sa-caret) {
+  display: inline;
+}
+.sa-md :is(li, blockquote) > * {
+  margin: 0;
+}
+.sa-md :is(li, blockquote) > * + * {
+  margin-top: 0.4em;
+}
+.sa-md h3,
+.sa-md h4,
+.sa-md h5,
+.sa-md h6 {
+  font-size: var(--sa-text-base);
+  font-weight: 650;
+  line-height: 1.4;
+}
+.sa-md > * + :is(h3, h4, h5, h6) {
+  margin-top: 1.1em;
+}
+.sa-md [data-level="1"] {
+  font-size: var(--sa-text-xl);
+}
+.sa-md [data-level="2"] {
+  font-size: var(--sa-text-lg);
+}
+.sa-md strong {
+  font-weight: 650;
+}
+.sa-md a {
+  color: var(--sa-accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--sa-accent) 40%, transparent);
+  text-underline-offset: 2px;
+}
+.sa-md ul,
+.sa-md ol {
+  padding-inline-start: 1.5em;
+}
+.sa-md ul {
+  list-style: disc;
+}
+.sa-md ul ul {
+  list-style: circle;
+}
+.sa-md ol {
+  list-style: decimal;
+}
+.sa-md li + li {
+  margin-top: 0.2em;
+}
+.sa-md li[data-task] {
+  list-style: none;
+  margin-inline-start: -1.4em;
+}
+.sa-md li[data-task] > input {
+  margin: 0 0.45em 0 0;
+  vertical-align: -1px;
+}
+.sa-md blockquote {
+  padding: 0 0 0 var(--sa-space-3);
+  border-inline-start: 3px solid var(--sa-border);
+  color: var(--sa-fg-muted);
+}
+.sa-md hr {
+  height: 1px;
+  border: 0;
+  background: var(--sa-border);
+}
+.sa-md :not(pre) > code {
+  padding: 1px 5px;
+  border: 1px solid var(--sa-border);
+  border-radius: var(--sa-radius-sm);
+  background: var(--sa-bg-subtle);
+  font-family: var(--sa-font-mono);
+  font-size: 0.9em;
+}
+.sa-md-code {
+  overflow: hidden;
+  border: 1px solid var(--sa-border);
+  border-radius: var(--sa-radius-md);
+  background: var(--sa-bg-subtle);
+}
+.sa-md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px var(--sa-space-3);
+  border-bottom: 1px solid var(--sa-border);
+  color: var(--sa-fg-muted);
+  font-family: var(--sa-font-mono);
+  font-size: var(--sa-text-xs);
+}
+.sa-md-code-head button {
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--sa-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-family: var(--sa-font);
+  cursor: pointer;
+}
+.sa-md-code-head button:hover {
+  background: color-mix(in srgb, var(--sa-fg) 8%, transparent);
+  color: var(--sa-fg);
+}
+.sa-md-code pre {
+  margin: 0;
+  padding: var(--sa-space-2) var(--sa-space-3);
+  overflow-x: auto;
+  font-family: var(--sa-font-mono);
+  font-size: var(--sa-text-sm);
+  line-height: 1.55;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.sa-md-code pre > code {
+  padding: 0;
+  background: none;
+  font: inherit;
+}
+.sa-md-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.sa-md table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+.sa-md th,
+.sa-md td {
+  padding: 5px 10px;
+  border: 1px solid var(--sa-border);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+.sa-md th {
+  background: var(--sa-bg-subtle);
+  font-weight: 650;
+}
+.sa-md del {
+  text-decoration: line-through;
+  color: var(--sa-fg-muted);
+}

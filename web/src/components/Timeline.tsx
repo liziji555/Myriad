@@ -31,6 +31,7 @@ import {
 } from "./TaskCards";
 import { BotAvatar } from "./BotAvatar";
 import { Icon } from "./Icon";
+import { Markdown } from "./Markdown";
 import { splitMentions } from "./mentions";
 
 type Decide = (id: ApprovalId, decision: ApprovalDecision) => Promise<void>;
@@ -481,7 +482,7 @@ function TaskMessage({
         </div>
         <p className="sa-card-title">{task?.title ?? "任务"}</p>
         {delivery || decision ? (
-          <div className="sa-msg-body">{message.content}</div>
+          <Markdown content={message.content} />
         ) : (
           <p className="sa-card-scope">{task?.scope ?? message.content}</p>
         )}
@@ -634,22 +635,30 @@ function MessageItem({
       {message.steps.length > 0 && (
         <Steps steps={message.steps} onDecide={onDecide} />
       )}
-      {message.content !== "" && (
-        <div className="sa-msg-body">
-          {splitMentions(message.content, mentioned).map((piece, index) =>
-            piece.mention ? (
-              <span key={index} className="sa-mention">
-                {piece.text}
-              </span>
-            ) : (
-              piece.text
-            ),
-          )}
-          {state === "streaming" && (
-            <span className="sa-caret" aria-hidden="true" />
-          )}
-        </div>
-      )}
+      {message.content !== "" &&
+        (sender.kind === "bot" ? (
+          <Markdown
+            content={message.content}
+            mentions={mentioned}
+            tail={
+              state === "streaming" && (
+                <span className="sa-caret" aria-hidden="true" />
+              )
+            }
+          />
+        ) : (
+          <div className="sa-msg-body">
+            {splitMentions(message.content, mentioned).map((piece, index) =>
+              piece.mention ? (
+                <span key={index} className="sa-mention">
+                  {piece.text}
+                </span>
+              ) : (
+                piece.text
+              ),
+            )}
+          </div>
+        ))}
       {waiting && (
         <p className="sa-msg-note sa-thinking">
           <span className="sa-dots" aria-hidden="true">
