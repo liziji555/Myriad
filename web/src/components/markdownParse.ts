@@ -192,7 +192,12 @@ function parseLines(lines: string[]): Block[] {
         });
         const rows: Inline[][][] = [];
         i += 2;
-        while (i < lines.length && lines[i]!.trim() !== "" && lines[i]!.includes("|")) {
+        while (
+          i < lines.length &&
+          lines[i]!.trim() !== "" &&
+          lines[i]!.includes("|") &&
+          !startsBlock(lines[i]!)
+        ) {
           const cells = splitRow(lines[i]!);
           rows.push(head.map((_, column) => parseInline(cells[column] ?? "")));
           i += 1;
