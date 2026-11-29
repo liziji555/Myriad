@@ -5586,3 +5586,9 @@ button.sa-row:hover {
 .sa-island-status:not(:disabled):hover {
   color: var(--sa-fg);
 }
+
+/* 窄条的底栏是竖排的，比较高，菜单要多让出一些。 */
+.sa-sidebar[data-collapsed="true"] .sa-settings-menu {
+  max-height: calc(100vh - 96px);
+  max-height: calc(100dvh - 96px);
+}
