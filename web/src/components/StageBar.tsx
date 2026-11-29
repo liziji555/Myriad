@@ -6,6 +6,7 @@ import { BotAvatar } from "./BotAvatar";
 import { BotMascot, RoomMascotCollage } from "./BotMascot";
 import { Icon } from "./Icon";
 import { WindowControls } from "./WindowControls";
+import { BrandMark } from "./Sidebar";
 
 const THEME_ICON = { system: "auto", light: "sun", dark: "moon" } as const;
 
@@ -74,7 +75,7 @@ export function StageBar({
           title="展开侧栏"
           onClick={onToggleRooms}
         >
-          <span className="sa-brand-mark" aria-hidden="true" />
+          <BrandMark />
           <span className="sa-brand">Myriad</span>
           <span className="sa-stage-sep" aria-hidden="true">
             /
