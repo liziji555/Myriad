@@ -69,7 +69,7 @@ interface Props {
 }
 
 /**
- * 形象工作室弹窗：支持自由切换 12 种自建动态角色造型 × 12 种渐变配色，
+ * 形象工作室弹窗：支持自由切换 8 种造型 × 11 种颜色，
  * 实时切换 9 种生命态预览，或上传自定义图片头像。
  */
 export function AvatarStudioModal({
@@ -205,46 +205,51 @@ export function AvatarStudioModal({
 
         {tab === "mascot" ? (
           <>
-            <p className="sa-studio-section-label">选择造型（12 款）</p>
-            <div className="sa-shape-grid">
-              {MASCOT_SHAPES.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="sa-shape-card"
-                  aria-pressed={shape === item.id}
-                  onClick={() => setShape(item.id)}
-                >
-                  <BotMascot
-                    id={`${botId}-${item.id}`}
-                    name={item.label}
-                    shape={item.id}
-                    color={color}
-                    size={34}
-                    showBadge={false}
-                  />
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </div>
+            {!isMaster && (
+              <>
+                <p className="sa-studio-section-label">选择造型（8 款）</p>
+                <div className="sa-shape-grid">
+                  {MASCOT_SHAPES.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="sa-shape-card"
+                      aria-pressed={shape === item.id}
+                      onClick={() => setShape(item.id)}
+                    >
+                      <BotMascot
+                        id={`${botId}-${item.id}`}
+                        name={item.label}
+                        shape={item.id}
+                        color={color}
+                        size={34}
+                        showBadge={false}
+                      />
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="sa-studio-section-label">选择颜色（11 色）</p>
+                <div className="sa-color-grid">
+                  {MASCOT_COLORS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="sa-color-swatch"
+                      title={item.label}
+                      aria-label={item.label}
+                      aria-pressed={color === item.id}
+                      style={{
+                        background: item.stops[1],
+                      }}
+                      onClick={() => setColor(item.id)}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
 
-            <p className="sa-studio-section-label">选择渐变配色（12 色）</p>
-            <div className="sa-color-grid">
-              {MASCOT_COLORS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="sa-color-swatch"
-                  title={item.label}
-                  aria-label={item.label}
-                  aria-pressed={color === item.id}
-                  style={{
-                    background: `linear-gradient(135deg, ${item.stops[0]}, ${item.stops[1]}, ${item.stops[2]})`,
-                  }}
-                  onClick={() => setColor(item.id)}
-                />
-              ))}
-            </div>
+            {isMaster && <p className="sa-links-hint">主控固定为黑白太极，可以上传图片替换。</p>}
           </>
         ) : (
           <div className="sa-upload-drop">

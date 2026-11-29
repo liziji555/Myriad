@@ -73,12 +73,12 @@ impl Tool for CreateBotTool {
                 "command": { "type": "string", "description": "当 harness 为 acp 或 command 时的启动命令" },
                 "avatar_shape": {
                     "type": "string",
-                    "enum": ["orb", "pebble", "squircle", "cloud", "teardrop", "hex", "capsule", "star", "sprout", "cat", "shield", "prism"],
+                    "enum": ["blob", "pebble", "squircle", "tablet", "wedge", "hex", "cloud", "teardrop"],
                     "description": "可选专属造型，留空则按 Bot ID 自动分配独特造型"
                 },
                 "avatar_color": {
                     "type": "string",
-                    "enum": ["cobalt", "cyan", "emerald", "amber", "coral", "rose", "violet", "indigo", "mint", "slate", "aurora"],
+                    "enum": ["brown", "red", "orange", "yellow", "green", "cyan", "blue", "violet", "magenta", "gray"],
                     "description": "可选专属配色，留空则按 Bot ID 自动分配"
                 },
                 "add_to_room": { "type": "boolean", "description": "是否同时拉进当前房间，默认 false（保持独立 Bot）" }
