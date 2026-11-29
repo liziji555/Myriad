@@ -4838,6 +4838,13 @@ button.sa-row:hover {
   cursor: pointer;
   transition: border-color var(--sa-motion), background var(--sa-motion);
 }
+/* 盖过 .sa-field input 的整行宽度，不然复选框把名字挤到最右边。 */
+.sa-field .sa-bot-check-row input[type="checkbox"] {
+  flex: none;
+  width: auto;
+  height: auto;
+  padding: 0;
+}
 .sa-bot-check-row[data-checked="true"] {
   border-color: color-mix(in srgb, var(--sa-accent) 55%, var(--sa-border));
   background: color-mix(in srgb, var(--sa-accent) 9%, var(--sa-bg-raised));
