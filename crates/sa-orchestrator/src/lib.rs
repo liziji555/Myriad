@@ -17,6 +17,7 @@ mod desks;
 mod episode;
 mod extensions;
 mod github;
+mod handoff_tool;
 pub mod harness;
 mod manage_bots;
 mod plan;
@@ -135,7 +136,6 @@ pub enum OrchestratorError {
 
 pub struct Orchestrator {
     shared: Arc<Shared>,
-    rooms: Mutex<HashMap<RoomId, RoomHandle>>,
 }
 
 pub(crate) struct Shared {
@@ -174,6 +174,8 @@ pub(crate) struct Shared {
     pub context: desks::ContextCache,
     /// 跨会话持久记忆存储（按 Bot 与团队共享两层）。
     pub memory: Mutex<Option<Arc<sa_tools::MemoryStore>>>,
+    /// 有过动静的房间各自的后台任务。工具（如 `send_to_bot`）也要能叫醒、停下别的房间，所以放在这里。
+    pub rooms: Mutex<HashMap<RoomId, RoomHandle>>,
     /// 对话轮次级文件检查点存储（支持内置 Bot 改动回滚）。
     pub checkpoints: Mutex<Option<Arc<sa_tools::CheckpointStore>>>,
     /// 生命周期钩子（PreToolUse / PostToolUse / Stop）。
@@ -192,8 +194,8 @@ pub(crate) struct Shared {
     pub max_truncated_recoveries: std::sync::atomic::AtomicUsize,
 }
 
-struct RoomHandle {
-    link: Arc<RoomLink>,
+pub(crate) struct RoomHandle {
+    pub link: Arc<RoomLink>,
     task: JoinHandle<()>,
 }
 
@@ -304,8 +306,8 @@ impl Orchestrator {
                 claude_pool: claude_stream::ClaudePool::default(),
                 mcp_specs: Mutex::default(),
                 max_truncated_recoveries: std::sync::atomic::AtomicUsize::new(0),
+                rooms: Mutex::new(HashMap::new()),
             }),
-            rooms: Mutex::new(HashMap::new()),
         }
     }
 
@@ -391,6 +393,8 @@ impl Orchestrator {
     /// 重做一遍不安全，中断的回复留在时间线上由人决定。到点没做成的定时任务也不补做。
     pub fn resume_rooms(&self) -> Result<usize, EngineError> {
         let mut woken = 0;
+        // 上次中断的委派记成失败、往上汇报：收到汇报的房间也要叫醒。
+        let reported = handoff_tool::recover(&self.shared)?;
         let queued = self.shared.engine.queued_rooms()?;
         for room in self.shared.engine.list_rooms()? {
             if room.host_bot_id.is_none() {
@@ -408,12 +412,14 @@ impl Orchestrator {
             // 叫醒房间按各个 Bot 自己看到了哪里查一遍（见 room::owe_unread）。
             // 没做完的定时任务不在这里补：调度器会在租约过期后重做这一次。
             let targeted = page.messages.iter().any(|message| {
-                message.sender == Sender::User
+                (message.sender == Sender::User
                     && matches!(message.kind, MessageKind::Event | MessageKind::Chat)
+                    || message.kind == MessageKind::Handoff)
                     && !message.mentions.is_empty()
             });
             // 上次关掉时还排着的话：房间闲下来接着一句一句发。
-            let waiting = waiting || targeted || queued.contains(&room.id);
+            let waiting =
+                waiting || targeted || queued.contains(&room.id) || reported.contains(&room.id);
             if waiting {
                 self.wake(&room.id);
                 woken += 1;
@@ -430,7 +436,8 @@ impl Orchestrator {
 
     /// 停下房间里所有正在进行的回复，排着队的 Bot 也不再说话。返回是否真的有东西被停下。
     pub fn stop(&self, room_id: &RoomId) -> bool {
-        let rooms = self.rooms.lock().unwrap();
+        handoff_tool::cancel_open_in(&self.shared, room_id, None);
+        let rooms = self.shared.rooms.lock().unwrap();
         let Some(handle) = rooms.get(room_id) else {
             return false;
         };
@@ -455,29 +462,11 @@ impl Orchestrator {
     }
 
     /// 只停下房间里这一个 Bot：它正在说的停下，它排着的不再说。别的 Bot 照常。
+    /// 交给它在这个房间里做、还没做完的委派一并取消（排着队还没开始的也算）。
     pub fn stop_bot(&self, room_id: &RoomId, bot_id: &BotId) -> bool {
-        let rooms = self.rooms.lock().unwrap();
-        let Some(handle) = rooms.get(room_id) else {
-            return false;
-        };
-        let link = &handle.link;
-        let queued = {
-            let mut episode = link.episode();
-            let queued = episode.queued().contains(bot_id);
-            episode.drop_bot(bot_id);
-            queued
-        };
-        link.dismiss(Some(bot_id));
-        let speaking = {
-            let lanes = link.lanes.lock().unwrap();
-            let lane = lanes.iter().find(|(id, _)| id == bot_id);
-            lane.inspect(|(_, cancel)| cancel.cancel()).is_some()
-        };
-        if queued {
-            // 排队的情况变了：让房间重新报一次。
-            link.wake.notify_one();
-        }
-        speaking || queued
+        let stopped = self.shared.stop_bot(room_id, bot_id);
+        handoff_tool::cancel_open_in(&self.shared, room_id, Some(bot_id));
+        stopped
     }
 
     /// 人答复一张审批卡。返回 `false` 表示这张卡已经不在等了（答过了、过期了，或者那一轮已经停了）。
@@ -503,6 +492,7 @@ impl Orchestrator {
     pub async fn shutdown(&self) {
         self.shared.shutdown.cancel();
         let handles: Vec<RoomHandle> = self
+            .shared
             .rooms
             .lock()
             .unwrap()
@@ -521,14 +511,40 @@ impl Orchestrator {
     }
 
     fn wake(&self, room_id: &RoomId) {
+        self.shared.wake(room_id);
+    }
+
+    /// 委派列表（协作树的节点），最新的在前。
+    pub async fn list_handoffs(
+        &self,
+        filter: sa_engine::HandoffFilter,
+    ) -> Result<Vec<sa_protocol::BotHandoff>, OrchestratorError> {
+        let engine = self.shared.engine.clone();
+        Ok(room::db(move || engine.list_handoffs(&filter)).await?)
+    }
+
+    /// 人取消一件委派：它和下面还没结束的子委派都取消，正在做的那几个 Bot 停下。返回取消之后的样子。
+    pub async fn cancel_handoff(
+        &self,
+        id: &sa_protocol::HandoffId,
+    ) -> Result<sa_protocol::BotHandoff, OrchestratorError> {
+        handoff_tool::cancel(&self.shared, id, "被你取消了", true).await?;
+        let engine = self.shared.engine.clone();
+        let id = id.clone();
+        Ok(room::db(move || engine.get_handoff(&id)).await?)
+    }
+}
+
+impl Shared {
+    /// 叫醒房间的后台任务（没有就开一个）。服务在关的时候不再开新的。
+    pub(crate) fn wake(self: &Arc<Self>, room_id: &RoomId) {
         let mut rooms = self.rooms.lock().unwrap();
+        if self.shutdown.is_cancelled() && !rooms.contains_key(room_id) {
+            return;
+        }
         let handle = rooms.entry(room_id.clone()).or_insert_with(|| {
             let link = Arc::new(RoomLink::new());
-            let task = tokio::spawn(room::run(
-                self.shared.clone(),
-                room_id.clone(),
-                link.clone(),
-            ));
+            let task = tokio::spawn(room::run(self.clone(), room_id.clone(), link.clone()));
             RoomHandle { link, task }
         });
         // notify_one 会存一个许可：房间正忙时也不会漏掉这次唤醒。
@@ -537,6 +553,32 @@ impl Orchestrator {
             .link
             .steer_watch
             .send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// 只停下房间里这一个 Bot：它正在说的停下，它排着的不再说。返回是否真的有东西被停下。
+    pub(crate) fn stop_bot(&self, room_id: &RoomId, bot_id: &BotId) -> bool {
+        let rooms = self.rooms.lock().unwrap();
+        let Some(handle) = rooms.get(room_id) else {
+            return false;
+        };
+        let link = &handle.link;
+        let queued = {
+            let mut episode = link.episode();
+            let queued = episode.queued().contains(bot_id);
+            episode.drop_bot(bot_id);
+            queued
+        };
+        link.dismiss(Some(bot_id));
+        let speaking = {
+            let lanes = link.lanes.lock().unwrap();
+            let lane = lanes.iter().find(|(id, _)| id == bot_id);
+            lane.inspect(|(_, cancel)| cancel.cancel()).is_some()
+        };
+        if queued {
+            // 排队的情况变了：让房间重新报一次。
+            link.wake.notify_one();
+        }
+        speaking || queued
     }
 }
 
@@ -573,7 +615,9 @@ pub(crate) fn render_prompt(
             "你是这个团队的中枢主控 Bot（Chief）：\n\
              - 当用户需要组建专职团队时，调用 create_bot 创建独立的常驻子 Bot（默认不拉入当前 1v1 主控对话，创建后会自动出现在用户左侧栏）；\n\
              - 当用户需要多位 Bot 协同讨论或分工完成复杂任务时，调用 create_room 拉入相关 Bot 组建协作房间；\n\
-             - 仅在已有的多人协作房间内才使用 add_to_room=true。"
+             - 仅在已有的多人协作房间内才使用 add_to_room=true；\n\
+             - 要把一件活交给某个子 Bot 独立完成时，用 send_to_bot 派到它的 1v1 房间，它做完结果会自动交回给你，你再汇总回复用户；\n\
+             - 派活前可以先用 read_team_activity 看看团队忙闲和还没结束的委派，避免重复派活。"
                 .to_string(),
         );
     }

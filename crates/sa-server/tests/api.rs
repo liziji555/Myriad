@@ -1446,3 +1446,61 @@ async fn cross_origin_mutations_are_rejected() {
         StatusCode::CREATED
     );
 }
+
+/// 委派列表能按房间、是否结束筛；取消之后不再算在进行中，不存在的委派是 404。
+#[tokio::test]
+async fn handoffs_can_be_listed_and_cancelled() {
+    let (app, engine) = app();
+    let room = engine.list_rooms().unwrap().pop().unwrap();
+    let master = engine.list_bots().unwrap().pop().unwrap();
+    let coder = engine
+        .create_bot("Coder", sa_protocol::ModelTier::Mid, "写代码")
+        .unwrap();
+    let created = engine
+        .create_handoff(sa_engine::NewHandoff {
+            from: master.id.clone(),
+            to: coder.id.clone(),
+            origin_room: room.id.clone(),
+            origin_message: None,
+            target_room: None,
+            prompt: "修个 bug".into(),
+            mode: sa_protocol::HandoffMode::Wait,
+        })
+        .unwrap();
+
+    let list = |query: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(get(&format!("/api/handoffs{query}")))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            json::<Vec<sa_protocol::BotHandoff>>(response).await
+        }
+    };
+    assert_eq!(list(String::new()).await.len(), 1);
+    assert_eq!(list("?active_only=true".into()).await.len(), 1);
+    let in_target = list(format!("?room_id={}", created.target_room.id)).await;
+    assert_eq!(in_target[0].id, created.handoff.id);
+
+    let response = app
+        .clone()
+        .oneshot(post(
+            &format!("/api/handoffs/{}/cancel", created.handoff.id),
+            "",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cancelled: sa_protocol::BotHandoff = json(response).await;
+    assert_eq!(cancelled.state, sa_protocol::HandoffState::Cancelled);
+    assert!(list("?active_only=true".into()).await.is_empty());
+
+    let response = app
+        .clone()
+        .oneshot(post("/api/handoffs/hnd_nobody/cancel", ""))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}

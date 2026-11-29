@@ -3,7 +3,7 @@ import { loadLayout, saveLayout, type Layout } from "./api/layout";
 import { CHECKPOINTS_CHANGED, checkpointsByMessage } from "./api/checkpoints";
 import { EXTENSIONS_CHANGED } from "./api/extensions";
 import { skillPrompt, type SlashCommand } from "./api/slash";
-import { globalBotSignalsOf, presenceOf, speakersOf, type Presence } from "./api/presence";
+import { globalBotSignalsOf, isHandoffOpen, presenceOf, speakersOf, type Presence } from "./api/presence";
 import { executionOf } from "./api/execution";
 import { STATE_LABEL } from "./api/tasks";
 import { api } from "./api/client";
@@ -253,8 +253,9 @@ function Shell() {
         workspace.chat.rooms,
         workspace.board.rooms,
         unreadMarks,
+        workspace.handoffs,
       ),
-    [workspace.bots, workspace.chat.rooms, workspace.board.rooms, unreadMarks],
+    [workspace.bots, workspace.chat.rooms, workspace.board.rooms, unreadMarks, workspace.handoffs],
   );
 
   // 房间内已完成消息数变化、切换房间或回滚完成后，自动刷新轮次级文件检查点。
@@ -834,6 +835,7 @@ function Shell() {
             roomStates={roomStates}
             presence={presence}
             globalSignals={globalSignals}
+            activeHandoffs={workspace.handoffs.filter(isHandoffOpen).length}
             connected={workspace.connected}
             version={version}
             collapsed={collapsed}
@@ -1015,6 +1017,8 @@ function Shell() {
             onStopTarget={(botId, target) => {
               if (target.kind === "task") {
                 void workspace.tasks.stop(target.taskId);
+              } else if (target.kind === "handoff") {
+                void workspace.cancelHandoff(target.handoffId);
               } else {
                 void workspace.stopBot(target.roomId, botId);
               }
@@ -1024,6 +1028,14 @@ function Shell() {
             onJumpMessage={openMessage}
             extensionsReloadPending={extensionsReloadPending}
             onConsumeExtensionsReload={consumeExtensionsReload}
+            rooms={workspace.rooms}
+            handoffs={workspace.handoffs}
+            onOpenBotProfile={openBotProfile}
+            onOpenRoom={(id) => {
+              setSelected(id);
+              setFlowExpanded(false);
+            }}
+            onCancelHandoff={workspace.cancelHandoff}
           />
         )}
       </div>

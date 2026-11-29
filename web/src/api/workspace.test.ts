@@ -171,3 +171,48 @@ describe("notices", () => {
     expect(applyEvent(state, event(5, "bot.deleted", { id: bot.id })).routines).toEqual([]);
   });
 });
+
+describe("handoff 事件", () => {
+  const handoff = (id: string, patch: Record<string, unknown> = {}) => ({
+    id,
+    root_id: id,
+    parent_handoff_id: null,
+    origin_room_id: "room_1",
+    target_room_id: "room_2",
+    from_bot_id: "bot_1",
+    to_bot_id: "bot_2",
+    origin_message_id: null,
+    target_message_id: null,
+    prompt: "做事",
+    mode: "wait",
+    state: "running",
+    result_summary: "",
+    error: "",
+    depth: 1,
+    created_at: 1,
+    updated_at: 1,
+    completed_at: null,
+    ...patch,
+  });
+
+  it("新建的放在最前，更新的替换原来那件；旧的更新不会盖掉新的", () => {
+    let state = applyEvent(emptyWorkspace, event(1, "handoff.created", handoff("hnd_1")));
+    state = applyEvent(state, event(2, "handoff.created", handoff("hnd_2", { created_at: 2, updated_at: 2 })));
+    expect(state.handoffs.map((h) => h.id)).toEqual(["hnd_2", "hnd_1"]);
+
+    state = applyEvent(
+      state,
+      event(3, "handoff.updated", handoff("hnd_1", { state: "done", updated_at: 5, result_summary: "好了" })),
+    );
+    expect(state.handoffs.map((h) => [h.id, h.state])).toEqual([
+      ["hnd_2", "running"],
+      ["hnd_1", "done"],
+    ]);
+    // 重放一条更早的事件：不回退。
+    state = applyEvent(state, event(1, "handoff.created", handoff("hnd_1")));
+    expect(state.handoffs.find((h) => h.id === "hnd_1")!.state).toBe("done");
+    // 同一条事件应用两次结果不变。
+    const again = applyEvent(state, event(3, "handoff.updated", handoff("hnd_1", { state: "done", updated_at: 5, result_summary: "好了" })));
+    expect(again.handoffs).toEqual(state.handoffs);
+  });
+});

@@ -26,8 +26,10 @@ import type {
   ApprovalDecision,
   ApprovalId,
   Bot,
+  BotHandoff,
   BotId,
   CreateBotRequest,
+  HandoffId,
   CreateRoomRequest,
   CreateRoutineRequest,
   Link,
@@ -54,7 +56,7 @@ import type {
   UpdateRoomRequest,
   UpdateRoutineRequest,
 } from "./types";
-import { applyEvent, emptyWorkspace, type Workspace } from "./workspace";
+import { applyEvent, emptyWorkspace, HANDOFF_SNAPSHOT_LIMIT, type Workspace } from "./workspace";
 
 export type Phase = "loading" | "ready" | "unauthorized";
 
@@ -130,6 +132,8 @@ export interface WorkspaceView extends Workspace {
   decideApproval(id: ApprovalId, decision: ApprovalDecision): Promise<void>;
   /** 收起一条提醒。 */
   dismissNotice(id: NoticeId): Promise<void>;
+  /** 取消一件跨房间委派（连同它下面还没结束的子委派）。 */
+  cancelHandoff(id: HandoffId): Promise<void>;
 }
 
 const SNAPSHOT_RETRY_MS = 2000;
@@ -208,16 +212,18 @@ export function useWorkspace(): WorkspaceView {
 
     const loadSnapshot = async (mine: number) => {
       try {
-        const [rooms, bots, notices, routines, links] = await Promise.all([
+        const [rooms, bots, notices, routines, links, handoffs] = await Promise.all([
           api.listRooms(),
           api.listBots(),
           api.listNotices(),
           api.listRoutines(),
           api.listLinks(),
+          // 旧版服务没有委派接口：拿不到就当没有，不挡着打开界面。
+          api.listHandoffs({ limit: HANDOFF_SNAPSHOT_LIMIT }).catch((): BotHandoff[] => []),
         ]);
         if (closed || mine !== generation) return;
         setWorkspace(
-          (buffered ?? []).reduce(applyEvent, { rooms, bots, notices, routines, links }),
+          (buffered ?? []).reduce(applyEvent, { rooms, bots, notices, routines, links, handoffs }),
         );
         buffered = null;
         setPhase("ready");
@@ -505,6 +511,19 @@ export function useWorkspace(): WorkspaceView {
     );
   }, []);
 
+  const cancelHandoff = useCallback(async (id: HandoffId) => {
+    const handoff = await api.cancelHandoff(id);
+    setWorkspace((current) =>
+      applyEvent(current, {
+        seq: 0,
+        room_id: handoff.origin_room_id,
+        kind: "handoff.updated",
+        payload: handoff,
+        created_at: 0,
+      }),
+    );
+  }, []);
+
   return {
     ...workspace,
     phase,
@@ -528,5 +547,6 @@ export function useWorkspace(): WorkspaceView {
     stopBot,
     decideApproval,
     dismissNotice,
+    cancelHandoff,
   };
 }

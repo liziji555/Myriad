@@ -1,6 +1,17 @@
 import type { RoomChat } from "./chat";
 import { mascotStateFromPresence, type MascotState } from "./mascotShapes";
-import type { Bot, BotId, Message, MessageId, RoomActivity, RoomId, Task, TaskId } from "./types";
+import type {
+  Bot,
+  BotHandoff,
+  BotId,
+  HandoffId,
+  Message,
+  MessageId,
+  RoomActivity,
+  RoomId,
+  Task,
+  TaskId,
+} from "./types";
 
 /** 房间里正在说话的那几个 Bot。旧版服务只报 `speaking` 一个。 */
 export function speakersOf(activity: RoomActivity | null | undefined): BotId[] {
@@ -131,7 +142,19 @@ export function presenceSummary(rows: readonly Presence[]): string {
 /** 停止一个活跃 Bot 工作所需的精确目标（跨房间对话或后台任务）。 */
 export type BotStopTarget =
   | { kind: "chat"; roomId: RoomId }
-  | { kind: "task"; taskId: TaskId };
+  | { kind: "task"; taskId: TaskId }
+  | { kind: "handoff"; handoffId: HandoffId; roomId: RoomId };
+
+/** 还没结束的委派（在做、等子委派、还没投出去）。 */
+export function isHandoffOpen(handoff: Pick<BotHandoff, "state">): boolean {
+  return handoff.state === "running" || handoff.state === "waiting" || handoff.state === "pending";
+}
+
+/** 委派内容的一行短摘要。 */
+export function handoffGist(prompt: string, max = 24): string {
+  const line = prompt.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max)}…` : line;
+}
 
 /** 跨全部房间聚合出的单个 Bot 实时生命态（供左侧栏、中枢在岗阵列与智能排序共用）。 */
 export interface GlobalBotSignal {
@@ -166,8 +189,12 @@ export function globalBotSignalsOf(
   chatRooms: Readonly<Record<RoomId, RoomChat | undefined>>,
   taskRooms: Readonly<Record<RoomId, readonly Task[] | undefined>>,
   unreadMarks: Readonly<Record<BotId, "done" | "error" | undefined>>,
+  handoffs: readonly BotHandoff[] = [],
 ): Record<BotId, GlobalBotSignal> {
   const out: Record<BotId, GlobalBotSignal> = {};
+  const names = new Map(bots.map((b) => [b.id, b.name] as const));
+  const nameOf = (id: BotId) => names.get(id) ?? "另一个 Bot";
+  const open = handoffs.filter(isHandoffOpen);
   for (const bot of bots) {
     if (!bot.enabled) {
       out[bot.id] = {
@@ -275,6 +302,37 @@ export function globalBotSignalsOf(
           });
         }
       }
+    }
+
+    // 跨房间委派：接手的在干活（或在等它派出去的子委派），派活的在等回报。
+    for (const handoff of open) {
+      if (handoff.to_bot_id !== bot.id) continue;
+      const from = nameOf(handoff.from_bot_id);
+      const waiting = handoff.state === "waiting";
+      consider({
+        botId: bot.id,
+        presence: "working",
+        mascotState: waiting ? "sending" : "working",
+        text: waiting
+          ? `等子 Bot 回报 · 「${from}」的委派`
+          : `处理「${from}」的委派：${handoffGist(handoff.prompt)}`,
+        activeTool: "send_to_bot",
+        roomId: handoff.target_room_id,
+        stopTarget: { kind: "handoff", handoffId: handoff.id, roomId: handoff.target_room_id },
+        stopLabel: "取消这件委派",
+      });
+    }
+    const awaiting = open.filter((h) => h.from_bot_id === bot.id && h.mode === "wait");
+    if (awaiting.length > 0) {
+      const targets = [...new Set(awaiting.map((h) => nameOf(h.to_bot_id)))].join("、");
+      consider({
+        botId: bot.id,
+        presence: "working",
+        mascotState: "sending",
+        text: `等 ${targets} 回报（${awaiting.length} 件委派）`,
+        activeTool: "send_to_bot",
+        roomId: awaiting[0]!.origin_room_id,
+      });
     }
 
     const mark = unreadMarks[bot.id];

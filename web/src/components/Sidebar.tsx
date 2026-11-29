@@ -70,6 +70,8 @@ interface Props {
   roomStates: Readonly<Record<RoomId, RoomState>>;
   presence: readonly Presence[];
   globalSignals: Readonly<Record<BotId, GlobalBotSignal>>;
+  /** 进行中的跨房间委派件数（中枢卡上「协作图」入口的角标）。 */
+  activeHandoffs?: number;
   connected: boolean;
   version: string;
   collapsed: boolean;
@@ -104,6 +106,7 @@ export function Sidebar({
   selectedRoomId,
   roomStates,
   globalSignals,
+  activeHandoffs = 0,
   connected,
   version,
   collapsed,
@@ -326,6 +329,20 @@ export function Sidebar({
                   onClick={() => onOpenBotProfile(masterBot)}
                 >
                   形象
+                </button>
+              )}
+              {!narrow && (
+                <button
+                  type="button"
+                  className="sa-master-org-btn"
+                  data-active={activeTab === "org" ? "true" : undefined}
+                  title="打开协作架构图：看主控与子 Bot 的派活连线和协作树"
+                  aria-label="打开协作架构图"
+                  onClick={() => onShowPanel("org")}
+                >
+                  <Icon name="users" size={12} />
+                  协作图
+                  {activeHandoffs > 0 && <span className="sa-master-org-count">{activeHandoffs}</span>}
                 </button>
               )}
               {!narrow && activeCrew.length > 0 && (

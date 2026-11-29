@@ -5062,6 +5062,38 @@ button.sa-row:hover {
   color: var(--sa-accent);
 }
 
+/* 中枢卡上的「协作图」入口：带进行中委派角标，一键打开协作架构图 */
+.sa-master-org-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 10px 0;
+  padding: 2px 8px;
+  border: 1px solid var(--sa-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--sa-fg-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+.sa-master-org-btn:hover,
+.sa-master-org-btn[data-active="true"] {
+  border-color: var(--sa-handoff);
+  color: var(--sa-handoff);
+}
+.sa-master-org-count {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--sa-handoff);
+  color: var(--sa-on-accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
 .sa-crew-strip {
   display: flex;
   align-items: center;

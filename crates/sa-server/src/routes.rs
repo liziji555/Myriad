@@ -7,15 +7,15 @@ use axum::http::StatusCode;
 use axum::Json;
 use sa_engine::{AuditFilter, BotPatch, BotProfileOptions, Engine, EngineError, RoutinePatch};
 use sa_protocol::{
-    ApprovalId, AuditPage, Bot, BotId, CheckpointInfo, CreateBotRequest, CreateLinkRequest,
-    CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest, DecideApprovalRequest,
-    EditQueuedRequest, Extensions, HarnessDesk, Health, ImportReport, ImportTemplateRequest, Link,
-    LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice, NoticeId, Pairing,
-    PermissionRule, PostMessageRequest, QueuedId, RewindReport, RewindRequest, Room, RoomId,
-    RoomQueue, Routine, RoutineId, RuleId, SaveModelsRequest, Share, ShareCall, SharePoll,
-    ShareReply, StopResponse, Task, TaskActionRequest, TaskDetail, TaskId, TeamTemplate,
-    TemplateFile, TestModelRequest, TestModelResult, UpdateBotRequest, UpdateRoomRequest,
-    UpdateRoutineRequest, UsageSummary,
+    ApprovalId, AuditPage, Bot, BotHandoff, BotId, CheckpointInfo, CreateBotRequest,
+    CreateLinkRequest, CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest,
+    DecideApprovalRequest, EditQueuedRequest, Extensions, HandoffId, HarnessDesk, Health,
+    ImportReport, ImportTemplateRequest, Link, LinkId, Message, MessagePage, ModelSettings,
+    ModelTier, Notice, NoticeId, Pairing, PermissionRule, PostMessageRequest, QueuedId,
+    RewindReport, RewindRequest, Room, RoomId, RoomQueue, Routine, RoutineId, RuleId,
+    SaveModelsRequest, Share, ShareCall, SharePoll, ShareReply, StopResponse, Task,
+    TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile, TestModelRequest,
+    TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest, UsageSummary,
 };
 use serde::Deserialize;
 
@@ -852,6 +852,41 @@ pub async fn rewind_checkpoint(
             .rewind_checkpoint(&room_id, &checkpoint_id, force)
             .await?,
     ))
+}
+
+#[derive(Deserialize)]
+pub struct HandoffsQuery {
+    /// 只看在这个房间里派的、或在这个房间里做的。
+    room_id: Option<RoomId>,
+    /// 只看还没结束的。
+    #[serde(default)]
+    active_only: bool,
+    limit: Option<u32>,
+}
+
+/// Bot 之间的跨房间委派（协作树的节点），最新的在前。
+pub async fn list_handoffs(
+    State(state): State<AppState>,
+    query: Result<Query<HandoffsQuery>, QueryRejection>,
+) -> Result<Json<Vec<BotHandoff>>, AppError> {
+    let Query(query) = query.map_err(|e| AppError::bad_request(e.body_text()))?;
+    let handoffs = state
+        .orchestrator
+        .list_handoffs(sa_engine::HandoffFilter {
+            room_id: query.room_id,
+            active_only: query.active_only,
+            limit: query.limit,
+        })
+        .await?;
+    Ok(Json(handoffs))
+}
+
+/// 取消一件委派和它下面还没结束的子委派，正在做的 Bot 停下。返回取消之后的样子。
+pub async fn cancel_handoff(
+    State(state): State<AppState>,
+    Path(handoff_id): Path<HandoffId>,
+) -> Result<Json<BotHandoff>, AppError> {
+    Ok(Json(state.orchestrator.cancel_handoff(&handoff_id).await?))
 }
 
 pub async fn api_not_found() -> AppError {

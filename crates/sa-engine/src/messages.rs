@@ -364,6 +364,11 @@ impl Engine {
             .read(|c| messages::list_user_after(c, room_id, after_seq))?)
     }
 
+    /// 一条已落库的消息。没有就是 `None`。
+    pub fn get_message(&self, id: &MessageId) -> Result<Option<Message>> {
+        Ok(self.store.read(|c| messages::get(c, id))?)
+    }
+
     /// 房间里 `after_seq` 之后的全部消息，人和 Bot 的都算。正在写的那些内容是落库时的样子。
     pub fn messages_after(&self, room_id: &RoomId, after_seq: i64) -> Result<Vec<Message>> {
         Ok(self

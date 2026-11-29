@@ -297,10 +297,12 @@ async fn hello_gets_a_streamed_reply_from_the_host_bot() {
             "shell_kill",
             "agent",
             "create_task",
+            "read_team_activity",
             "create_bot",
             "update_bot",
             "create_room",
-            "ask_bot"
+            "ask_bot",
+            "send_to_bot"
         ]
     );
     rig.orchestrator.shutdown().await;

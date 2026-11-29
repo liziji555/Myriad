@@ -3,7 +3,19 @@ import { clampPanelWidth, panelWidthAt, PANEL_MAX, PANEL_MIN, PANEL_STEP } from 
 import type { BotStopTarget, GlobalBotSignal } from "../api/presence";
 import type { TaskBoard } from "../api/tasks";
 import type { LinkActions, RoutineActions, TaskActions, Team } from "../api/useWorkspace";
-import type { Bot, BotId, CheckpointInfo, Link, RewindReport, Room, Routine, TaskId } from "../api/types";
+import type {
+  Bot,
+  BotHandoff,
+  BotId,
+  CheckpointInfo,
+  HandoffId,
+  Link,
+  RewindReport,
+  Room,
+  RoomId,
+  Routine,
+  TaskId,
+} from "../api/types";
 import type { ExecCard } from "../api/execution";
 import { AuditPanel } from "./AuditPanel";
 import { BotProfilePanel, type BotProfileFocusRequest } from "./BotProfilePanel";
@@ -14,6 +26,7 @@ import { Icon, type IconName } from "./Icon";
 import { ModelsPanel } from "./ModelsPanel";
 import { LinksPanel } from "./LinksPanel";
 import { MembersPanel } from "./MembersPanel";
+import { OrgChartPanel } from "./OrgChartPanel";
 import { RoutinesPanel } from "./RoutinesPanel";
 import { TaskGraph } from "./TaskGraph";
 import { TasksPanel } from "./TasksPanel";
@@ -21,6 +34,7 @@ import { UsagePanel } from "./UsagePanel";
 
 export type PanelTab =
   | "profile"
+  | "org"
   | "execution"
   | "tasks"
   | "routines"
@@ -35,6 +49,7 @@ export type PanelTab =
 
 const TABS: readonly { id: PanelTab; label: string; icon: IconName }[] = [
   { id: "profile", label: "Bot 档案与形象", icon: "bot" },
+  { id: "org", label: "协作架构图", icon: "users" },
   { id: "execution", label: "执行态势", icon: "graph" },
   { id: "tasks", label: "房间任务", icon: "tasks" },
   { id: "activity", label: "任务流线图", icon: "graph" },
@@ -86,6 +101,13 @@ interface Props {
   checkpoints?: readonly CheckpointInfo[];
   onRewindCheckpoint?(checkpointId: string, force: boolean): Promise<RewindReport>;
   onJumpMessage?(messageId: string): Promise<boolean> | boolean | void;
+  /** 所有房间（协作树里跳转目标房间用）。 */
+  rooms: readonly Room[];
+  /** Bot 之间的跨房间委派。 */
+  handoffs: readonly BotHandoff[];
+  onOpenBotProfile(bot: Bot): void;
+  onOpenRoom(roomId: RoomId): void;
+  onCancelHandoff(id: HandoffId): Promise<void>;
   /** 命令面板挂起的扩展热重载请求（消费一次即清零）。 */
   extensionsReloadPending?: boolean;
   onConsumeExtensionsReload?(): void;
@@ -122,6 +144,11 @@ export function ContextPanel({
   onJumpMessage,
   extensionsReloadPending,
   onConsumeExtensionsReload,
+  rooms,
+  handoffs,
+  onOpenBotProfile,
+  onOpenRoom,
+  onCancelHandoff,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -257,6 +284,18 @@ export function ContextPanel({
             onOpenBotChat={onOpenBotChat}
             onOpenMembers={() => onTab("members")}
             onStopTarget={onStopTarget}
+          />
+        )}
+        {tab === "org" && (
+          <OrgChartPanel
+            bots={bots}
+            handoffs={handoffs}
+            rooms={rooms}
+            signals={globalSignals}
+            onOpenBotChat={onOpenBotChat}
+            onOpenBotProfile={onOpenBotProfile}
+            onOpenRoom={onOpenRoom}
+            onCancel={onCancelHandoff}
           />
         )}
         {tab === "execution" && (

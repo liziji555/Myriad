@@ -32,6 +32,7 @@ import {
 import { BotAvatar } from "./BotAvatar";
 import { Icon } from "./Icon";
 import { splitMentions } from "./mentions";
+import "../styles/org.css";
 
 type Decide = (id: ApprovalId, decision: ApprovalDecision) => Promise<void>;
 
@@ -240,6 +241,8 @@ export function Timeline({
           }
           if (message.kind === "event")
             return <EventItem key={message.id} message={message} />;
+          if (message.kind === "handoff")
+            return <HandoffItem key={message.id} message={message} bots={bots} />;
           const task = tasks.find((t) => t.id === message.task_id);
           if (message.kind === "task" || message.kind === "delivery") {
             return (
@@ -315,6 +318,36 @@ export function Timeline({
         </button>
       )}
     </section>
+  );
+}
+
+/** 跨房间委派：派给这个房间里 Bot 的委派单，或子委派都结束后交回来的协作回报。 */
+function HandoffItem({ message, bots }: { message: Message; bots: readonly Bot[] }) {
+  const name = (id: string | undefined) =>
+    (id && bots.find((bot) => bot.id === id)?.name) || "已删除的 Bot";
+  const from = message.sender.kind === "bot" ? message.sender.bot_id : undefined;
+  const report = message.content.startsWith("【协作回报】");
+  const body = report ? message.content.replace(/^【协作回报】/, "") : message.content;
+  return (
+    <li className="sa-msg-handoff" data-message-id={message.id} data-kind="handoff">
+      <div className="sa-msg-handoff-head">
+        <strong>{report ? "协作回报" : "委派单"}</strong>
+        <span>
+          {report ? `交回给 ${name(message.mentions[0])}` : `${name(from)} → ${name(message.mentions[0])}`}
+        </span>
+        <time className="sa-msg-time" dateTime={new Date(message.created_at).toISOString()}>
+          {formatTime(message.created_at)}
+        </time>
+      </div>
+      {body.length > 600 ? (
+        <details>
+          <summary className="sa-msg-handoff-body">{body.slice(0, 160)}…</summary>
+          <p className="sa-msg-handoff-body">{body}</p>
+        </details>
+      ) : (
+        <p className="sa-msg-handoff-body">{body}</p>
+      )}
+    </li>
   );
 }
 
