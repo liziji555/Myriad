@@ -264,7 +264,7 @@ export function parseInline(source: string): Inline[] {
     if (ch === "[") {
       const close = matchBracket(source, i);
       if (close > 0 && source[close + 1] === "(") {
-        const end = source.indexOf(")", close + 2);
+        const end = matchParen(source, close + 1);
         if (end > 0) {
           const href = safeHref(source.slice(close + 2, end).split(/\s+/)[0] ?? "");
           if (href) {
@@ -330,6 +330,21 @@ export function parseInline(source: string): Inline[] {
   }
   flush();
   return out;
+}
+
+/** 链接地址的右括号：地址里成对的括号（维基百科那种）算在地址里。 */
+function matchParen(source: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    const ch = source[i]!;
+    if (ch === "\\") i += 1;
+    else if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    } else if (ch === "\n") return -1;
+  }
+  return -1;
 }
 
 function matchBracket(source: string, open: number): number {
