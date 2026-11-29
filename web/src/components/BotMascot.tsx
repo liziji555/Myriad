@@ -8,6 +8,7 @@ import {
 } from "../api/mascotShapes";
 import type { PresenceState } from "../api/presence";
 import type { Bot } from "../api/types";
+import { TaijiMascot } from "./TaijiMascot";
 import "../styles/mascot.css";
 
 export interface BotMascotProps {
@@ -155,7 +156,7 @@ export function BotMascot({
       style={style}
       data-state={canonicalState}
       data-motion={shapeDef.motion}
-      data-shape={shapeDef.id}
+      data-shape={isMaster && !image ? "taiji" : shapeDef.id}
       data-color={colorDef.id}
       data-interactive={interactive ? "true" : undefined}
       data-poked={poked ? "true" : undefined}
@@ -164,6 +165,13 @@ export function BotMascot({
     >
       {image ? (
         <img className="sa-mascot-photo" src={image} alt={name} draggable={false} />
+      ) : isMaster ? (
+        <TaijiMascot
+          state={canonicalState}
+          yin={colorDef.id === "obsidian" ? undefined : colorDef.stops[1]}
+          dark={isDark}
+          small={size < 40}
+        />
       ) : (
         <svg
           className="sa-mascot-svg"
@@ -278,7 +286,7 @@ export function BotMascot({
         </svg>
       )}
 
-      {showBadge && isMaster && size >= 28 && (
+      {showBadge && isMaster && image && size >= 28 && (
         <span className="sa-mascot-badge sa-mascot-badge--master" title="中枢主控">
           ★
         </span>

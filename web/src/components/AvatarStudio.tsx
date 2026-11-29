@@ -205,30 +205,34 @@ export function AvatarStudioModal({
 
         {tab === "mascot" ? (
           <>
-            <p className="sa-studio-section-label">选择造型（12 款）</p>
-            <div className="sa-shape-grid">
-              {MASCOT_SHAPES.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="sa-shape-card"
-                  aria-pressed={shape === item.id}
-                  onClick={() => setShape(item.id)}
-                >
-                  <BotMascot
-                    id={`${botId}-${item.id}`}
-                    name={item.label}
-                    shape={item.id}
-                    color={color}
-                    size={34}
-                    showBadge={false}
-                  />
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </div>
+            {!isMaster && (
+              <>
+                <p className="sa-studio-section-label">选择造型（12 款）</p>
+                <div className="sa-shape-grid">
+                  {MASCOT_SHAPES.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="sa-shape-card"
+                      aria-pressed={shape === item.id}
+                      onClick={() => setShape(item.id)}
+                    >
+                      <BotMascot
+                        id={`${botId}-${item.id}`}
+                        name={item.label}
+                        shape={item.id}
+                        color={color}
+                        size={34}
+                        showBadge={false}
+                      />
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
 
-            <p className="sa-studio-section-label">选择渐变配色（12 色）</p>
+            <p className="sa-studio-section-label">{isMaster ? "选择阴半的颜色（12 色）" : "选择渐变配色（12 色）"}</p>
             <div className="sa-color-grid">
               {MASCOT_COLORS.map((item) => (
                 <button
