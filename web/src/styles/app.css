@@ -5062,45 +5062,6 @@ button.sa-row:hover {
   color: var(--sa-accent);
 }
 
-.sa-crew-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--sa-border);
-}
-
-.sa-crew-label {
-  font-size: 11px;
-  color: var(--sa-ink-3);
-  font-weight: 500;
-}
-
-.sa-crew-avatars {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.sa-crew-chip {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  border-radius: 999px;
-  display: inline-flex;
-}
-
-.sa-crew-more {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--sa-ink-2);
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--sa-surface-2, rgba(15, 23, 42, 0.06));
-}
 
 .sa-section-head-right {
   display: inline-flex;
@@ -5543,5 +5504,53 @@ button.sa-row:hover {
 }
 .sa-md del {
   text-decoration: line-through;
+  color: var(--sa-fg-muted);
+}
+
+/* 左栏底部的齿轮和它弹出的面板入口。 */
+.sa-sidebar-foot {
+  position: relative;
+}
+.sa-settings-button {
+  align-self: flex-end;
+}
+.sa-sidebar-foot:has(.sa-conn-group) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.sa-sidebar-foot .sa-settings-button {
+  margin-left: auto;
+}
+.sa-sidebar[data-collapsed="true"] .sa-sidebar-foot {
+  flex-direction: column;
+}
+.sa-sidebar[data-collapsed="true"] .sa-settings-button {
+  margin-left: 0;
+}
+.sa-settings-menu {
+  position: absolute;
+  left: var(--sa-space-2);
+  bottom: calc(100% + 4px);
+  z-index: 30;
+  width: max(220px, calc(100% - 2 * var(--sa-space-2)));
+  margin: 0;
+  padding: var(--sa-space-1);
+  list-style: none;
+  border: 1px solid var(--sa-border);
+  border-radius: var(--sa-radius-md);
+  background: var(--sa-bg-raised, var(--sa-bg));
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+.sa-sidebar[data-collapsed="true"] .sa-settings-menu .sa-row {
+  justify-content: flex-start;
+  padding: 0 var(--sa-space-2);
+}
+.sa-island-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--sa-text-xs);
   color: var(--sa-fg-muted);
 }

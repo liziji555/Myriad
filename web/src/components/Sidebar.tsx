@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { connectionLabel, type DesktopState } from "../api/desktop";
 import type { GlobalBotSignal, Presence, PresenceState } from "../api/presence";
 import type { Bot, BotId, Harness, Room, RoomId } from "../api/types";
@@ -9,7 +9,7 @@ import { Icon, type IconName } from "./Icon";
 /** 房间此刻的样子：有 Bot 在忙、有事等人，还是空着。 */
 export type RoomState = "busy" | "warn" | "idle";
 
-/** 左栏里能直接打开的面板页。 */
+/** 左栏底部齿轮里能打开的面板页。 */
 const NAV: readonly { tab: PanelTab; label: string; icon: IconName }[] = [
   { tab: "profile", label: "Bot 档案与形象", icon: "bot" },
   { tab: "execution", label: "执行态势", icon: "graph" },
@@ -94,7 +94,7 @@ interface Props {
  * 2. 一级动作「+ 新建 Bot」「+ 组建房间」；
  * 3. 「我的 Bot」独立列表（支持默认列表 / RokBot 动态四段分组：待处理 → 进行中 → 未读 → 空闲）；
  * 4. 「协作房间」多 Bot 群聊（自动展示成员拼图头像）；
- * 5. 「工作台」导航与连接状态底栏。
+ * 5. 底栏：连接状态，和收着各个面板入口的齿轮。
  */
 export function Sidebar({
   masterBot,
@@ -123,6 +123,24 @@ export function Sidebar({
 }: Props) {
   const [orderMode, setOrderMode] = useState<ListOrderMode>(loadOrderMode);
   const narrow = docked && collapsed;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const footRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (event: PointerEvent) => {
+      if (!footRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   const toggleOrderMode = () => {
     setOrderMode((prev) => {
@@ -139,22 +157,6 @@ export function Sidebar({
   const subBots = useMemo(
     () => bots.filter((bot) => !masterBot || bot.id !== masterBot.id),
     [bots, masterBot],
-  );
-
-  // 中枢卡片下方的「在岗小队」条：实时展示全房间正在忙或等审批的子 Bot（最多 5 个）。
-  const activeCrew = useMemo(
-    () =>
-      subBots.filter((bot) => {
-        const s = globalSignals[bot.id]?.mascotState;
-        return (
-          s === "waiting" ||
-          s === "working" ||
-          s === "searching" ||
-          s === "sending" ||
-          s === "thinking"
-        );
-      }),
-    [subBots, globalSignals],
   );
 
   const groupedSubBots = useMemo(() => {
@@ -328,38 +330,6 @@ export function Sidebar({
                   形象
                 </button>
               )}
-              {!narrow && activeCrew.length > 0 && (
-                <div className="sa-crew-strip" aria-label="正在工作的子 Bot">
-                  <span className="sa-crew-label">{activeCrew.length} 位在岗</span>
-                  <div className="sa-crew-avatars">
-                    {activeCrew.slice(0, 5).map((member) => (
-                      <button
-                        key={member.id}
-                        type="button"
-                        className="sa-crew-chip"
-                        title={`${member.name}：${globalSignals[member.id]?.text ?? "工作中"}`}
-                        onClick={() => onOpenBotChat(member)}
-                      >
-                        <BotMascot
-                          id={member.id}
-                          name={member.name}
-                          isMaster={member.is_master}
-                          shape={member.avatar_shape}
-                          color={member.avatar_color}
-                          image={member.avatar_image}
-                          state={globalSignals[member.id]?.mascotState ?? "working"}
-                          activeTool={globalSignals[member.id]?.activeTool}
-                          size={22}
-                          showBadge={false}
-                        />
-                      </button>
-                    ))}
-                    {activeCrew.length > 5 && (
-                      <span className="sa-crew-more">+{activeCrew.length - 5}</span>
-                    )}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         )}
@@ -475,18 +445,22 @@ export function Sidebar({
           )}
         </section>
 
-        {/* 5. 工作台工具导航 */}
-        <section className="sa-section" aria-label="工作台">
-          <h2 className="sa-section-title">工作台</h2>
-          <ul className="sa-list">
+      </div>
+
+      <footer className="sa-sidebar-foot" ref={footRef}>
+        {menuOpen && (
+          <ul className="sa-settings-menu" role="menu" aria-label="设置">
             {NAV.map((item) => (
-              <li key={item.tab}>
+              <li key={item.tab} role="none">
                 <button
                   type="button"
+                  role="menuitem"
                   className="sa-row sa-nav-row"
                   aria-current={activeTab === item.tab ? "page" : undefined}
-                  title={item.label}
-                  onClick={() => onShowPanel(item.tab)}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onShowPanel(item.tab);
+                  }}
                 >
                   <Icon name={item.icon} />
                   <span className="sa-row-label">{item.label}</span>
@@ -494,10 +468,7 @@ export function Sidebar({
               </li>
             ))}
           </ul>
-        </section>
-      </div>
-
-      <footer className="sa-sidebar-foot">
+        )}
         <span className="sa-conn-group">
           <span className="sa-conn" data-connected={connected} title={connected ? "已连接" : "正在重连"}>
             <span className="sa-conn-dot" aria-hidden="true" />
@@ -527,6 +498,17 @@ export function Sidebar({
             <span className="sa-nav-label">{connectionLabel(desktop)}</span>
           </button>
         )}
+        <button
+          type="button"
+          className="sa-icon-button sa-settings-button"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-label="设置"
+          title="设置：任务、成员、文件、连接、模型、技能、用量、审计"
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <Icon name="gear" />
+        </button>
       </footer>
     </nav>
   );

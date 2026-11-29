@@ -63,6 +63,9 @@ export function StageBar({
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   const singleBot = members.length === 1 ? members[0] : null;
   const singleSignal = singleBot ? globalSignals[singleBot.id] : undefined;
+  // 单 Bot 房间里这个 Bot 已经在左边的名牌上，现场条不再重复它。
+  const singleRow = singleBot ? presence.find((row) => row.botId === singleBot.id) : undefined;
+  const chips = docked && singleBot ? presence.filter((row) => row.botId !== singleBot.id) : presence;
   const waitingCount = presence.filter((p) => p.state === "approval" || p.state === "asking").length;
 
   return (
@@ -108,6 +111,9 @@ export function StageBar({
           ) : null}
           <h1 className="sa-room-title">{room?.name ?? "主控对话"}</h1>
           {roomBadge && <span className="sa-tag">{roomBadge}</span>}
+          {singleRow && singleRow.state !== "idle" && singleRow.state !== "off" && (
+            <span className="sa-island-status">{singleRow.text}</span>
+          )}
           {waitingCount > 0 && <span className="sa-island-alert">{waitingCount} 待处理</span>}
           <span className="sa-island-arrow" aria-hidden="true">
             →
@@ -116,7 +122,7 @@ export function StageBar({
       )}
 
       <ul className="sa-presence" aria-label={`现场：${presenceSummary(presence)}`}>
-        {presence.map((row) => {
+        {chips.map((row) => {
           const jumps = Boolean(row.messageId || row.taskId);
           const running =
             row.state === "tool" || row.state === "writing" || row.state === "working";
