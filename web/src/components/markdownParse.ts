@@ -91,6 +91,8 @@ function parseLines(lines: string[]): Block[] {
     const fence = FENCE.exec(line);
     if (fence) {
       const marker = fence[1]!;
+      // 围栏自己缩进了几格（比如在列表项里），代码每行就去掉几格。
+      const indent = /^ */.exec(line)![0].length;
       const body: string[] = [];
       i += 1;
       // 没写完的代码块（还在流式输出）一直算到末尾。
@@ -98,7 +100,7 @@ function parseLines(lines: string[]): Block[] {
         const current = lines[i]!;
         const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(current);
         if (close && close[1]![0] === marker[0] && close[1]!.length >= marker.length) break;
-        body.push(current);
+        body.push(current.slice(Math.min(indent, /^ */.exec(current)![0].length)));
         i += 1;
       }
       i += 1;
