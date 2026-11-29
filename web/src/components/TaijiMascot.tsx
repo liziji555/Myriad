@@ -70,7 +70,7 @@ export function TaijiMascot({
                 <circle cx="60" cy="60" r="48" fill={PAPER} />
                 <path d="M36 18.43L84 101.57L135.96 71.57L87.96 -11.57Z" fill={yin} />
                 <circle cx="50.5" cy="43.55" r="29" fill={PAPER} />
-                <circle cx="69.5" cy="76.45" r="19" fill={yin} />
+                <circle cx="74.5" cy="85.11" r="19" fill={yin} />
               </g>
               <path d={EYE_LEFT} fill={yin} />
               <path d={EYE_RIGHT} fill={PAPER} />
