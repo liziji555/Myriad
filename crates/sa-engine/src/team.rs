@@ -827,8 +827,8 @@ mod tests {
         let master = &bots[0];
         assert!(master.is_master);
         assert_eq!(master.role, "主控中枢");
-        assert_eq!(master.avatar_shape, "orb");
-        assert_eq!(master.avatar_color, "obsidian");
+        assert_eq!(master.avatar_shape, "kunpeng");
+        assert_eq!(master.avatar_color, "abyss");
 
         let child = engine
             .create_bot_with_profile(

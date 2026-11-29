@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   MASCOT_COLORS,
+  SUB_BOT_SHAPES,
   MASCOT_SHAPES,
+  colorSwatch,
   resolveMascotColor,
   resolveMascotShape,
   type MascotColorId,
@@ -80,8 +82,10 @@ export function AvatarStudioModal({
   onSave,
   onClose,
 }: Props) {
-  const defaultShape = resolveMascotShape(botId, initial.avatar_shape, isMaster).id;
-  const defaultColor = resolveMascotColor(botId, initial.avatar_color, isMaster).id;
+  const defaultShape = resolveMascotShape(botId, initial.avatar_shape, isMaster, initial.avatar_color).id;
+  const defaultColor = resolveMascotColor(botId, initial.avatar_color, isMaster, initial.avatar_shape).id;
+  // 鲲鹏只给中枢主控；子 Bot 从统一画法的 12 种造型里挑。
+  const shapeChoices = isMaster ? MASCOT_SHAPES : SUB_BOT_SHAPES;
   const [shape, setShape] = useState<MascotShapeId>(defaultShape);
   const [color, setColor] = useState<MascotColorId>(defaultColor);
   const [image, setImage] = useState(initial.avatar_image);
@@ -205,9 +209,9 @@ export function AvatarStudioModal({
 
         {tab === "mascot" ? (
           <>
-            <p className="sa-studio-section-label">选择造型（12 款）</p>
+            <p className="sa-studio-section-label">选择造型（{shapeChoices.length} 款）</p>
             <div className="sa-shape-grid">
-              {MASCOT_SHAPES.map((item) => (
+              {shapeChoices.map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -220,6 +224,7 @@ export function AvatarStudioModal({
                     name={item.label}
                     shape={item.id}
                     color={color}
+                    isMaster={item.id === "kunpeng"}
                     size={34}
                     showBadge={false}
                   />
@@ -228,7 +233,7 @@ export function AvatarStudioModal({
               ))}
             </div>
 
-            <p className="sa-studio-section-label">选择渐变配色（12 色）</p>
+            <p className="sa-studio-section-label">选择配色（{MASCOT_COLORS.length} 色）</p>
             <div className="sa-color-grid">
               {MASCOT_COLORS.map((item) => (
                 <button
@@ -238,9 +243,7 @@ export function AvatarStudioModal({
                   title={item.label}
                   aria-label={item.label}
                   aria-pressed={color === item.id}
-                  style={{
-                    background: `linear-gradient(135deg, ${item.stops[0]}, ${item.stops[1]}, ${item.stops[2]})`,
-                  }}
+                  style={{ background: colorSwatch(item) }}
                   onClick={() => setColor(item.id)}
                 />
               ))}

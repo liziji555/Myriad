@@ -24,15 +24,15 @@ export interface BotMascotProps {
   gaze?: boolean;
   /** 是否允许点击戳一戳 360° 弹跳与悬停抚摸。 */
   interactive?: boolean;
-  /** 是否在右下角显示状态角标或右上角显示主控金星。 */
+  /** 是否在右下角显示「等你批准 / 出错了」角标。 */
   showBadge?: boolean;
   className?: string;
 }
 
 /**
- * Myriad 自建参数化动态角色模型（Grok Bot 风格 12 种立体造型 × 12 种渐变 + 完整生命态动效）。
- * 支持：空闲呼吸/随机眨眼/眼神追踪、思考歪头眯眼、搜索扫视、按造型工作编舞、派活前冲、
- * 等待审批跳动、完成欢呼 ^ ^、报错摇头 > <、停止/停用平静闭眼休眠。
+ * Myriad 动态角色（v2「墨团」）：主控是鲲鹏，其余 Bot 是同一画法的 12 种造型 × 多种颜色。
+ * 支持：空闲呼吸/错峰眨眼/眼神追踪、思考眯眼、搜索扫视、按造型工作编舞、派活前冲、
+ * 等待审批跳动、完成 ^ ^、报错摇头 > <、停用闭眼休眠。
  */
 export function BotMascot({
   id,
@@ -67,8 +67,8 @@ export function BotMascot({
   }, []);
 
   const canonicalState = mascotStateFromPresence(state, activeTool);
-  const shapeDef = resolveMascotShape(id, shape, isMaster);
-  const colorDef = resolveMascotColor(id, color, isMaster);
+  const shapeDef = resolveMascotShape(id, shape, isMaster, color);
+  const colorDef = resolveMascotColor(id, color, isMaster, shape);
   const timing = mascotTimingFor(id);
 
   // 异步平滑眼球追踪（仅在 gaze=true 且未休眠时启用，避免全局无谓计算）
@@ -118,12 +118,13 @@ export function BotMascot({
     window.setTimeout(() => setPoked(false), 740);
   };
 
-  const stops = isDark && colorDef.darkStops ? colorDef.darkStops : colorDef.stops;
-  const eyeFill = isDark ? colorDef.eyeDark : colorDef.eyeLight;
-  const eyeY = 104 + (shapeDef.eyeOffsetY ?? 0);
+  const ink = colorDef.ink[isDark ? 1 : 0];
+  const gradientStops = colorDef.gradient ? colorDef.gradient[isDark ? "dark" : "light"] : null;
   const gradId = `sa-g-${uid}`;
-  const sheenId = `sa-s-${uid}`;
-  const shadowId = `sa-d-${uid}`;
+  const eyeMaskId = `sa-e-${uid}`;
+  const rimMaskId = `sa-r-${uid}`;
+  const paint = gradientStops ? `url(#${gradId})` : ink;
+  const d = shapeDef.path;
 
   const style: CSSProperties = {
     "--sa-mascot-size": `${size}px`,
@@ -132,20 +133,14 @@ export function BotMascot({
     "--sa-gaze-ms": `${timing.gazeDelayMs}ms`,
   } as CSSProperties;
 
+  // 只留两种需要人看一眼的角标：等你批准、出错了。其余状态靠表情和动作表达。
   const badge =
     showBadge && size >= 22
       ? canonicalState === "waiting"
-        ? { cls: "sa-mascot-badge--waiting", text: "?" }
+        ? { cls: "sa-mascot-badge--waiting", text: "!" }
         : canonicalState === "error"
           ? { cls: "sa-mascot-badge--error", text: "" }
-          : canonicalState === "working" ||
-              canonicalState === "thinking" ||
-              canonicalState === "searching" ||
-              canonicalState === "sending"
-            ? { cls: "sa-mascot-badge--working", text: "" }
-            : canonicalState === "done"
-              ? { cls: "sa-mascot-badge--done", text: "" }
-              : null
+          : null
       : null;
 
   return (
@@ -157,6 +152,7 @@ export function BotMascot({
       data-motion={shapeDef.motion}
       data-shape={shapeDef.id}
       data-color={colorDef.id}
+      data-master={isMaster ? "true" : undefined}
       data-interactive={interactive ? "true" : undefined}
       data-poked={poked ? "true" : undefined}
       onClick={interactive ? triggerPoke : undefined}
@@ -165,124 +161,79 @@ export function BotMascot({
       {image ? (
         <img className="sa-mascot-photo" src={image} alt={name} draggable={false} />
       ) : (
-        <svg
-          className="sa-mascot-svg"
-          viewBox="-18 -18 260 260"
-          role="presentation"
-          focusable="false"
-        >
+        <svg className="sa-mascot-svg" viewBox="-6 -6 112 112" role="presentation" focusable="false">
           <defs>
-            <linearGradient id={gradId} x1="18%" y1="10%" x2="86%" y2="92%">
-              <stop offset="0%" stopColor={stops[0]} />
-              <stop offset="52%" stopColor={stops[1]} />
-              <stop offset="100%" stopColor={stops[2]} />
-            </linearGradient>
-            <radialGradient id={sheenId} cx="32%" cy="24%" r="58%">
-              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.42" />
-              <stop offset="55%" stopColor="#ffffff" stopOpacity="0.06" />
-              <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id={shadowId} cx="68%" cy="78%" r="64%">
-              <stop offset="0%" stopColor="#000000" stopOpacity="0.24" />
-              <stop offset="60%" stopColor="#000000" stopOpacity="0.04" />
-              <stop offset="100%" stopColor="#000000" stopOpacity="0" />
-            </radialGradient>
+            {gradientStops && (
+              <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1="12" y1="10" x2="86" y2="90">
+                {gradientStops.map(([at, color]) => (
+                  <stop key={at} offset={at} stopColor={color} />
+                ))}
+              </linearGradient>
+            )}
+            {/* 眼睛是镂空的：表情都画在遮罩里，透出底色 */}
+            <mask id={eyeMaskId} maskUnits="userSpaceOnUse" x="-60" y="-60" width="220" height="220">
+              <rect x="-60" y="-60" width="220" height="220" fill="#fff" />
+              <g className="sa-mascot-gaze">
+                <g className="sa-mascot-eyes" fill="#000">
+                  {shapeDef.eyes.map(([x, y, w, h]) => (
+                    <g key={`${x}-${y}`} transform={`rotate(-8 ${x} ${y})`}>
+                      <rect className="sa-mascot-eye" x={x - w / 2} y={y - h / 2} width={w} height={h} rx={w / 2} />
+                    </g>
+                  ))}
+                </g>
+                <g className="sa-mascot-eye-happy" fill="none" stroke="#000" strokeLinecap="round">
+                  {shapeDef.eyes.map(([x, y, w, h]) => (
+                    <path
+                      key={`${x}-${y}`}
+                      strokeWidth={w * 0.62}
+                      d={`M ${x - w * 0.95} ${y + h * 0.12} Q ${x} ${y - h * 0.5} ${x + w * 0.95} ${y + h * 0.12}`}
+                    />
+                  ))}
+                </g>
+                <g className="sa-mascot-eye-sleep" fill="none" stroke="#000" strokeLinecap="round">
+                  {shapeDef.eyes.map(([x, y, w, h]) => (
+                    <path
+                      key={`${x}-${y}`}
+                      strokeWidth={w * 0.5}
+                      d={`M ${x - w} ${y} Q ${x} ${y + h * 0.38} ${x + w} ${y}`}
+                    />
+                  ))}
+                </g>
+                <g className="sa-mascot-eye-error" fill="none" stroke="#000" strokeLinecap="round" strokeLinejoin="round">
+                  {shapeDef.eyes.map(([x, y, w, h], index) => {
+                    const dir = index === 0 ? 1 : -1;
+                    return (
+                      <path
+                        key={`${x}-${y}`}
+                        strokeWidth={w * 0.5}
+                        d={`M ${x - dir * w * 0.7} ${y - h * 0.3} L ${x + dir * w * 0.7} ${y} L ${x - dir * w * 0.7} ${y + h * 0.3}`}
+                      />
+                    );
+                  })}
+                </g>
+              </g>
+            </mask>
+            {/* 左上边缘高光：剪影减去右下错开一点的自己 */}
+            <mask id={rimMaskId} maskUnits="userSpaceOnUse" x="-60" y="-60" width="220" height="220">
+              <path d={d} fill="#fff" />
+              <path d={d} fill="#000" transform="translate(2.4 2.6)" />
+            </mask>
           </defs>
 
-          <g className="sa-mascot-body">
-            {/* 立体造型本体 + 顶部高光 + 底部体积阴影 */}
-            <path d={shapeDef.path} fill={`url(#${gradId})`} />
-            <path d={shapeDef.path} fill={`url(#${sheenId})`} />
-            <path d={shapeDef.path} fill={`url(#${shadowId})`} />
-
-            {/* 完成态星光微粒 */}
-            <g className="sa-mascot-sparkles" fill={stops[0]}>
-              <circle cx="34" cy="24" r="6" />
-              <circle cx="196" cy="30" r="5" />
-              <circle cx="186" cy="12" r="3.5" />
+          <g className="sa-mascot-body" mask={`url(#${eyeMaskId})`}>
+            <g transform="translate(3.6 3.4)">
+              <path d={d} fill={paint} />
+              <path d={d} fill="#000" fillOpacity={isDark ? 0.32 : 0.24} />
             </g>
-
-            {/* 眼睛与表情层 */}
-            <g className="sa-mascot-gaze">
-              <g className="sa-mascot-eyes">
-                {/* 常规活力双眸（带斜角灵动感） */}
-                <rect
-                  className="sa-mascot-eye sa-mascot-eye--left"
-                  x={78}
-                  y={eyeY - 19}
-                  width={18}
-                  height={38}
-                  rx={9}
-                  fill={eyeFill}
-                />
-                <rect
-                  className="sa-mascot-eye sa-mascot-eye--right"
-                  x={128}
-                  y={eyeY - 16}
-                  width={18}
-                  height={32}
-                  rx={9}
-                  fill={eyeFill}
-                />
-
-                {/* 开心/抚摸/完成态 ^ ^ 弯月笑眼 */}
-                <g
-                  className="sa-mascot-eye-happy"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d={`M 73 ${eyeY + 5} Q 87 ${eyeY - 14} 101 ${eyeY + 5}`} />
-                  <path d={`M 123 ${eyeY + 5} Q 137 ${eyeY - 14} 151 ${eyeY + 5}`} />
-                </g>
-
-                {/* 停止/休眠态平静闭眼弧线 */}
-                <g
-                  className="sa-mascot-eye-sleep"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                >
-                  <path d={`M 74 ${eyeY + 2} Q 87 ${eyeY + 12} 100 ${eyeY + 2}`} />
-                  <path d={`M 124 ${eyeY + 2} Q 137 ${eyeY + 12} 150 ${eyeY + 2}`} />
-                </g>
-
-                {/* 报错态 > < 眼睛 */}
-                <g
-                  className="sa-mascot-eye-error"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d={`M 76 ${eyeY - 10} L 96 ${eyeY} L 76 ${eyeY + 10}`} />
-                  <path d={`M 148 ${eyeY - 10} L 128 ${eyeY} L 148 ${eyeY + 10}`} />
-                </g>
-
-                {/* 开心微笑弧线 */}
-                <path
-                  className="sa-mascot-smile"
-                  d={`M 98 ${eyeY + 26} Q 112 ${eyeY + 40} 126 ${eyeY + 26}`}
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="7"
-                  strokeLinecap="round"
-                />
-              </g>
-            </g>
+            <path d={d} fill={paint} />
+            {shapeDef.paints?.map((item) => (
+              <path key={item.d} d={item.d} fill={item.fill} fillOpacity={item.opacity} />
+            ))}
+            <path d={d} fill="#fff" fillOpacity={isDark ? 0.22 : 0.3} mask={`url(#${rimMaskId})`} />
           </g>
         </svg>
       )}
 
-      {showBadge && isMaster && size >= 28 && (
-        <span className="sa-mascot-badge sa-mascot-badge--master" title="中枢主控">
-          ★
-        </span>
-      )}
       {badge && <span className={`sa-mascot-badge ${badge.cls}`}>{badge.text}</span>}
     </span>
   );

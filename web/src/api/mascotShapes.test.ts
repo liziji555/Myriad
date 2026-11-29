@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   MASCOT_COLORS,
   MASCOT_SHAPES,
+  SUB_BOT_SHAPES,
+  colorSwatch,
   mascotStateFromPresence,
   mascotTimingFor,
   resolveMascotColor,
@@ -31,21 +33,39 @@ function fakeBot(overrides: Partial<Bot> = {}): Bot {
 }
 
 describe("mascotShapes", () => {
-  it("resolves master defaults to orb + obsidian and sub-bots deterministically", () => {
-    const masterShape = resolveMascotShape("b-master", "", true);
-    const masterColor = resolveMascotColor("b-master", "", true);
-    expect(masterShape.id).toBe("orb");
-    expect(masterColor.id).toBe("obsidian");
+  it("主控默认是鲲鹏 + 沧溟，v1 的黑白灵珠自动换成鲲鹏；子 Bot 稳定分配且不会拿到鲲鹏", () => {
+    expect(resolveMascotShape("b-master", "", true).id).toBe("kunpeng");
+    expect(resolveMascotColor("b-master", "", true).id).toBe("abyss");
+    // v1 存下来的主控默认形象。
+    expect(resolveMascotShape("b-master", "orb", true, "obsidian").id).toBe("kunpeng");
+    expect(resolveMascotColor("b-master", "obsidian", true, "orb").id).toBe("abyss");
+    // 主控手动换过的形象照用。
+    expect(resolveMascotShape("b-master", "cat", true, "rose").id).toBe("cat");
+    expect(resolveMascotColor("b-master", "rose", true, "cat").id).toBe("rose");
 
     const subColor1 = resolveMascotColor("b-sub-1", "", false);
-    const subColor2 = resolveMascotColor("b-sub-1", "", false);
-    expect(subColor1.id).toBe(subColor2.id);
-    expect(subColor1.id).not.toBe("obsidian");
-
+    expect(resolveMascotColor("b-sub-1", "", false).id).toBe(subColor1.id);
+    expect(["abyss", "obsidian", "slate"]).not.toContain(subColor1.id);
     expect(resolveMascotShape("b-sub-1", "cat", false).id).toBe("cat");
     expect(resolveMascotColor("b-sub-1", "aurora", false).id).toBe("aurora");
-    expect(MASCOT_SHAPES.length).toBe(12);
-    expect(MASCOT_COLORS.length).toBe(12);
+    // 鲲鹏留给主控：别的 Bot 存了也不用。
+    expect(resolveMascotShape("b-sub-1", "kunpeng", false).id).not.toBe("kunpeng");
+    for (let i = 0; i < 40; i++) {
+      expect(resolveMascotShape(`b-${i}`, "", false).id).not.toBe("kunpeng");
+    }
+
+    expect(MASCOT_SHAPES.length).toBe(13);
+    expect(SUB_BOT_SHAPES.length).toBe(12);
+    expect(MASCOT_COLORS.length).toBe(13);
+    for (const shape of MASCOT_SHAPES) {
+      expect(shape.path.startsWith("M ")).toBe(true);
+      expect(shape.eyes).toHaveLength(2);
+    }
+  });
+
+  it("色票：纯色用浅色墨色，渐变色给出 CSS 渐变", () => {
+    expect(colorSwatch(MASCOT_COLORS.find((c) => c.id === "cobalt")!)).toBe("#2F6BD8");
+    expect(colorSwatch(MASCOT_COLORS.find((c) => c.id === "abyss")!)).toMatch(/^linear-gradient\(135deg/);
   });
 
   it("maps tool names and presence states into granular mascot animations", () => {

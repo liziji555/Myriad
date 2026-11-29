@@ -534,13 +534,15 @@ export function Sidebar({
 
 /** 左上角的小标志：一只向右游的小鲸鱼（Myriad 的意思）。 */
 function BrandMark() {
+  // 品牌标就是主控鲲鹏的单色剪影：眼睛镂空。
   return (
-    <svg className="sa-brand-logo" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M5.4 13.6c-.8-1.8-.4-4.2 1.1-5.8 1.6-1.7 4-2.4 6.5-2.1 2.4.3 4.3 1.7 5.2 3.7.7 1.6.7 3.6-.2 5-1.1 1.7-3.2 2.8-5.7 2.8H8.6c-1.4 0-2.6-.9-3.2-2.2l-1.9.8c-.4.2-.8-.2-.6-.6l1.3-2.4-1.5-1.4c-.3-.3-.1-.9.4-.9l2.3.1z"
-      />
-      <circle cx="14.6" cy="10.4" r="1.25" fill="var(--sa-surface)" />
+    <svg className="sa-brand-logo" width="26" height="24" viewBox="0 2 98 88" aria-hidden="true">
+      <mask id="sa-brand-eyes" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+        <rect width="100" height="100" fill="#fff" />
+        <rect x="70.8" y="43.8" width="6.4" height="12.5" rx="3.2" transform="rotate(-8 74 50)" fill="#000" />
+        <rect x="81.8" y="41.2" width="6.4" height="11.5" rx="3.2" transform="rotate(-8 85 47)" fill="#000" />
+      </mask>
+      <path fill="currentColor" mask="url(#sa-brand-eyes)" d="M 93 52 C 93 67 80 78 62 79 C 51 80 42 77 34 72 C 30 76 23 82 13 84 C 16 78 18 73 18 69 C 13 71 8 71 3 69 C 8 65 14 62 19 61 C 13 58 9 53 7 47 C 15 48 23 52 30 57 C 32 52 35 48 39 45 C 33 44 27 43 20 41 C 27 37 33 36 37 35 C 30 32 24 28 19 23 C 27 23 33 24 38 25 C 32 19 28 12 25 4 C 41 8 55 20 63 35 C 67 34 70 34 73 34 C 85 35 93 42 93 52 Z" />
     </svg>
   );
 }
