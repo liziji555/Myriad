@@ -442,6 +442,11 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+  .sa-mascot[data-poked="true"] .sa-mascot-body,
+  .sa-mascot[data-poked="true"] .sa-mascot-photo,
+  .sa-mascot[data-shape="taiji"][data-poked="true"] .sa-taiji-whole {
+    animation: none !important;
+  }
 }
 
 /* ---------- 形象工作室弹窗（Avatar Studio） ---------- */
