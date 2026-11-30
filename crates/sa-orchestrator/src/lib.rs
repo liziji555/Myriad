@@ -279,6 +279,14 @@ impl RoomLink {
 impl Orchestrator {
     pub fn new(engine: Arc<Engine>, models: Arc<dyn ModelRouter>, settings: Settings) -> Self {
         let harness_slots = settings.max_parallel_harness.max(1);
+        // 上次留下还没结果的派活：不管是从哪个入口启动的（serve、chat），这一次都要接着收。查不到时按有算。
+        let handoffs_live = engine
+            .list_handoffs(&sa_engine::HandoffFilter {
+                room_id: None,
+                active_only: true,
+                limit: Some(1),
+            })
+            .map_or(true, |open| !open.is_empty());
         Self {
             shared: Arc::new(Shared {
                 rooms: Mutex::new(HashMap::new()),
@@ -298,7 +306,7 @@ impl Orchestrator {
                 telegram_username: Mutex::default(),
                 routine_rooms: Mutex::default(),
                 started_at: sa_engine::now_ms(),
-                handoffs_live: std::sync::atomic::AtomicBool::new(false),
+                handoffs_live: std::sync::atomic::AtomicBool::new(handoffs_live),
                 shares: Arc::default(),
                 context: desks::ContextCache::default(),
                 memory: Mutex::default(),
