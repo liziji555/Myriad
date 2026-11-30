@@ -147,12 +147,14 @@ describe("pendingApprovals", () => {
     expect(pendingApprovals([running], {})).toEqual([]);
   });
 
-  it("Bot 在回别的话时等批准、活是之后才派到的：不算在这件活头上；有几件算最近派到的那件", () => {
+  it("有几件活时算回复开始前最近派到的那件；都是回复开始后才派到的，算最先派到的那件", () => {
     const first = handoff("hnd_1", "coder", "running", { target_message_id: "msg_ask" });
     const later = handoff("hnd_2", "coder", "pending", { target_message_id: "msg_late" });
     const room = (messages: Message[]) => ({ room_coder: { ...emptyRoom, messages } });
     const direct = reply("msg_a", "bot_coder", "streaming", true, 2);
-    expect(pendingApprovals([later], room([direct, ask("msg_late", 3)]))).toEqual([]);
+    expect(pendingApprovals([later], room([direct, ask("msg_late", 3)])).map((p) => p.handoff.id)).toEqual([
+      "hnd_2",
+    ]);
     expect(
       pendingApprovals([first, later], room([ask("msg_ask", 1), direct, ask("msg_late", 3)])).map(
         (p) => p.handoff.id,

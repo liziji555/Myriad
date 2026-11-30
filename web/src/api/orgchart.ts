@@ -131,16 +131,25 @@ export function pendingApprovals(
     for (const message of messages) {
       if (message.state !== "streaming" || message.sender.kind !== "bot") continue;
       const botId = message.sender.bot_id;
-      // 这条回复是在做哪件活：派来的那条消息得在它前面，有几件就算最近的那件。
-      // Bot 在回别的话时等批准、活是之后才派到的，不算在这件活头上。
+      // 这条回复是在做哪件活：算回复开始前最近派到的那件。
+      // 没有的话，算回复开始后最先派到的那件：Bot 可能在同一条回复里接着读到并做它，
+      // 就算没读到，这件活也正被这张审批卡挡着，派活的人该看得到。
       let handoff: Handoff | undefined;
-      let latest = -1;
+      let before = -1;
+      let after = Infinity;
       for (const candidate of open) {
         if (candidate.target_room_id !== roomId || candidate.to_bot_id !== botId) continue;
         const sent = candidate.target_message_id ? seqOf.get(candidate.target_message_id) : undefined;
-        if (sent === undefined || sent >= message.seq || sent <= latest) continue;
-        handoff = candidate;
-        latest = sent;
+        if (sent === undefined) continue;
+        if (sent < message.seq) {
+          if (sent > before) {
+            handoff = candidate;
+            before = sent;
+          }
+        } else if (before < 0 && sent < after) {
+          handoff = candidate;
+          after = sent;
+        }
       }
       if (!handoff) continue;
       for (const step of message.steps) {
