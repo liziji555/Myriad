@@ -5599,3 +5599,192 @@ button.sa-row:hover {
   max-height: calc(100vh - 96px);
   max-height: calc(100dvh - 96px);
 }
+
+/* ---- 协作架构图：一次派活一棵树，下级缩进挂在上级下面 ------------------------ */
+.sa-org {
+  display: grid;
+  gap: var(--sa-space-3);
+  min-width: 0;
+}
+.sa-org-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sa-space-2);
+  flex-wrap: wrap;
+}
+.sa-org-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sa-space-1);
+  font-size: var(--sa-text-sm);
+  color: var(--sa-fg-muted);
+  cursor: pointer;
+}
+.sa-org-trees,
+.sa-org-branch {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--sa-space-2);
+  min-width: 0;
+}
+.sa-org-trees {
+  gap: var(--sa-space-3);
+}
+.sa-org-tree {
+  display: grid;
+  gap: var(--sa-space-2);
+  min-width: 0;
+  padding: var(--sa-space-3);
+  border: 1px solid var(--sa-border);
+  border-radius: var(--sa-radius-lg);
+  background: var(--sa-bg-raised);
+}
+.sa-org-tree[data-active="true"] {
+  border-color: color-mix(in srgb, var(--sa-accent) 35%, var(--sa-border));
+}
+.sa-org-root {
+  display: flex;
+  align-items: center;
+  gap: var(--sa-space-2);
+  min-width: 0;
+}
+.sa-org-root-text {
+  display: grid;
+  min-width: 0;
+}
+.sa-org-root-text span {
+  font-size: var(--sa-text-xs);
+  color: var(--sa-fg-muted);
+  overflow-wrap: anywhere;
+}
+/* 竖线从上级的头像往下，每个下级一条横线接过去。 */
+.sa-org-branch {
+  margin-left: 13px;
+  padding-left: var(--sa-space-3);
+  border-left: 1px solid var(--sa-border-strong);
+}
+.sa-org-node {
+  position: relative;
+  display: grid;
+  gap: var(--sa-space-2);
+  min-width: 0;
+}
+.sa-org-node::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--sa-space-3));
+  top: 20px;
+  width: var(--sa-space-3);
+  border-top: 1px solid var(--sa-border-strong);
+}
+.sa-org-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sa-space-2);
+  width: 100%;
+  min-width: 0;
+  padding: var(--sa-space-2);
+  border: 1px solid var(--sa-border);
+  border-radius: var(--sa-radius-md);
+  background: var(--sa-bg);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sa-org-card:hover,
+.sa-org-card[aria-expanded="true"] {
+  background: var(--sa-hover);
+}
+.sa-org-card-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.sa-org-card-top {
+  display: flex;
+  align-items: center;
+  gap: var(--sa-space-2);
+  min-width: 0;
+}
+.sa-org-card-top strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sa-org-state,
+.sa-org-mode {
+  flex: none;
+  padding: 0 var(--sa-space-2);
+  border-radius: var(--sa-radius-pill);
+  font-size: var(--sa-text-xs);
+  line-height: 1.6;
+  background: var(--sa-bg-subtle);
+  color: var(--sa-fg-muted);
+}
+.sa-org-state[data-state="running"],
+.sa-org-state[data-state="pending"] {
+  background: color-mix(in srgb, var(--sa-accent) 16%, transparent);
+  color: var(--sa-accent);
+}
+.sa-org-state[data-state="waiting"] {
+  background: color-mix(in srgb, var(--sa-warn) 18%, transparent);
+  color: var(--sa-warn);
+}
+.sa-org-state[data-state="done"] {
+  background: color-mix(in srgb, var(--sa-ok) 16%, transparent);
+  color: var(--sa-ok);
+}
+.sa-org-state[data-state="failed"] {
+  background: color-mix(in srgb, var(--sa-danger) 16%, transparent);
+  color: var(--sa-danger);
+}
+.sa-org-prompt {
+  font-size: var(--sa-text-sm);
+  color: var(--sa-fg-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.sa-org-detail {
+  display: grid;
+  gap: var(--sa-space-2);
+  min-width: 0;
+  padding: var(--sa-space-2) var(--sa-space-3);
+  border-radius: var(--sa-radius-md);
+  background: var(--sa-bg-subtle);
+}
+.sa-org-detail h4 {
+  margin: 0;
+  font-size: var(--sa-text-xs);
+  font-weight: 600;
+  color: var(--sa-fg-muted);
+}
+.sa-org-detail pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: var(--sa-text-sm);
+}
+.sa-org-meta,
+.sa-org-confirm {
+  margin: 0;
+  font-size: var(--sa-text-xs);
+  color: var(--sa-fg-muted);
+}
+.sa-org-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sa-space-2);
+  flex-wrap: wrap;
+}

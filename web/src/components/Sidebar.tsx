@@ -13,6 +13,7 @@ export type RoomState = "busy" | "warn" | "idle";
 const NAV: readonly { tab: PanelTab; label: string; icon: IconName }[] = [
   { tab: "profile", label: "Bot 档案与形象", icon: "bot" },
   { tab: "execution", label: "执行态势", icon: "graph" },
+  { tab: "org", label: "协作架构图", icon: "split" },
   { tab: "tasks", label: "任务", icon: "tasks" },
   { tab: "routines", label: "定时任务", icon: "clock" },
   { tab: "members", label: "成员与工位", icon: "users" },

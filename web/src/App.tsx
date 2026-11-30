@@ -622,6 +622,7 @@ function Shell() {
     ...(room
       ? [
           tabAction("execution", "看每个 Bot 此刻在做什么"),
+          tabAction("org", "看协作架构图：谁把活派给了谁"),
           tabAction("tasks", "打开任务页"),
           tabAction("routines", "打开定时任务"),
           tabAction("members", "管理 Bot 和房间成员"),
@@ -1013,6 +1014,10 @@ function Shell() {
             routineActions={workspace.routineActions}
             links={workspace.links.filter((link) => link.room_id === room.id)}
             linkActions={workspace.linkActions}
+            rooms={workspace.rooms}
+            handoffs={workspace.handoffs}
+            onOpenRoom={setSelected}
+            onCancelHandoff={(id) => api.cancelHandoff(id)}
             usageKey={workspace.notices.length}
             execution={execution}
             globalSignals={globalSignals}

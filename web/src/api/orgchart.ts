@@ -1,0 +1,105 @@
+import type { Handoff, HandoffId, HandoffState, RoomId } from "./types";
+
+/** 协作图上的一个节点：一件派出去的活，和它再往下派的。 */
+export interface OrgNode {
+  readonly handoff: Handoff;
+  readonly children: readonly OrgNode[];
+}
+
+/** 一次派活：从哪个房间、哪个 Bot 发起的，下面挂着整棵树。 */
+export interface OrgTree {
+  readonly rootId: HandoffId;
+  readonly nodes: readonly OrgNode[];
+  /** 这棵树里还有没有没结果的活。 */
+  readonly active: boolean;
+  /** 最近一次变化的时间。 */
+  readonly updatedAt: number;
+}
+
+export const HANDOFF_LABEL: Record<HandoffState, string> = {
+  pending: "排队中",
+  running: "在做",
+  waiting: "等下级",
+  done: "做完了",
+  failed: "没做成",
+  cancelled: "已取消",
+};
+
+export function isOpen(state: HandoffState): boolean {
+  return state === "pending" || state === "running" || state === "waiting";
+}
+
+export interface OrgFilter {
+  /** 只要和这个房间有关的树（树里有一件活从它派出，或者派进它）。 */
+  readonly roomId?: RoomId;
+  /** 只要还有活没结果的树。 */
+  readonly activeOnly?: boolean;
+}
+
+/**
+ * 把派活记录排成树。同一条回复里一起派出去的几件各自是根，这里按「派活的房间 + 派活的 Bot + 那条回复」
+ * 归成一棵，这样一次派给三个 Bot 画成一个起点三条分支。树按最近有变化的排在前面。
+ */
+export function orgTrees(handoffs: readonly Handoff[], filter: OrgFilter = {}): OrgTree[] {
+  const childrenOf = new Map<HandoffId, Handoff[]>();
+  const known = new Set(handoffs.map((h) => h.id));
+  const tops: Handoff[] = [];
+  for (const handoff of handoffs) {
+    const parent = handoff.parent_handoff_id;
+    // 上一级不在手上的这几百条里（太早了）：当成起点画。
+    if (parent && known.has(parent)) {
+      const list = childrenOf.get(parent) ?? [];
+      list.push(handoff);
+      childrenOf.set(parent, list);
+    } else {
+      tops.push(handoff);
+    }
+  }
+  const build = (handoff: Handoff): OrgNode => ({
+    handoff,
+    children: (childrenOf.get(handoff.id) ?? []).map(build),
+  });
+  const groups = new Map<string, OrgNode[]>();
+  for (const top of tops) {
+    const key = `${top.origin_room_id}|${top.from_bot_id}|${top.origin_message_id ?? top.id}`;
+    const list = groups.get(key) ?? [];
+    list.push(build(top));
+    groups.set(key, list);
+  }
+  const trees: OrgTree[] = [];
+  for (const nodes of groups.values()) {
+    const all = nodes.flatMap(flatten);
+    if (
+      filter.roomId &&
+      !all.some((h) => h.origin_room_id === filter.roomId || h.target_room_id === filter.roomId)
+    ) {
+      continue;
+    }
+    const active = all.some((h) => isOpen(h.state));
+    if (filter.activeOnly && !active) continue;
+    trees.push({
+      rootId: nodes[0]!.handoff.id,
+      nodes,
+      active,
+      updatedAt: Math.max(...all.map((h) => h.updated_at)),
+    });
+  }
+  return trees.sort((a, b) => b.updatedAt - a.updatedAt || b.rootId.localeCompare(a.rootId));
+}
+
+function flatten(node: OrgNode): Handoff[] {
+  return [node.handoff, ...node.children.flatMap(flatten)];
+}
+
+/** 一棵树里各种状态各有几件，给标题用：「2 在做 · 1 做完了」。 */
+export function treeSummary(tree: OrgTree): string {
+  const counts = new Map<HandoffState, number>();
+  for (const handoff of tree.nodes.flatMap(flatten)) {
+    counts.set(handoff.state, (counts.get(handoff.state) ?? 0) + 1);
+  }
+  const order: HandoffState[] = ["running", "waiting", "pending", "done", "failed", "cancelled"];
+  return order
+    .filter((state) => counts.has(state))
+    .map((state) => `${counts.get(state)} ${HANDOFF_LABEL[state]}`)
+    .join(" · ");
+}

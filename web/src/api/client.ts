@@ -1,4 +1,6 @@
 import type {
+  Handoff,
+  HandoffId,
   EditQueuedRequest,
   QueuedId,
   RoomQueue,
@@ -194,6 +196,11 @@ export const api = {
   /** 导入一份模板。已经有同名的 Bot 跳过；模板有一处不对就什么都不建，抛出原因。 */
   importTemplate: (body: ImportTemplateRequest) =>
     postJson<ImportReport>("/api/templates/import", body),
+  /** 跨房间派出去的活（最近的 500 件），先派的在前。 */
+  listHandoffs: () => request<Handoff[]>("/api/handoffs?limit=500"),
+  /** 取消一件派出去的活，连同它下面还没结果的。返回被取消的那几件。 */
+  cancelHandoff: (id: HandoffId) =>
+    postJson<Handoff[]>(`/api/handoffs/${encodeURIComponent(id)}/cancel`, {}),
   /** 审计日志的一页，新的在前。 */
   audit: (query: AuditQuery) => request<AuditPage>(`/api/audit${auditSearch(query)}`),
   /** 现在有哪些技能、哪些外部 MCP 服务。 */

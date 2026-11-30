@@ -170,4 +170,34 @@ describe("notices", () => {
     expect(gone.routines.map((r) => r.id)).toEqual(["rtn_2"]);
     expect(applyEvent(state, event(5, "bot.deleted", { id: bot.id })).routines).toEqual([]);
   });
+
+  it("派活记录：新的加在后面，状态变了原地换掉", () => {
+    const handoff = {
+      id: "hnd_1",
+      root_id: "hnd_1",
+      parent_handoff_id: null,
+      origin_room_id: "room_1",
+      target_room_id: "room_2",
+      from_bot_id: "bot_1",
+      to_bot_id: "bot_2",
+      origin_message_id: null,
+      target_message_id: null,
+      prompt: "修 bug",
+      mode: "wait",
+      state: "running",
+      result_summary: "",
+      error: "",
+      depth: 1,
+      created_at: 1,
+      updated_at: 1,
+      completed_at: null,
+    };
+    let state = applyEvent(emptyWorkspace, event(1, "handoff.created", handoff));
+    state = applyEvent(state, event(2, "handoff.created", { ...handoff, id: "hnd_2" }));
+    state = applyEvent(state, event(3, "handoff.updated", { ...handoff, state: "done" }));
+    expect(state.handoffs.map((h) => [h.id, h.state])).toEqual([
+      ["hnd_1", "done"],
+      ["hnd_2", "running"],
+    ]);
+  });
 });
