@@ -92,7 +92,7 @@ fn current(
     let Some(reply) = engine.find_message(said_in)? else {
         return Ok(None);
     };
-    for handoff in open_in(engine, room)? {
+    for handoff in open_in(engine, room)?.into_iter().rev() {
         if &handoff.target_room_id != room || &handoff.to_bot_id != bot {
             continue;
         }
@@ -663,6 +663,7 @@ impl Tool for TeamActivityTool {
             }
             let finished: Vec<&Handoff> = all
                 .iter()
+                .rev()
                 .filter(|h| h.state.is_terminal())
                 .take(8)
                 .collect();
