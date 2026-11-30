@@ -966,7 +966,7 @@ function StepItem({ step, onDecide }: { step: ToolStep; onDecide: Decide }) {
   );
 }
 
-function ApprovalCard({
+export function ApprovalCard({
   id,
   tool,
   reason,

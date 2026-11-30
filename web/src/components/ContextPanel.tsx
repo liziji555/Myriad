@@ -4,6 +4,8 @@ import type { BotStopTarget, GlobalBotSignal } from "../api/presence";
 import type { TaskBoard } from "../api/tasks";
 import type { LinkActions, RoutineActions, TaskActions, Team } from "../api/useWorkspace";
 import type {
+  ApprovalDecision,
+  ApprovalId,
   Bot,
   BotId,
   CheckpointInfo,
@@ -17,6 +19,7 @@ import type {
   TaskId,
 } from "../api/types";
 import type { ExecCard } from "../api/execution";
+import type { PendingApproval } from "../api/orgchart";
 import { AuditPanel } from "./AuditPanel";
 import { BotProfilePanel, type BotProfileFocusRequest } from "./BotProfilePanel";
 import { ExecutionPanel } from "./ExecutionPanel";
@@ -90,6 +93,8 @@ interface Props {
   handoffs: readonly Handoff[];
   onOpenRoom(roomId: RoomId): void;
   onCancelHandoff(id: HandoffId): Promise<unknown>;
+  handoffApprovals: readonly PendingApproval[];
+  onDecideApproval(id: ApprovalId, decision: ApprovalDecision): Promise<void>;
   /** 变了就让「用量」页重新拉一次。 */
   usageKey: number;
   /** 「执行」页：每个 Bot 一张卡片。 */
@@ -133,6 +138,8 @@ export function ContextPanel({
   handoffs,
   onOpenRoom,
   onCancelHandoff,
+  handoffApprovals,
+  onDecideApproval,
   usageKey,
   execution,
   globalSignals,
@@ -351,6 +358,8 @@ export function ContextPanel({
             handoffs={handoffs}
             onOpenRoom={onOpenRoom}
             onCancel={onCancelHandoff}
+            approvals={handoffApprovals}
+            onDecide={onDecideApproval}
           />
         )}
         {tab === "members" && <MembersPanel key={room.id} room={room} members={members} bots={bots} team={team} />}

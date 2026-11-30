@@ -127,6 +127,8 @@ export interface WorkspaceView extends Workspace {
   /** 改排着的一句（改字、挪一位）。已经发出去的会失败。 */
   editQueued(id: QueuedId, edit: EditQueuedRequest): Promise<void>;
   cancelQueued(id: QueuedId): Promise<void>;
+  /** 在后台关注这些房间（不切过去）：拉一页最近的消息，之后事件流送来的也留着。看别的房间里的审批卡要用。 */
+  watchRooms(roomIds: readonly RoomId[]): void;
   decideApproval(id: ApprovalId, decision: ApprovalDecision): Promise<void>;
   /** 收起一条提醒。 */
   dismissNotice(id: NoticeId): Promise<void>;
@@ -488,6 +490,26 @@ export function useWorkspace(): WorkspaceView {
     await api.stopBot(roomId, botId);
   }, []);
 
+  const backgroundRooms = useRef<Record<RoomId, number>>({});
+  const watchRooms = useCallback((roomIds: readonly RoomId[]) => {
+    const myReset = resetGen.current;
+    for (const roomId of roomIds) {
+      // 重新连上之后别的房间的消息都丢了：那之后要再拉一次。
+      if (backgroundRooms.current[roomId] === myReset || activeRoom.current === roomId) continue;
+      backgroundRooms.current[roomId] = myReset;
+      setChat((current) => watchRoom(current, roomId));
+      void api.listMessages(roomId).then(
+        (page) => {
+          if (resetGen.current !== myReset) return;
+          setChat((current) => mergePage(current, roomId, page, false));
+        },
+        () => {
+          delete backgroundRooms.current[roomId];
+        },
+      );
+    }
+  }, []);
+
   const decideApproval = useCallback(async (id: ApprovalId, decision: ApprovalDecision) => {
     // 结果（步骤变成进行中或没有批准）由事件流送来，这里不用改状态。
     await api.decideApproval(id, decision);
@@ -527,6 +549,7 @@ export function useWorkspace(): WorkspaceView {
     cancelQueued,
     stopReply,
     stopBot,
+    watchRooms,
     decideApproval,
     dismissNotice,
   };

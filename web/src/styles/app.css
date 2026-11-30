@@ -5788,3 +5788,34 @@ button.sa-row:hover {
   gap: var(--sa-space-2);
   flex-wrap: wrap;
 }
+
+/* ---- 派出去的活在等批准：审批卡搬到派活的房间，在输入框上面 ------------------ */
+.sa-handoff-approvals {
+  display: grid;
+  gap: var(--sa-space-2);
+  max-height: 40vh;
+  margin: 0;
+  padding: var(--sa-space-2) var(--sa-space-4) 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.sa-handoff-approvals > li {
+  display: grid;
+  gap: var(--sa-space-2);
+  min-width: 0;
+}
+.sa-handoff-approval-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sa-space-2);
+  min-width: 0;
+  font-size: var(--sa-text-sm);
+}
+.sa-handoff-approval-head > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sa-org-node[data-asking] > .sa-org-card {
+  border-color: color-mix(in srgb, var(--sa-warn) 45%, var(--sa-border));
+}

@@ -1,8 +1,18 @@
 import { useState } from "react";
 import { ApiRequestError } from "../api/client";
-import { HANDOFF_LABEL, isOpen, orgTrees, treeSummary, type OrgNode, type OrgTree } from "../api/orgchart";
-import type { Bot, BotId, Handoff, HandoffId, Room, RoomId } from "../api/types";
+import { approvalChoices } from "../api/approvals";
+import {
+  HANDOFF_LABEL,
+  isOpen,
+  orgTrees,
+  treeSummary,
+  type OrgNode,
+  type OrgTree,
+  type PendingApproval,
+} from "../api/orgchart";
+import type { ApprovalDecision, ApprovalId, Bot, BotId, Handoff, HandoffId, Room, RoomId } from "../api/types";
 import { BotAvatar } from "./BotAvatar";
+import { ApprovalCard } from "./Timeline";
 
 interface Props {
   room: Room;
@@ -11,6 +21,9 @@ interface Props {
   handoffs: readonly Handoff[];
   onOpenRoom(roomId: RoomId): void;
   onCancel(id: HandoffId): Promise<unknown>;
+  /** 派出去的活里在等人批准的那些。 */
+  approvals: readonly PendingApproval[];
+  onDecide(id: ApprovalId, decision: ApprovalDecision): Promise<void>;
 }
 
 const AVATAR_STATE = {
@@ -27,7 +40,7 @@ function clock(at: number): string {
 }
 
 /** 右栏的「协作架构图」：谁把活派给了谁、每件活到哪一步了。一次派活一棵树，下级缩进挂在上级下面。 */
-export function OrgChartPanel({ room, rooms, bots, handoffs, onOpenRoom, onCancel }: Props) {
+export function OrgChartPanel({ room, rooms, bots, handoffs, onOpenRoom, onCancel, approvals, onDecide }: Props) {
   const [scope, setScope] = useState<"room" | "all">("room");
   const [activeOnly, setActiveOnly] = useState(false);
   const [open, setOpen] = useState<HandoffId | null>(null);
@@ -75,6 +88,8 @@ export function OrgChartPanel({ room, rooms, bots, handoffs, onOpenRoom, onCance
               currentRoom={room.id}
               onOpenRoom={onOpenRoom}
               onCancel={onCancel}
+              approvals={approvals}
+              onDecide={onDecide}
             />
           ))}
         </ul>
@@ -91,6 +106,8 @@ interface NodeProps {
   currentRoom: RoomId;
   onOpenRoom(roomId: RoomId): void;
   onCancel(id: HandoffId): Promise<unknown>;
+  approvals: readonly PendingApproval[];
+  onDecide(id: ApprovalId, decision: ApprovalDecision): Promise<void>;
 }
 
 function TreeItem({ tree, ...rest }: { tree: OrgTree } & NodeProps) {
@@ -117,7 +134,8 @@ function TreeItem({ tree, ...rest }: { tree: OrgTree } & NodeProps) {
 
 function NodeItem({ node, ...rest }: { node: OrgNode } & NodeProps) {
   const { handoff, children } = node;
-  const { open, onToggle, name, roomName, currentRoom, onOpenRoom, onCancel } = rest;
+  const { open, onToggle, name, roomName, currentRoom, onOpenRoom, onCancel, approvals, onDecide } = rest;
+  const asking = approvals.filter((item) => item.handoff.id === handoff.id);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -139,25 +157,47 @@ function NodeItem({ node, ...rest }: { node: OrgNode } & NodeProps) {
   };
 
   return (
-    <li className="sa-org-node" data-state={handoff.state}>
+    <li className="sa-org-node" data-state={handoff.state} data-asking={asking.length > 0 || undefined}>
       <button
         type="button"
         className="sa-org-card"
         aria-expanded={expanded}
         onClick={() => onToggle(handoff.id)}
       >
-        <BotAvatar id={handoff.to_bot_id} name={name(handoff.to_bot_id)} state={AVATAR_STATE[handoff.state]} size={26} />
+        <BotAvatar
+          id={handoff.to_bot_id}
+          name={name(handoff.to_bot_id)}
+          state={asking.length > 0 ? "waiting" : AVATAR_STATE[handoff.state]}
+          size={26}
+        />
         <span className="sa-org-card-text">
           <span className="sa-org-card-top">
             <strong>{name(handoff.to_bot_id)}</strong>
-            <span className="sa-org-state" data-state={handoff.state}>
-              {HANDOFF_LABEL[handoff.state]}
-            </span>
+            {asking.length > 0 ? (
+              <span className="sa-org-state" data-state="waiting">
+                等你批准
+              </span>
+            ) : (
+              <span className="sa-org-state" data-state={handoff.state}>
+                {HANDOFF_LABEL[handoff.state]}
+              </span>
+            )}
             {handoff.mode === "fire_and_forget" && <span className="sa-org-mode">不等结果</span>}
           </span>
           <span className="sa-org-prompt">{handoff.prompt}</span>
         </span>
       </button>
+      {asking.map((item) => (
+        <ApprovalCard
+          key={item.approval.id}
+          id={item.approval.id}
+          tool={item.tool}
+          reason={item.approval.reason}
+          expiresAt={item.approval.expires_at}
+          choices={approvalChoices(item.approval, item.tool)}
+          onDecide={onDecide}
+        />
+      ))}
       {expanded && (
         <div className="sa-org-detail">
           <h4>派的活</h4>
