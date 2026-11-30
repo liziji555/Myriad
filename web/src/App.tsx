@@ -266,7 +266,8 @@ function Shell() {
   const { watchRooms, phase } = workspace;
   useEffect(() => {
     if (phase === "ready" && openTargets !== "") watchRooms(openTargets.split(","));
-  }, [openTargets, phase, watchRooms]);
+    // 重新连上之后别的房间的消息都清掉了（epoch 变了）：要再关注一次。
+  }, [openTargets, phase, epoch, watchRooms]);
   const handoffApprovals = useMemo(
     () => pendingApprovals(workspace.handoffs, workspace.chat.rooms),
     [workspace.handoffs, workspace.chat.rooms],
