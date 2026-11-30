@@ -398,17 +398,19 @@ async fn work(
             let reply = reply.into_inner().unwrap();
             // 它手上有别的房间派来的活：这一轮的结果送回去。不占着这条道：
             // 道不结束，房间会以为它还在说，把人的下一句话直接交给它。
-            let cursor = session.lock().await.cursor;
-            let (s, r, b, said, outcome) = (
-                shared.clone(),
-                room_id.clone(),
-                bot.id.clone(),
-                reply.clone(),
-                result.clone(),
-            );
-            tokio::spawn(async move {
-                crate::handoff::turn_ended(&s, &r, &b, cursor, said.as_ref(), &outcome).await;
-            });
+            if shared.handoffs_live.load(Ordering::SeqCst) {
+                let cursor = session.lock().await.cursor;
+                let (s, r, b, said, outcome) = (
+                    shared.clone(),
+                    room_id.clone(),
+                    bot.id.clone(),
+                    reply.clone(),
+                    result.clone(),
+                );
+                tokio::spawn(async move {
+                    crate::handoff::turn_ended(&s, &r, &b, cursor, said.as_ref(), &outcome).await;
+                });
+            }
             (bot.id, reply, for_lead, result)
         });
     }

@@ -170,6 +170,8 @@ pub(crate) struct Shared {
     pub routine_rooms: Mutex<std::collections::HashSet<RoomId>>,
     /// 这个进程什么时候起来的。比它早的定时任务消息是上次没做完的，由调度器重做，房间不再答。
     pub started_at: i64,
+    /// 有没有跨房间派活要收结果。没有的时候一轮结束不用去查，房间里那条道照原样马上结束。
+    pub handoffs_live: std::sync::atomic::AtomicBool,
     /// 别的电脑用 `sa share` 共享过来的目录。
     pub shares: Arc<shares::Shares>,
     /// 「上下文用了多少」要用的：会话记录读过的大小，和每个会话上一轮带的系统提示词、工具说明有多大。
@@ -277,6 +279,14 @@ impl RoomLink {
 impl Orchestrator {
     pub fn new(engine: Arc<Engine>, models: Arc<dyn ModelRouter>, settings: Settings) -> Self {
         let harness_slots = settings.max_parallel_harness.max(1);
+        // 上次留下还没结果的派活：不管是从哪个入口启动的（serve、chat），这一次都要接着收。查不到时按有算。
+        let handoffs_live = engine
+            .list_handoffs(&sa_engine::HandoffFilter {
+                room_id: None,
+                active_only: true,
+                limit: Some(1),
+            })
+            .map_or(true, |open| !open.is_empty());
         Self {
             shared: Arc::new(Shared {
                 rooms: Mutex::new(HashMap::new()),
@@ -296,6 +306,7 @@ impl Orchestrator {
                 telegram_username: Mutex::default(),
                 routine_rooms: Mutex::default(),
                 started_at: sa_engine::now_ms(),
+                handoffs_live: std::sync::atomic::AtomicBool::new(handoffs_live),
                 shares: Arc::default(),
                 context: desks::ContextCache::default(),
                 memory: Mutex::default(),
