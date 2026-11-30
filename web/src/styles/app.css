@@ -5664,7 +5664,7 @@ button.sa-row:hover {
 .sa-org-branch {
   margin-left: 13px;
   padding-left: var(--sa-space-3);
-  border-left: var(--sa-line-width, 1px) solid var(--sa-border-strong);
+  border-left: 1px solid var(--sa-border-strong);
 }
 .sa-org-node {
   position: relative;
@@ -5678,7 +5678,7 @@ button.sa-row:hover {
   left: calc(-1 * var(--sa-space-3));
   top: 20px;
   width: var(--sa-space-3);
-  border-top: var(--sa-line-width, 1px) solid var(--sa-border-strong);
+  border-top: 1px solid var(--sa-border-strong);
 }
 .sa-org-card {
   display: flex;
