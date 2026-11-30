@@ -19,7 +19,7 @@ export function repliesOf(
   const handled = activity?.handled_seq ?? 0;
   // 人说的话、定时任务、外面来的事都会叫 Bot 开口：下一条这样的消息之后开始的回复不算给这一句。
   const said = messages.filter(
-    (message) => message.sender.kind !== "bot" && ["chat", "routine", "event"].includes(message.kind),
+    (message) => message.sender.kind !== "bot" && ["chat", "routine", "event", "handoff"].includes(message.kind),
   );
   // Bot 用 `ask_bot` 找别人的那句话一发出来就是写完的，不算它回答了。
   const chats = messages.filter(

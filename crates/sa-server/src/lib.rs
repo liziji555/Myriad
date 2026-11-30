@@ -199,6 +199,11 @@ pub fn router(state: AppState) -> Router {
             "/bots/{bot_id}",
             patch(routes::update_bot).delete(routes::delete_bot),
         )
+        .route("/handoffs", get(routes::list_handoffs))
+        .route(
+            "/handoffs/{handoff_id}/cancel",
+            post(routes::cancel_handoff),
+        )
         .route("/usage", get(routes::usage))
         .route("/notices", get(routes::list_notices))
         .route("/notices/{notice_id}/dismiss", post(routes::dismiss_notice))

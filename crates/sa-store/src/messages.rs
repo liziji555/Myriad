@@ -97,7 +97,7 @@ pub fn list_before(
 /// 房间里 `seq` 大于 `after` 的、人说的话（不算人开的任务卡），按 `seq` 升序。
 pub fn list_user_after(conn: &Connection, room_id: &RoomId, after: i64) -> Result<Vec<Message>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM messages WHERE room_id = ?1 AND seq > ?2 AND sender_kind = 'user' AND kind IN ('chat', 'routine', 'event') ORDER BY seq"
+        "SELECT {COLUMNS} FROM messages WHERE room_id = ?1 AND seq > ?2 AND sender_kind = 'user' AND kind IN ('chat', 'routine', 'event', 'handoff') ORDER BY seq"
     ))?;
     let rows = stmt.query_map(params![room_id.as_str(), after], read_row)?;
     rows.map(|row| row?).collect()
@@ -146,7 +146,7 @@ pub fn last_trigger_before(
            AND ((kind = 'chat'
                  AND (origin IS NULL OR ?4 > 0 OR mentions_json = '[]'
                       OR EXISTS (SELECT 1 FROM json_each(mentions_json) WHERE value = ?3)))
-                OR (kind IN ('routine', 'event') AND json_extract(mentions_json, '$[0]') = ?3))
+                OR (kind IN ('routine', 'event', 'handoff') AND json_extract(mentions_json, '$[0]') = ?3))
          ORDER BY seq DESC LIMIT 1"
     );
     conn.query_row(

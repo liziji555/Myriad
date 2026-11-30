@@ -5,7 +5,8 @@
 
 use crate::{now_ms, to_json, Engine, EngineError, Result, MAX_MESSAGE_CHARS};
 use sa_protocol::{
-    BotId, EventKind, Handoff, HandoffId, HandoffMode, HandoffState, MessageId, RoomId,
+    BotId, EventKind, Handoff, HandoffId, HandoffMode, HandoffState, Message, MessageId,
+    MessageKind, MessageState, Room, RoomId, Sender,
 };
 use sa_store::{bots, events, handoffs, rooms, Connection};
 
@@ -324,6 +325,71 @@ fn clip(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
     out.push('…');
     out
+}
+
+impl Engine {
+    /// 往房间里放一句跨房间派活的话（派来的活，或者回报），交给 `to`。
+    /// 不是人说的，界面上不当成人的发言显示。
+    pub fn post_handoff_message(
+        &self,
+        room_id: &RoomId,
+        to: &BotId,
+        title: &str,
+        body: &str,
+    ) -> Result<Message> {
+        let now = now_ms();
+        let (message, seq) = self.store.write(|tx| {
+            if rooms::get(tx, room_id)?.is_none() {
+                return Ok(Err(EngineError::NotFound("没有这个房间".into())));
+            }
+            let message = Message {
+                id: MessageId::new(),
+                seq: 0,
+                room_id: room_id.clone(),
+                sender: Sender::User,
+                content: format!("{title}\n\n{body}"),
+                mentions: vec![to.clone()],
+                hop: 0,
+                reply_to: vec![],
+                kind: MessageKind::Handoff,
+                task_id: None,
+                run_id: None,
+                origin: None,
+                steps: vec![],
+                state: MessageState::Complete,
+                error: None,
+                rev: 0,
+                created_at: now,
+                updated_at: now,
+            };
+            Ok(Ok(crate::messages::add_message(tx, message)?))
+        })??;
+        self.publish(seq);
+        Ok(message)
+    }
+
+    /// 一条消息。没有就是 `None`。
+    pub fn find_message(&self, id: &MessageId) -> Result<Option<Message>> {
+        Ok(self.store.read(|c| sa_store::messages::get(c, id))?)
+    }
+
+    /// 这个 Bot 自己的房间（只有它一个成员）。没有就建一个，名字用 Bot 的名字。
+    pub fn solo_room(&self, bot_id: &BotId) -> Result<Room> {
+        let bot = self.get_bot(bot_id)?;
+        let solo = self
+            .list_rooms()?
+            .into_iter()
+            .find(|room| room.member_bot_ids.as_slice() == std::slice::from_ref(bot_id));
+        match solo {
+            Some(room) => Ok(room),
+            None => self.create_room_with(&sa_protocol::CreateRoomRequest {
+                name: bot.name,
+                member_bot_ids: Some(vec![bot_id.clone()]),
+                host_bot_id: Some(bot_id.clone()),
+                discussion: None,
+            }),
+        }
+    }
 }
 
 #[cfg(test)]

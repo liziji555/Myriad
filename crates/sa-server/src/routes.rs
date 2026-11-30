@@ -521,6 +521,37 @@ pub async fn usage(State(state): State<AppState>) -> Result<Json<UsageSummary>, 
 }
 
 #[derive(Deserialize)]
+pub struct HandoffQuery {
+    /// 只看和这个房间有关的（从它派出去的，或者派到它里面的）。
+    room_id: Option<RoomId>,
+    /// 只看还没有结果的。
+    active_only: Option<bool>,
+    limit: Option<u32>,
+}
+
+/// 跨房间派出去的活，新的在后。
+pub async fn list_handoffs(
+    State(state): State<AppState>,
+    query: Result<Query<HandoffQuery>, QueryRejection>,
+) -> Result<Json<Vec<sa_protocol::Handoff>>, AppError> {
+    let Query(query) = query.map_err(|e| AppError::bad_request(e.body_text()))?;
+    let filter = sa_engine::HandoffFilter {
+        room_id: query.room_id,
+        active_only: query.active_only.unwrap_or(false),
+        limit: Some(query.limit.unwrap_or(200).min(500)),
+    };
+    Ok(Json(state.orchestrator.list_handoffs(filter).await?))
+}
+
+/// 取消一件派出去的活，连同它下面还没结果的。返回被取消的那几件。
+pub async fn cancel_handoff(
+    State(state): State<AppState>,
+    Path(handoff_id): Path<sa_protocol::HandoffId>,
+) -> Result<Json<Vec<sa_protocol::Handoff>>, AppError> {
+    Ok(Json(state.orchestrator.cancel_handoff(&handoff_id).await?))
+}
+
+#[derive(Deserialize)]
 pub struct AuditQuery {
     room: Option<RoomId>,
     task: Option<TaskId>,

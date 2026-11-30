@@ -178,7 +178,10 @@ export function flowOf(
   };
 
   const shown = messages.filter(
-    (message) => message.kind !== "routine" && message.kind !== "event",
+    (message) =>
+      message.kind !== "routine" &&
+      message.kind !== "event" &&
+      message.kind !== "handoff",
   );
   const handoffs = handoffsOf(shown, discussion);
   /** Bot 用 `ask_bot` 发出去的那句话，和它回复里那一步对上：节点画在那一步的位置。 */
@@ -260,9 +263,18 @@ export function flowOf(
   for (const message of messages) {
     const { sender } = message;
     // 定时任务、外部事件叫起来的回复，不是在回你上一句话。
-    if (message.kind === "routine" || message.kind === "event") {
+    if (
+      message.kind === "routine" ||
+      message.kind === "event" ||
+      message.kind === "handoff"
+    ) {
       lastAsk = null;
-      trigger = message.kind === "routine" ? "接到定时任务" : "接到外部事件";
+      trigger =
+        message.kind === "routine"
+          ? "接到定时任务"
+          : message.kind === "event"
+            ? "接到外部事件"
+            : "接到跨房间派活";
       continue;
     }
     if (sender.kind === "user") {
