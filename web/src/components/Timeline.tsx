@@ -241,6 +241,8 @@ export function Timeline({
           }
           if (message.kind === "event")
             return <EventItem key={message.id} message={message} />;
+          if (message.kind === "handoff")
+            return <HandoffItem key={message.id} message={message} />;
           const task = tasks.find((t) => t.id === message.task_id);
           if (message.kind === "task" || message.kind === "delivery") {
             return (
@@ -350,6 +352,40 @@ function EventItem({ message }: { message: Message }) {
       {body !== "" && (
         <details className="sa-event-body">
           <summary>原文</summary>
+          <pre>{body}</pre>
+        </details>
+      )}
+    </li>
+  );
+}
+
+/** 跨房间派活的一句话：别的 Bot 派来的活，或者派出去的活的回报。不是人说的，正文默认收着。 */
+function HandoffItem({ message }: { message: Message }) {
+  const cut = message.content.indexOf("\n\n");
+  const title = cut < 0 ? message.content : message.content.slice(0, cut);
+  const body = cut < 0 ? "" : message.content.slice(cut + 2);
+  return (
+    <li
+      className="sa-msg-event"
+      data-message-id={message.id}
+      data-kind="handoff"
+    >
+      <div className="sa-event-head">
+        <span className="sa-tag">跨房间派活</span>
+        <span>
+          {title}
+          {message.state === "cancelled" && "（已取消）"}
+        </span>
+        <time
+          className="sa-msg-time"
+          dateTime={new Date(message.created_at).toISOString()}
+        >
+          {formatTime(message.created_at)}
+        </time>
+      </div>
+      {body !== "" && (
+        <details className="sa-event-body">
+          <summary>内容</summary>
           <pre>{body}</pre>
         </details>
       )}

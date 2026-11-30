@@ -118,7 +118,7 @@ impl Orchestrator {
         let shared = &self.shared;
         let limit = shared.settings.watchdog.repeat_limit;
         let busy: Vec<RoomId> = {
-            let rooms = self.rooms.lock().unwrap();
+            let rooms = self.shared.rooms.lock().unwrap();
             rooms
                 .iter()
                 .filter(|(_, handle)| handle.link.busy())

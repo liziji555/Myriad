@@ -401,6 +401,9 @@ pub enum MessageKind {
     /// 外面发生的事（GitHub 上新开了 issue、有人评论、CI 跑完了）：内容是给人看的一句话加原文，
     /// `mentions` 是该看这件事的 Bot；空着就只是摆在时间线上，没有 Bot 接。
     Event,
+    /// 跨房间派活的一句话：别的房间的 Bot 派来的活，或者派出去的活的回报。
+    /// `mentions` 是该接这句话的 Bot；内容是「一句话说明、空行、正文」。
+    Handoff,
 }
 
 str_enum!(MessageKind {
@@ -410,6 +413,7 @@ str_enum!(MessageKind {
     Delivery => "delivery",
     Routine => "routine",
     Event => "event",
+    Handoff => "handoff",
 });
 
 /// 房间之外的地方。

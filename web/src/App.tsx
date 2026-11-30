@@ -71,6 +71,12 @@ function Shell() {
   const emit = useLight();
   const workspace = useWorkspace();
   const [selected, setSelected] = useState<RoomId | null>(null);
+  // 还没选过房间时显示的是第一个：把它记成选中的。不然后台新建了房间（Bot 派活时建的）排到最前面，
+  // 眼前的房间会被换掉。
+  const firstRoom = workspace.rooms[0]?.id;
+  useEffect(() => {
+    if (selected === null && firstRoom) setSelected(firstRoom);
+  }, [selected, firstRoom]);
   const [tab, setTab] = useState<PanelTab>("execution");
   const [roomsOpen, setRoomsOpen] = useState(false);
   const docked = useMedia(DOCKED);

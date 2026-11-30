@@ -1446,3 +1446,64 @@ async fn cross_origin_mutations_are_rejected() {
         StatusCode::CREATED
     );
 }
+
+/// 派出去的活能按房间、按是否还在做来查；取消之后不再算在做的，再取消一次什么也不动。
+#[tokio::test]
+async fn handoffs_are_listed_and_cancelled_over_http() {
+    let (app, engine) = app();
+    let room = engine.list_rooms().unwrap().pop().unwrap();
+    let lead = room.host_bot_id.clone().unwrap();
+    let coder = engine
+        .create_bot("Coder", sa_protocol::ModelTier::Mid, "写代码")
+        .unwrap();
+    let target = engine.solo_room(&coder.id).unwrap();
+    let handoff = engine
+        .create_handoff(sa_engine::NewHandoff {
+            parent: None,
+            origin_room_id: room.id.clone(),
+            target_room_id: target.id.clone(),
+            from_bot_id: lead,
+            to_bot_id: coder.id.clone(),
+            origin_message_id: None,
+            prompt: "修 bug".into(),
+            mode: sa_protocol::HandoffMode::FireAndForget,
+        })
+        .unwrap();
+
+    let path = format!("/api/handoffs?room_id={}&active_only=true", room.id);
+    let listed: Vec<sa_protocol::Handoff> =
+        json(app.clone().oneshot(get(&path)).await.unwrap()).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, handoff.id);
+    let other = engine.create_room("别的房间").unwrap();
+    let elsewhere: Vec<sa_protocol::Handoff> = json(
+        app.clone()
+            .oneshot(get(&format!("/api/handoffs?room_id={}", other.id)))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(elsewhere.is_empty());
+
+    let cancel = format!("/api/handoffs/{}/cancel", handoff.id);
+    let response = app.clone().oneshot(post(&cancel, "")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cancelled: Vec<sa_protocol::Handoff> = json(response).await;
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(cancelled[0].state, sa_protocol::HandoffState::Cancelled);
+    let active: Vec<sa_protocol::Handoff> =
+        json(app.clone().oneshot(get(&path)).await.unwrap()).await;
+    assert!(active.is_empty());
+    let all: Vec<sa_protocol::Handoff> =
+        json(app.clone().oneshot(get("/api/handoffs")).await.unwrap()).await;
+    assert_eq!(all.len(), 1);
+
+    let again = app.clone().oneshot(post(&cancel, "")).await.unwrap();
+    assert_eq!(again.status(), StatusCode::OK);
+    assert!(json::<Vec<sa_protocol::Handoff>>(again).await.is_empty());
+    let missing = app
+        .oneshot(post("/api/handoffs/hnd_nope/cancel", ""))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}

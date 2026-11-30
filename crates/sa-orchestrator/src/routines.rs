@@ -172,7 +172,7 @@ impl Orchestrator {
 
     /// 房间的后台任务是不是正在干活。
     fn room_active(&self, room_id: &RoomId) -> bool {
-        let rooms = self.rooms.lock().unwrap();
+        let rooms = self.shared.rooms.lock().unwrap();
         rooms
             .get(room_id)
             .is_some_and(|handle| handle.link.active.load(Ordering::SeqCst))
@@ -270,7 +270,7 @@ impl Orchestrator {
         let deadline = tokio::time::Instant::now() + settings.settle;
         let finished = loop {
             let taken = {
-                let rooms = self.rooms.lock().unwrap();
+                let rooms = self.shared.rooms.lock().unwrap();
                 rooms.get(&routine.room_id).is_some_and(|handle| {
                     handle.link.handled.load(Ordering::SeqCst) >= posted.seq
                         && !handle.link.active.load(Ordering::SeqCst)
