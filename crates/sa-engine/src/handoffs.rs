@@ -368,6 +368,35 @@ impl Engine {
         Ok(message)
     }
 
+    /// 撤掉一句派活的话（那件活取消了）：还没看到它的 Bot 不会再看到，界面上标成已取消。
+    /// 不是派活的话、已经撤掉的，什么也不动。
+    pub fn retract_handoff_message(&self, id: &MessageId) -> Result<()> {
+        let now = now_ms();
+        let seq = self.store.write(|tx| {
+            let Some(mut message) = sa_store::messages::get(tx, id)? else {
+                return Ok(None);
+            };
+            if message.kind != MessageKind::Handoff || message.state != MessageState::Complete {
+                return Ok(None);
+            }
+            message.state = MessageState::Cancelled;
+            message.rev += 1;
+            message.updated_at = now;
+            sa_store::messages::update(tx, &message)?;
+            Ok(Some(events::append(
+                tx,
+                Some(&message.room_id),
+                EventKind::MessageUpdated,
+                &to_json(&message),
+                now,
+            )?))
+        })?;
+        if let Some(seq) = seq {
+            self.publish(seq);
+        }
+        Ok(())
+    }
+
     /// 一条消息。没有就是 `None`。
     pub fn find_message(&self, id: &MessageId) -> Result<Option<Message>> {
         Ok(self.store.read(|c| sa_store::messages::get(c, id))?)

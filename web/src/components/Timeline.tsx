@@ -372,7 +372,10 @@ function HandoffItem({ message }: { message: Message }) {
     >
       <div className="sa-event-head">
         <span className="sa-tag">跨房间派活</span>
-        <span>{title}</span>
+        <span>
+          {title}
+          {message.state === "cancelled" && "（已取消）"}
+        </span>
         <time
           className="sa-msg-time"
           dateTime={new Date(message.created_at).toISOString()}

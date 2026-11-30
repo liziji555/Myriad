@@ -545,3 +545,89 @@ async fn a_delivered_handoff_nobody_started_is_done_after_restart() {
     );
     rig.orchestrator.shutdown().await;
 }
+
+/// 对方还没看到就取消了：那句话撤掉，对方的房间醒来也不会去做。
+#[tokio::test]
+async fn a_handoff_cancelled_before_it_was_read_is_never_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = boot(dir.path());
+    let room = rig.engine.solo_room(&rig.coder).unwrap();
+    let handoff = rig
+        .engine
+        .create_handoff(sa_engine::NewHandoff {
+            parent: None,
+            origin_room_id: rig.room.clone(),
+            target_room_id: room.id.clone(),
+            from_bot_id: rig.lead.clone(),
+            to_bot_id: rig.coder.clone(),
+            origin_message_id: None,
+            prompt: "修 bug".into(),
+            mode: sa_protocol::HandoffMode::Wait,
+        })
+        .unwrap();
+    let posted = rig
+        .engine
+        .post_handoff_message(&room.id, &rig.coder, "主控 派来的活", "修 bug")
+        .unwrap();
+    rig.engine
+        .update_handoff(
+            &handoff.id,
+            sa_engine::HandoffPatch {
+                target_message_id: Some(posted.id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let coder = rig.script("Coder", vec![MockReply::text("修好了")]);
+    rig.script_lead(vec![MockReply::text("取消了。")]);
+
+    rig.orchestrator.cancel_handoff(&handoff.id).await.unwrap();
+    rig.orchestrator.resume_rooms().unwrap();
+    rig.lead_said("取消了。").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(coder.requests().is_empty(), "取消了的活不该再做");
+    let there = rig.messages(&room.id);
+    assert_eq!(there.len(), 1);
+    assert_eq!(there[0].state, MessageState::Cancelled);
+    rig.orchestrator.shutdown().await;
+}
+
+/// 对方在等它自己派出去的活时被人停下：它和下级一起取消，下级不会再回来把它叫醒。
+#[tokio::test]
+async fn stopping_a_bot_also_cancels_what_it_passed_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = boot(dir.path());
+    rig.script_lead(vec![
+        send(&[("c1", "Coder", "做功能并找人审", true)]),
+        MockReply::text("派了。"),
+        MockReply::text("Coder 被停了。"),
+    ]);
+    // Coder 派完之后还在接着说，这时被人停下。
+    let coder = rig.script(
+        "Coder",
+        vec![
+            send(&[("c2", "Reviewer", "审一下", true)]),
+            MockReply::Hang(vec![StreamEvent::TextDelta("我接着".into())]),
+        ],
+    );
+    rig.script(
+        "Reviewer",
+        vec![MockReply::Hang(vec![StreamEvent::TextDelta("在看".into())])],
+    );
+    rig.say("做个功能").await;
+    rig.state_is(&rig.coder, HandoffState::Waiting).await;
+    rig.state_is(&rig.reviewer, HandoffState::Running).await;
+    let top = rig.handoff_to(&rig.coder).unwrap();
+    rig.until("Coder 说到第二步", || coder.requests().len() == 2)
+        .await;
+
+    assert!(rig.orchestrator.stop_bot(&top.target_room_id, &rig.coder));
+    rig.lead_said("Coder 被停了。").await;
+    assert!(rig
+        .handoffs()
+        .iter()
+        .all(|h| h.state == HandoffState::Cancelled));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(coder.requests().len(), 2, "Coder 不该再被叫起来");
+    rig.orchestrator.shutdown().await;
+}

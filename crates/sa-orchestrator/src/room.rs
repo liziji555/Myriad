@@ -337,6 +337,10 @@ async fn work(
         // 定时任务和外面来的事各有指定的 Bot，别的 Bot 看不到它们：每个被指定的都要轮到。
         // 它们不是人说的话，不打断排着队的。
         for message in &fresh {
+            // 撤掉的派活的话：那件活取消了，不用再接。
+            if message.kind == MessageKind::Handoff && message.state != MessageState::Complete {
+                continue;
+            }
             // 上次没做完的定时任务：调度器在租约过期后会重做这一次，这里再答就做了两遍。
             if message.kind == MessageKind::Routine && message.created_at < shared.started_at {
                 continue;
@@ -392,10 +396,19 @@ async fn work(
             )
             .await;
             let reply = reply.into_inner().unwrap();
-            // 它手上有别的房间派来的活：这一轮的结果送回去。
+            // 它手上有别的房间派来的活：这一轮的结果送回去。不占着这条道：
+            // 道不结束，房间会以为它还在说，把人的下一句话直接交给它。
             let cursor = session.lock().await.cursor;
-            crate::handoff::turn_ended(&shared, &room_id, &bot.id, cursor, reply.as_ref(), &result)
-                .await;
+            let (s, r, b, said, outcome) = (
+                shared.clone(),
+                room_id.clone(),
+                bot.id.clone(),
+                reply.clone(),
+                result.clone(),
+            );
+            tokio::spawn(async move {
+                crate::handoff::turn_ended(&s, &r, &b, cursor, said.as_ref(), &outcome).await;
+            });
             (bot.id, reply, for_lead, result)
         });
     }
@@ -532,6 +545,7 @@ async fn owe_unread(
         // 人点名的话也一样：点了两个，人只停了其中一个，另一个还排着。
         // 没做完的定时任务由调度器重做，这里再补一次就做了两遍。
         let targets = match message.kind {
+            MessageKind::Handoff if message.state != MessageState::Complete => continue,
             MessageKind::Event | MessageKind::Handoff => {
                 &message.mentions[..message.mentions.len().min(1)]
             }
@@ -1062,15 +1076,19 @@ async fn turn(
                     said_in: draft.id.clone(),
                 });
                 // 跨房间派活：每个内置 Bot 都能把事交给团队里别的 Bot，结果自动送回来。
-                tools.register(crate::handoff::SendToBotTool {
-                    shared: shared.clone(),
-                    room_id: room_id.clone(),
-                    from: bot.clone(),
-                    said_in: draft.id.clone(),
-                });
-                tools.register(crate::handoff::TeamActivityTool {
-                    shared: shared.clone(),
-                });
+                // 接了外面（Telegram、GitHub）的房间里不给：外面的人说的话不能借它派到别的房间去做，
+                // 别的房间在忙什么也不能被带到外面。
+                if !is_linked {
+                    tools.register(crate::handoff::SendToBotTool {
+                        shared: shared.clone(),
+                        room_id: room_id.clone(),
+                        from: bot.clone(),
+                        said_in: draft.id.clone(),
+                    });
+                    tools.register(crate::handoff::TeamActivityTool {
+                        shared: shared.clone(),
+                    });
+                }
                 tools
             };
 
@@ -2049,6 +2067,11 @@ impl RoomInbox {
             let mine = matches!(&message.sender, Sender::Bot { bot_id } if bot_id == &self.bot_id);
             match message.kind {
                 MessageKind::Chat => {}
+                // 撤掉的派活的话（那件活取消了）：谁都不用看。
+                MessageKind::Handoff if message.state != MessageState::Complete => {
+                    see(message.seq, waiting, &mut next_last_seq, &mut next_ahead);
+                    continue;
+                }
                 // 定时任务只交给负责它的那个 Bot，别的 Bot 不用看。
                 // 外面来的事也一样：只交给指定的那个 Bot，没指定的谁都不用看。
                 MessageKind::Routine | MessageKind::Event | MessageKind::Handoff

@@ -14,6 +14,7 @@ use sa_protocol::{
 use sa_tools::{Tool, ToolCtx, ToolError, ToolResult};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// 派来的活那句话的标题结尾。
@@ -21,9 +22,27 @@ const TASK_TITLE: &str = "派来的活";
 /// 回报那句话的标题结尾。
 const REPORT_TITLE: &str = "的回报";
 
-/// 「下级有了结果、给上级送回报」和「上级这一轮说完、看自己的活算不算做完」不能交错着做：
-/// 否则上级可能在回报送到之前就被当成做完了。
-static SETTLING: Mutex<()> = Mutex::new(());
+/// 收结果时要串着做的事共用这一把锁：「下级有了结果、给上级送回报」和「上级这一轮说完、看自己的活算不算做完」
+/// 不能交错，否则上级可能在回报送到之前就被当成做完了。
+/// 里面记着已经回报过的批次（按派活的那条回复），同一批不回报两次。
+static SETTLING: Mutex<Option<HashSet<MessageId>>> = Mutex::new(None);
+
+struct Settling(std::sync::MutexGuard<'static, Option<HashSet<MessageId>>>);
+
+fn settling() -> Settling {
+    let mut guard = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_insert_with(HashSet::new);
+    Settling(guard)
+}
+
+impl Settling {
+    /// 这一批是不是第一次回报。
+    fn first_report(&mut self, batch: &MessageId) -> bool {
+        self.0
+            .as_mut()
+            .is_some_and(|seen| seen.insert(batch.clone()))
+    }
+}
 
 /// 一轮是怎么结束的。
 pub(crate) enum End {
@@ -62,11 +81,30 @@ fn open_in(engine: &Engine, room: &RoomId) -> Result<Vec<Handoff>, EngineError> 
     })
 }
 
-/// 这个 Bot 在这个房间里正在做的那件派来的活（最新的一件）。
-fn current(engine: &Engine, room: &RoomId, bot: &BotId) -> Result<Option<Handoff>, EngineError> {
-    Ok(open_in(engine, room)?
-        .into_iter()
-        .rfind(|h| &h.target_room_id == room && &h.to_bot_id == bot))
+/// 这条回复是在做哪件派来的活：它开口之前已经送到的里面最新的一件。
+/// 开口之后才送到的它还没看，不能算。
+fn current(
+    engine: &Engine,
+    room: &RoomId,
+    bot: &BotId,
+    said_in: &MessageId,
+) -> Result<Option<Handoff>, EngineError> {
+    let Some(reply) = engine.find_message(said_in)? else {
+        return Ok(None);
+    };
+    for handoff in open_in(engine, room)? {
+        if &handoff.target_room_id != room || &handoff.to_bot_id != bot {
+            continue;
+        }
+        let delivered = match &handoff.target_message_id {
+            Some(id) => engine.find_message(id)?,
+            None => None,
+        };
+        if delivered.is_some_and(|delivered| delivered.seq < reply.seq) {
+            return Ok(Some(handoff));
+        }
+    }
+    Ok(None)
 }
 
 fn name_of(engine: &Engine, bot: &BotId) -> String {
@@ -76,7 +114,13 @@ fn name_of(engine: &Engine, bot: &BotId) -> String {
 }
 
 /// 一件要等结果的活有了结果：和它一起派出去的都有结果了，就把回报送回派活的房间。
-fn report(engine: &Engine, handoff: &Handoff, next: &mut Followup) -> Result<(), EngineError> {
+/// 派活的那条回复还没写完时不回报（它可能还要再派）：等它写完，见 [`report_batches_of`]。
+fn report(
+    lock: &mut Settling,
+    engine: &Engine,
+    handoff: &Handoff,
+    next: &mut Followup,
+) -> Result<(), EngineError> {
     if handoff.mode != HandoffMode::Wait {
         return Ok(());
     }
@@ -89,6 +133,14 @@ fn report(engine: &Engine, handoff: &Handoff, next: &mut Followup) -> Result<(),
     let batch = engine.handoff_wait_siblings(handoff)?;
     if batch.iter().any(|one| !one.state.is_terminal()) {
         return Ok(());
+    }
+    if let Some(said_in) = &handoff.origin_message_id {
+        let writing = engine
+            .find_message(said_in)?
+            .is_some_and(|reply| reply.state == MessageState::Streaming);
+        if writing || !lock.first_report(said_in) {
+            return Ok(());
+        }
     }
     let mut names: Vec<String> = vec![];
     let mut body = String::new();
@@ -118,6 +170,63 @@ fn report(engine: &Engine, handoff: &Handoff, next: &mut Followup) -> Result<(),
     Ok(())
 }
 
+/// 一条回复写完了：它派出去的活要是在它写的时候就都有了结果，现在回报。
+fn report_batches_of(
+    lock: &mut Settling,
+    engine: &Engine,
+    room: &RoomId,
+    said_in: &MessageId,
+    next: &mut Followup,
+) -> Result<(), EngineError> {
+    let sent = engine.list_handoffs(&HandoffFilter {
+        room_id: Some(room.clone()),
+        active_only: false,
+        limit: Some(200),
+    })?;
+    let first = sent.iter().find(|h| {
+        h.origin_message_id.as_ref() == Some(said_in)
+            && h.mode == HandoffMode::Wait
+            && h.state.is_terminal()
+    });
+    match first {
+        Some(first) => report(lock, engine, first, next),
+        None => Ok(()),
+    }
+}
+
+/// 这件活不做了（取消，或者重启时收掉）：送去的那句话撤掉，对方还没看的话就不会再看到。
+fn retract(engine: &Engine, handoff: &Handoff) {
+    if let Some(id) = &handoff.target_message_id {
+        if let Err(error) = engine.retract_handoff_message(id) {
+            tracing::warn!(handoff = %handoff.id, "派活的话没撤掉：{error}");
+        }
+    }
+}
+
+/// 取消一件活连同它下面还没结果的。只有正在做的 Bot 要停下；在等下级的那些没有在说话，
+/// 停它们会误伤它们手上别的事。
+fn cancel_tree(
+    engine: &Engine,
+    id: &HandoffId,
+    next: &mut Followup,
+) -> Result<Vec<Handoff>, EngineError> {
+    let top = engine.get_handoff(id)?;
+    let before: HashMap<HandoffId, HandoffState> = engine
+        .get_handoff_tree(&top.root_id)?
+        .into_iter()
+        .map(|h| (h.id, h.state))
+        .collect();
+    let cancelled = engine.cancel_handoff_cascade(id)?;
+    for gone in &cancelled {
+        retract(engine, gone);
+        if before.get(&gone.id) == Some(&HandoffState::Running) {
+            next.stop
+                .push((gone.target_room_id.clone(), gone.to_bot_id.clone()));
+        }
+    }
+    Ok(cancelled)
+}
+
 /// 取消这件活下面还没结果的活（它自己不动）。
 fn cancel_below(
     engine: &Engine,
@@ -126,9 +235,7 @@ fn cancel_below(
 ) -> Result<(), EngineError> {
     for child in engine.get_handoff_tree(&handoff.root_id)? {
         if child.parent_handoff_id.as_ref() == Some(&handoff.id) && !child.state.is_terminal() {
-            for gone in engine.cancel_handoff_cascade(&child.id)? {
-                next.stop.push((gone.target_room_id, gone.to_bot_id));
-            }
+            cancel_tree(engine, &child.id, next)?;
         }
     }
     Ok(())
@@ -138,32 +245,38 @@ fn cancel_below(
 ///
 /// `cursor` 是它看到了房间里的哪一条；`None` 表示这一轮根本没开始成。
 /// 它还在等自己派出去的活（`waiting`）时不算做完：回报送到后它会再说一轮。
-pub(crate) fn settle(
+/// 被人停下时不一样：在等的也一起取消，下级不再回来把它叫醒。
+fn settle(
+    lock: &mut Settling,
     engine: &Engine,
     room: &RoomId,
     bot: &BotId,
     cursor: Option<i64>,
     end: End,
-) -> Result<Followup, EngineError> {
-    let _guard = SETTLING.lock().unwrap();
-    let mut next = Followup::default();
+    next: &mut Followup,
+) -> Result<(), EngineError> {
+    let stopped = matches!(end, End::Stopped);
     let open: Vec<Handoff> = open_in(engine, room)?
         .into_iter()
         .filter(|h| {
-            &h.target_room_id == room && &h.to_bot_id == bot && h.state == HandoffState::Running
+            &h.target_room_id == room
+                && &h.to_bot_id == bot
+                && (h.state == HandoffState::Running
+                    || (stopped && h.state == HandoffState::Waiting))
         })
         .collect();
     if open.is_empty() {
-        return Ok(next);
+        return Ok(());
     }
-    if let Some(cursor) = cursor {
+    if let (Some(cursor), false) = (cursor, stopped) {
         // 还有派活的话（新的活、下级的回报）没看：它会再说一轮，到那时再算。
-        let unread = engine
-            .user_messages_after(room, cursor)?
-            .iter()
-            .any(|m| m.kind == MessageKind::Handoff && m.mentions.first() == Some(bot));
+        let unread = engine.user_messages_after(room, cursor)?.iter().any(|m| {
+            m.kind == MessageKind::Handoff
+                && m.state == MessageState::Complete
+                && m.mentions.first() == Some(bot)
+        });
         if unread {
-            return Ok(next);
+            return Ok(());
         }
     }
     for handoff in open {
@@ -189,15 +302,18 @@ pub(crate) fn settle(
             },
         };
         if !matches!(end, End::Done(_)) {
-            cancel_below(engine, &handoff, &mut next)?;
+            cancel_below(engine, &handoff, next)?;
         }
         let handoff = engine.update_handoff(&handoff.id, patch)?;
-        report(engine, &handoff, &mut next)?;
+        if stopped {
+            retract(engine, &handoff);
+        }
+        report(lock, engine, &handoff, next)?;
     }
-    Ok(next)
+    Ok(())
 }
 
-/// 房间里一条道结束之后调用：看这一轮的回复是怎么结束的，给它手上派来的活收结果。
+/// 房间里一条道结束之后调用：这一轮派出去的活该回报的回报，它手上派来的活收结果。
 pub(crate) async fn turn_ended(
     shared: &Arc<Shared>,
     room: &RoomId,
@@ -211,14 +327,23 @@ pub(crate) async fn turn_ended(
     let failure = result.as_ref().err().cloned();
     let stopping = shared.shutdown.is_cancelled();
     let done = db(move || {
+        let mut lock = settling();
+        let mut next = Followup::default();
         let (cursor, end) = match reply {
             // 没写出回复：没有要答的就不算；出了错（模型没配好之类）算没做成。
             None => match failure {
                 Some(reason) if !stopping => (None, End::Failed(reason)),
-                _ => return Ok(Followup::default()),
+                _ => return Ok(next),
             },
             Some(reply) => {
-                let end = match engine.find_message(&reply)? {
+                let message = engine.find_message(&reply)?;
+                if message
+                    .as_ref()
+                    .is_none_or(|m| m.state != MessageState::Streaming)
+                {
+                    report_batches_of(&mut lock, &engine, &room_id, &reply, &mut next)?;
+                }
+                let end = match message {
                     // 它决定不说话，回复撤掉了。
                     None => End::Done(String::new()),
                     Some(message) => match message.state {
@@ -229,16 +354,17 @@ pub(crate) async fn turn_ended(
                                 .error
                                 .unwrap_or_else(|| "它的回复没有正常结束".into()),
                         ),
-                        // 服务在关：重启时再收（见 resume）。
-                        MessageState::Interrupted | MessageState::Streaming => {
-                            return Ok(Followup::default())
-                        }
+                        // 服务在关：重启时再收（见 resume_handoffs）。
+                        MessageState::Interrupted | MessageState::Streaming => return Ok(next),
                     },
                 };
                 (Some(cursor), end)
             }
         };
-        settle(&engine, &room_id, &bot_id, cursor, end)
+        settle(
+            &mut lock, &engine, &room_id, &bot_id, cursor, end, &mut next,
+        )?;
+        Ok(next)
     })
     .await;
     match done {
@@ -391,7 +517,7 @@ fn send(
     if target.id == from.id {
         return Ok(Err("不能派给自己。".into()));
     }
-    let parent = current(engine, room, &from.id)?;
+    let parent = current(engine, room, &from.id, said_in)?;
     let target_room = match engine.solo_room(&target.id) {
         Ok(target_room) => target_room,
         Err(error) => return Ok(Err(format!("{} 的房间没建成：{error}", target.name))),
@@ -423,6 +549,7 @@ fn send(
         Ok(posted) => posted,
         Err(error) => {
             // 话没送到：这件活不能一直挂着。
+            let _lock = settling();
             engine.update_handoff(
                 &handoff.id,
                 HandoffPatch {
@@ -536,7 +663,6 @@ impl Tool for TeamActivityTool {
             }
             let finished: Vec<&Handoff> = all
                 .iter()
-                .rev()
                 .filter(|h| h.state.is_terminal())
                 .take(8)
                 .collect();
@@ -574,21 +700,17 @@ impl Orchestrator {
         Ok(db(move || engine.list_handoffs(&filter)).await?)
     }
 
-    /// 取消一件派出去的活，连同它下面还没结果的：在做的 Bot 停下，上一级收到「被取消了」的回报。
+    /// 取消一件派出去的活，连同它下面还没结果的：正在做的 Bot 停下，上一级收到「被取消了」的回报。
     /// 返回被取消的那几件。
     pub async fn cancel_handoff(&self, id: &HandoffId) -> Result<Vec<Handoff>, OrchestratorError> {
         let engine = self.shared.engine.clone();
         let id = id.clone();
         let (cancelled, next) = db(move || {
-            let _guard = SETTLING.lock().unwrap();
-            let cancelled = engine.cancel_handoff_cascade(&id)?;
+            let mut lock = settling();
             let mut next = Followup::default();
-            for gone in &cancelled {
-                next.stop
-                    .push((gone.target_room_id.clone(), gone.to_bot_id.clone()));
-            }
+            let cancelled = cancel_tree(&engine, &id, &mut next)?;
             if let Some(top) = cancelled.iter().find(|gone| gone.id == id) {
-                report(&engine, top, &mut next)?;
+                report(&mut lock, &engine, top, &mut next)?;
             }
             Ok((cancelled, next))
         })
@@ -598,11 +720,12 @@ impl Orchestrator {
     }
 
     /// 启动时调用：上次退出时做到一半的活不重做（那一轮可能已经动过手了），记成没做成并往上回报；
+    /// 那一轮其实已经说完、只是没来得及收的，按它说的收；
     /// 话已经送到、对方还没开始的照常做（房间由 [`Orchestrator::resume_rooms`] 叫醒）。
     /// 返回收掉了几件。
     pub fn resume_handoffs(&self) -> Result<usize, EngineError> {
         let engine = &self.shared.engine;
-        let _guard = SETTLING.lock().unwrap();
+        let mut lock = settling();
         let mut open = engine.list_handoffs(&HandoffFilter {
             room_id: None,
             active_only: true,
@@ -617,46 +740,80 @@ impl Orchestrator {
             if handoff.state != HandoffState::Running {
                 continue;
             }
-            let Some(reason) = interrupted(engine, &handoff)? else {
-                continue;
-            };
-            cancel_below(engine, &handoff, &mut next)?;
-            let handoff = engine.update_handoff(
-                &handoff.id,
-                HandoffPatch {
-                    state: Some(HandoffState::Failed),
-                    error: Some(reason.into()),
+            let patch = match left_off(engine, &handoff)? {
+                LeftOff::NotStarted => continue,
+                LeftOff::Said(text) => HandoffPatch {
+                    state: Some(HandoffState::Done),
+                    result_summary: Some(text),
                     ..HandoffPatch::default()
                 },
-            )?;
-            report(engine, &handoff, &mut next)?;
+                LeftOff::Broken(reason) => {
+                    cancel_below(engine, &handoff, &mut next)?;
+                    retract(engine, &handoff);
+                    HandoffPatch {
+                        state: Some(HandoffState::Failed),
+                        error: Some(reason.into()),
+                        ..HandoffPatch::default()
+                    }
+                }
+            };
+            let handoff = engine.update_handoff(&handoff.id, patch)?;
+            report(&mut lock, engine, &handoff, &mut next)?;
             closed += 1;
         }
+        drop(lock);
         next.run(&self.shared);
         Ok(closed)
     }
 }
 
-/// 这件活是不是在上次退出时断掉了。是的话返回原因。
-fn interrupted(engine: &Engine, handoff: &Handoff) -> Result<Option<&'static str>, EngineError> {
+/// 上次退出时，一件还在做的活停在了哪里。
+enum LeftOff {
+    /// 对方还没开始：重启后照常做。
+    NotStarted,
+    /// 对方那一轮已经说完，只是没来得及收结果。
+    Said(String),
+    /// 断在半路。
+    Broken(&'static str),
+}
+
+fn left_off(engine: &Engine, handoff: &Handoff) -> Result<LeftOff, EngineError> {
     let delivered = match &handoff.target_message_id {
         Some(id) => engine.find_message(id)?,
         None => None,
     };
     let Some(delivered) = delivered else {
-        return Ok(Some("服务重启之前，这件活还没送到对方的房间"));
+        return Ok(LeftOff::Broken("服务重启之前，这件活还没送到对方的房间"));
     };
-    let later: Vec<Message> = engine.messages_after(&handoff.target_room_id, delivered.seq - 1)?;
-    let for_it = |m: &Message| {
-        m.kind == MessageKind::Handoff && m.mentions.first() == Some(&handoff.to_bot_id)
+    let room = engine.messages_after(&handoff.target_room_id, 0)?;
+    let for_it = |m: &&Message| {
+        m.kind == MessageKind::Handoff
+            && m.state == MessageState::Complete
+            && m.mentions.first() == Some(&handoff.to_bot_id)
     };
-    // 最后一句交给它的派活的话（这件活本身，或者下级的回报）之后它已经开过口：那一轮断在半路了。
-    let last = later
+    // 最后一句交给它的派活的话：这件活本身，或者下级的回报。
+    let last = room
         .iter()
-        .rfind(|m| for_it(m))
-        .map_or(delivered.seq, |m| m.seq);
-    let spoke = later.iter().any(|m| {
-        m.seq > last && matches!(&m.sender, Sender::Bot { bot_id } if bot_id == &handoff.to_bot_id)
+        .filter(|m| m.seq >= delivered.seq)
+        .rfind(for_it)
+        .unwrap_or(&delivered);
+    let its =
+        |m: &&Message| matches!(&m.sender, Sender::Bot { bot_id } if bot_id == &handoff.to_bot_id);
+    if let Some(reply) = room.iter().filter(|m| m.seq > last.seq).rfind(its) {
+        return Ok(match reply.state {
+            MessageState::Complete => LeftOff::Said(reply.content.clone()),
+            _ => LeftOff::Broken("做到一半时服务重启了，没有做完"),
+        });
+    }
+    // 那句话送到时它正在说别的、说到一半断了：它可能已经在那一轮里看到这句话，重启后不会再看一遍。
+    let overlapped = room.iter().filter(its).any(|reply| {
+        reply.seq < last.seq
+            && reply.state == MessageState::Interrupted
+            && reply.updated_at >= last.created_at
     });
-    Ok(spoke.then_some("做到一半时服务重启了，没有做完"))
+    Ok(if overlapped {
+        LeftOff::Broken("做到一半时服务重启了，没有做完")
+    } else {
+        LeftOff::NotStarted
+    })
 }

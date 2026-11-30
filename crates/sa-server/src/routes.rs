@@ -529,7 +529,7 @@ pub struct HandoffQuery {
     limit: Option<u32>,
 }
 
-/// 跨房间派出去的活，新的在后。
+/// 跨房间派出去的活，新的在前。
 pub async fn list_handoffs(
     State(state): State<AppState>,
     query: Result<Query<HandoffQuery>, QueryRejection>,
