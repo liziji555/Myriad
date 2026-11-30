@@ -30,10 +30,17 @@ export type IconName =
   | "server"
   | "split"
   | "play"
-  | "undo";
+  | "undo"
+  | "gear";
 
 /** 16×16 的线条图标，颜色跟着文字走。 */
 const PATHS: Record<IconName, ReactNode> = {
+  gear: (
+    <>
+      <circle cx="8" cy="8" r="2.25" />
+      <path d="M8 1.75v1.6M8 12.65v1.6M1.75 8h1.6M12.65 8h1.6M3.58 3.58l1.13 1.13M11.29 11.29l1.13 1.13M3.58 12.42l1.13-1.13M11.29 4.71l1.13-1.13" />
+    </>
+  ),
   search: (
     <>
       <circle cx="7" cy="7" r="4.25" />

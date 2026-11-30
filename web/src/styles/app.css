@@ -4838,6 +4838,13 @@ button.sa-row:hover {
   cursor: pointer;
   transition: border-color var(--sa-motion), background var(--sa-motion);
 }
+/* 盖过 .sa-field input 的整行宽度，不然复选框把名字挤到最右边。 */
+.sa-field .sa-bot-check-row input[type="checkbox"] {
+  flex: none;
+  width: auto;
+  height: auto;
+  padding: 0;
+}
 .sa-bot-check-row[data-checked="true"] {
   border-color: color-mix(in srgb, var(--sa-accent) 55%, var(--sa-border));
   background: color-mix(in srgb, var(--sa-accent) 9%, var(--sa-bg-raised));
@@ -5062,45 +5069,6 @@ button.sa-row:hover {
   color: var(--sa-accent);
 }
 
-.sa-crew-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--sa-border);
-}
-
-.sa-crew-label {
-  font-size: 11px;
-  color: var(--sa-ink-3);
-  font-weight: 500;
-}
-
-.sa-crew-avatars {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.sa-crew-chip {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  border-radius: 999px;
-  display: inline-flex;
-}
-
-.sa-crew-more {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--sa-ink-2);
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--sa-surface-2, rgba(15, 23, 42, 0.06));
-}
 
 .sa-section-head-right {
   display: inline-flex;
@@ -5544,4 +5512,90 @@ button.sa-row:hover {
 .sa-md del {
   text-decoration: line-through;
   color: var(--sa-fg-muted);
+}
+
+/* 左栏底部的齿轮和它弹出的面板入口。 */
+.sa-sidebar-foot {
+  position: relative;
+}
+.sa-settings-button {
+  align-self: flex-end;
+}
+.sa-sidebar-foot:has(.sa-conn-group) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.sa-sidebar-foot .sa-settings-button {
+  margin-left: auto;
+}
+.sa-sidebar[data-collapsed="true"] .sa-sidebar-foot {
+  flex-direction: column;
+}
+.sa-sidebar[data-collapsed="true"] .sa-settings-button {
+  margin-left: 0;
+}
+.sa-settings-menu {
+  position: absolute;
+  left: var(--sa-space-2);
+  bottom: calc(100% + 4px);
+  z-index: 30;
+  width: max(220px, calc(100% - 2 * var(--sa-space-2)));
+  margin: 0;
+  padding: var(--sa-space-1);
+  list-style: none;
+  border: 1px solid var(--sa-border);
+  border-radius: var(--sa-radius-md);
+  background: var(--sa-bg-raised, var(--sa-bg));
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  /* 窗口矮的时候在自己里面滚动，不顶出屏幕。 */
+  max-height: calc(100vh - 72px);
+  max-height: calc(100dvh - 72px);
+  overflow-y: auto;
+}
+/* 菜单会伸到左栏外面（窄条时尤其），要盖在中间画布上面。 */
+.sa-shell .sa-sidebar:has(.sa-settings-menu) {
+  z-index: 40;
+  overflow: visible;
+}
+.sa-shell:not([data-rooms="open"]) .sa-sidebar:has(.sa-settings-menu) {
+  position: relative;
+}
+.sa-sidebar[data-collapsed="true"] .sa-settings-menu .sa-row-label {
+  display: inline;
+}
+.sa-sidebar[data-collapsed="true"] .sa-settings-menu .sa-row {
+  justify-content: flex-start;
+  padding: 0 var(--sa-space-2);
+}
+.sa-island-pill {
+  flex: none;
+}
+.sa-island-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 360px;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: inherit;
+  font-size: var(--sa-text-xs);
+  color: var(--sa-fg-muted);
+  text-align: left;
+  cursor: pointer;
+}
+.sa-island-status:disabled {
+  cursor: default;
+}
+.sa-island-status:not(:disabled):hover {
+  color: var(--sa-fg);
+}
+
+/* 窄条的底栏是竖排的，比较高，菜单要多让出一些。 */
+.sa-sidebar[data-collapsed="true"] .sa-settings-menu {
+  max-height: calc(100vh - 96px);
+  max-height: calc(100dvh - 96px);
 }

@@ -160,7 +160,8 @@ function Shell() {
   const [retry, setRetry] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [theme, setTheme] = useState(loadTheme);
-  const [trajectoryOpen, setTrajectoryOpen] = useState(true);
+  // null：没手动点过，有派活时才展开。
+  const [trajectoryChoice, setTrajectoryOpen] = useState<boolean | null>(null);
   const [flowExpanded, setFlowExpanded] = useState(false);
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [checkpointRefresh, setCheckpointRefresh] = useState(0);
@@ -523,6 +524,7 @@ function Shell() {
           ? `${room.member_bot_ids.length} 位队员协作`
           : null;
 
+  const trajectoryOpen = trajectoryChoice ?? handoffCount > 0;
   // 右侧单槽位互斥：打开任何工具面板时自动隐藏工作树，彻底告别四栏拥挤裁剪；收起工具面板后工作树自动回来。
   const showTrajectory = Boolean(!panelOpen && trajectoryOpen && !flowExpanded && flow);
   const toggleTrajectory = () => {
@@ -537,7 +539,7 @@ function Shell() {
       setFlowExpanded(false);
     } else {
       setFlowExpanded(false);
-      setTrajectoryOpen((open) => !open);
+      setTrajectoryOpen(!trajectoryOpen);
     }
   };
   const reveal = (row: Presence) => {
