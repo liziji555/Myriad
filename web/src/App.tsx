@@ -1,3 +1,5 @@
+import { isOpen, pendingApprovals, rootRoomOf } from "./api/orgchart";
+import { HandoffApprovals } from "./components/HandoffApprovals";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { loadLayout, saveLayout, type Layout } from "./api/layout";
 import { CHECKPOINTS_CHANGED, checkpointsByMessage } from "./api/checkpoints";
@@ -252,6 +254,23 @@ function Shell() {
       return changed ? copy : current;
     });
   }, [roomId, workspace.rooms]);
+
+  // 还没结果的派活，被派的 Bot 可能在它自己的房间里等人批准：把那些房间也关注上，审批卡才能搬到这边来。
+  const openTargets = useMemo(
+    () =>
+      [...new Set(workspace.handoffs.filter((h) => isOpen(h.state)).map((h) => h.target_room_id))]
+        .sort()
+        .join(","),
+    [workspace.handoffs],
+  );
+  const { watchRooms, phase } = workspace;
+  useEffect(() => {
+    if (phase === "ready" && openTargets !== "") watchRooms(openTargets.split(","));
+  }, [openTargets, phase, watchRooms]);
+  const handoffApprovals = useMemo(
+    () => pendingApprovals(workspace.handoffs, workspace.chat.rooms),
+    [workspace.handoffs, workspace.chat.rooms],
+  );
 
   const globalSignals = useMemo(
     () =>
@@ -937,6 +956,17 @@ function Shell() {
                     </p>
                   )
                 )}
+                <HandoffApprovals
+                  approvals={handoffApprovals.filter(
+                    (item) =>
+                      item.handoff.target_room_id !== room.id &&
+                      rootRoomOf(item.handoff, workspace.handoffs) === room.id,
+                  )}
+                  bots={workspace.bots}
+                  rooms={workspace.rooms}
+                  onDecide={workspace.decideApproval}
+                  onOpenRoom={setSelected}
+                />
                 <Composer
                   key={`composer-${room.id}`}
                   roomId={room.id}
@@ -1018,6 +1048,8 @@ function Shell() {
             handoffs={workspace.handoffs}
             onOpenRoom={setSelected}
             onCancelHandoff={(id) => api.cancelHandoff(id)}
+            handoffApprovals={handoffApprovals}
+            onDecideApproval={workspace.decideApproval}
             usageKey={workspace.notices.length}
             execution={execution}
             globalSignals={globalSignals}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { orgTrees, treeSummary } from "./orgchart";
-import type { Handoff, HandoffState } from "./types";
+import type { RoomChat } from "./chat";
+import { orgTrees, pendingApprovals, rootRoomOf, treeSummary } from "./orgchart";
+import type { Handoff, HandoffState, Message } from "./types";
 
 const handoff = (
   id: string,
@@ -73,5 +74,75 @@ describe("orgTrees", () => {
     const trees = orgTrees([handoff("hnd_3", "tester", "running", { parent_handoff_id: "hnd_gone" })]);
     expect(trees).toHaveLength(1);
     expect(trees[0]!.nodes[0]!.handoff.id).toBe("hnd_3");
+  });
+});
+
+describe("pendingApprovals", () => {
+  const reply = (id: string, bot: string, state: Message["state"], waiting: boolean): Message => ({
+    id,
+    seq: 2,
+    room_id: "room_coder",
+    sender: { kind: "bot", bot_id: bot },
+    content: "",
+    mentions: [],
+    hop: 0,
+    reply_to: [],
+    kind: "chat",
+    steps: [
+      {
+        id: "c1",
+        tool: "shell",
+        title: "执行 cargo test",
+        state: waiting ? "waiting" : "ok",
+        ...(waiting
+          ? {
+              approval: {
+                id: `apr_${id}`,
+                reason: "要执行命令：cargo test",
+                expires_at: 9,
+                can_allow_task: false,
+                can_allow_always: true,
+              },
+            }
+          : {}),
+      },
+    ],
+    state,
+    error: null,
+    rev: 1,
+    created_at: 1,
+    updated_at: 1,
+  });
+
+  const emptyRoom: RoomChat = { messages: [], hasMore: false, loaded: true, queue: [] };
+
+  it("只算还没结果的活里、被派活的 Bot 正在写的回复上等批准的那一步", () => {
+    const running = handoff("hnd_1", "coder", "running");
+    const done = handoff("hnd_2", "reviewer", "done");
+    const rooms = {
+      room_coder: {
+        ...emptyRoom,
+        messages: [
+          reply("msg_a", "bot_coder", "streaming", true),
+          reply("msg_b", "bot_other", "streaming", true),
+          reply("msg_c", "bot_coder", "complete", true),
+          reply("msg_d", "bot_coder", "streaming", false),
+        ],
+      },
+      room_reviewer: { ...emptyRoom, messages: [reply("msg_e", "bot_reviewer", "streaming", true)] },
+    };
+    const pending = pendingApprovals([running, done], rooms);
+    expect(pending.map((p) => [p.handoff.id, p.approval.id])).toEqual([["hnd_1", "apr_msg_a"]]);
+    expect(pendingApprovals([running], {})).toEqual([]);
+  });
+
+  it("往上找到最开始派活的房间", () => {
+    const top = handoff("hnd_1", "coder", "waiting");
+    const child = handoff("hnd_2", "tester", "running", {
+      parent_handoff_id: "hnd_1",
+      origin_room_id: "room_coder",
+    });
+    expect(rootRoomOf(child, [top, child])).toBe("room_lead");
+    expect(rootRoomOf(child, [child])).toBe("room_coder");
   });
 });

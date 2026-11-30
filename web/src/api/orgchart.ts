@@ -1,4 +1,5 @@
-import type { Handoff, HandoffId, HandoffState, RoomId } from "./types";
+import type { RoomChat } from "./chat";
+import type { Handoff, HandoffId, HandoffState, MessageId, RoomId, StepApproval } from "./types";
 
 /** 协作图上的一个节点：一件派出去的活，和它再往下派的。 */
 export interface OrgNode {
@@ -102,4 +103,54 @@ export function treeSummary(tree: OrgTree): string {
     .filter((state) => counts.has(state))
     .map((state) => `${counts.get(state)} ${HANDOFF_LABEL[state]}`)
     .join(" · ");
+}
+
+/** 一件派出去的活卡在等人批准：被派活的 Bot 在它自己的房间里想做一件要人点头的事。 */
+export interface PendingApproval {
+  readonly handoff: Handoff;
+  readonly messageId: MessageId;
+  readonly stepId: string;
+  readonly tool: string;
+  readonly approval: StepApproval;
+}
+
+/**
+ * 还没结果的派活里，哪些在等人批准。看的是被派活的 Bot 在目标房间里正在写的回复；
+ * 那个房间的消息还没拉到（`chatRooms` 里没有）就当没有。
+ */
+export function pendingApprovals(
+  handoffs: readonly Handoff[],
+  chatRooms: Readonly<Record<RoomId, RoomChat | undefined>>,
+): PendingApproval[] {
+  const out: PendingApproval[] = [];
+  const seen = new Set<string>();
+  for (const handoff of handoffs) {
+    if (!isOpen(handoff.state)) continue;
+    for (const message of chatRooms[handoff.target_room_id]?.messages ?? []) {
+      if (
+        message.state !== "streaming" ||
+        message.sender.kind !== "bot" ||
+        message.sender.bot_id !== handoff.to_bot_id
+      ) {
+        continue;
+      }
+      for (const step of message.steps) {
+        if (step.state !== "waiting" || !step.approval || seen.has(step.approval.id)) continue;
+        seen.add(step.approval.id);
+        out.push({ handoff, messageId: message.id, stepId: step.id, tool: step.tool, approval: step.approval });
+      }
+    }
+  }
+  return out;
+}
+
+/** 这件活最上面是从哪个房间派出来的。上一级不在手上时，就是它自己的派出房间。 */
+export function rootRoomOf(handoff: Handoff, handoffs: readonly Handoff[]): RoomId {
+  let current = handoff;
+  for (let hops = 0; hops < 16 && current.parent_handoff_id; hops += 1) {
+    const parent = handoffs.find((h) => h.id === current.parent_handoff_id);
+    if (!parent) break;
+    current = parent;
+  }
+  return current.origin_room_id;
 }
