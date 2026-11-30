@@ -8,6 +8,7 @@ mod budget;
 pub mod cron;
 mod desks;
 mod external;
+mod handoffs;
 mod messages;
 mod queue;
 mod routines;
@@ -32,6 +33,10 @@ pub use audit::{
 pub use budget::{micros_to_cost, NewNotice, TaskSpend, UsageBreakdown};
 pub use desks::Desk;
 pub use external::{Incoming, IncomingKind, Receipt, PAIRING_TTL_MS};
+pub use handoffs::{
+    HandoffFilter, HandoffPatch, NewHandoff, MAX_HANDOFF_DEPTH, MAX_HANDOFF_FANOUT,
+    MAX_HANDOFF_SUMMARY_CHARS,
+};
 pub use messages::UsageRecord;
 pub use routines::{
     RoutinePatch, MAX_ROOM_ROUTINES, MAX_ROUTINE_FAILURES, MAX_ROUTINE_TITLE_CHARS,

@@ -1,6 +1,6 @@
 use crate::{
-    ApprovalId, ArtifactId, BotId, LinkId, MessageId, Millis, NoticeId, QueuedId, RoomId,
-    RoutineId, RuleId, RunId, TaskId,
+    ApprovalId, ArtifactId, BotId, HandoffId, LinkId, MessageId, Millis, NoticeId, QueuedId,
+    RoomId, RoutineId, RuleId, RunId, TaskId,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -1016,6 +1016,88 @@ pub struct Routine {
     pub created_at: Millis,
     #[ts(type = "number")]
     pub updated_at: Millis,
+}
+
+/// 派出去的一件活现在怎么样了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HandoffState {
+    /// 记下了，对方还没开始。
+    Pending,
+    /// 对方在做。
+    Running,
+    /// 对方又往下派了活，在等下一级回报。
+    Waiting,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+str_enum!(HandoffState {
+    Pending => "pending",
+    Running => "running",
+    Waiting => "waiting",
+    Done => "done",
+    Failed => "failed",
+    Cancelled => "cancelled",
+});
+
+impl HandoffState {
+    /// 已经有结果了，不会再变。
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// 派活的人要不要等结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HandoffMode {
+    /// 等对方做完，结果回到派活的房间。
+    Wait,
+    /// 派出去就不管了。
+    FireAndForget,
+}
+
+str_enum!(HandoffMode {
+    Wait => "wait",
+    FireAndForget => "fire_and_forget",
+});
+
+/// 跨房间派活：一个 Bot 把一件事交给另一个 Bot，在对方的房间里做。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Handoff {
+    pub id: HandoffId,
+    /// 这棵派活树的根。最上面那一条的 `root_id` 是它自己。
+    pub root_id: HandoffId,
+    /// 上一级。`None` 是从人的一句话直接派出来的。
+    pub parent_handoff_id: Option<HandoffId>,
+    /// 派活的房间，结果回到这里。
+    pub origin_room_id: RoomId,
+    /// 干活的房间。
+    pub target_room_id: RoomId,
+    pub from_bot_id: BotId,
+    pub to_bot_id: BotId,
+    /// 派活时 `from_bot_id` 正在写的那条消息。
+    pub origin_message_id: Option<MessageId>,
+    /// 干活房间里对方回的那条消息。
+    pub target_message_id: Option<MessageId>,
+    pub prompt: String,
+    pub mode: HandoffMode,
+    pub state: HandoffState,
+    pub result_summary: String,
+    pub error: String,
+    /// 第几级，最上面是 1。
+    pub depth: u32,
+    #[ts(type = "number")]
+    pub created_at: Millis,
+    #[ts(type = "number")]
+    pub updated_at: Millis,
+    #[ts(type = "number | null")]
+    pub completed_at: Option<Millis>,
 }
 
 /// 一个被删掉的定时任务。

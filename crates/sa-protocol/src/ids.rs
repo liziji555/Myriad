@@ -55,6 +55,7 @@ id_type!(NoticeId, "ntc");
 id_type!(RoutineId, "rtn");
 id_type!(LinkId, "lnk");
 id_type!(QueuedId, "que");
+id_type!(HandoffId, "hnd");
 
 #[cfg(test)]
 mod tests {

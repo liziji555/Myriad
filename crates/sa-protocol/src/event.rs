@@ -64,6 +64,12 @@ pub enum EventKind {
     /// 房间的待发队列变了（多了、改了、挪了、取消了、发出去了）。payload 是 [`crate::RoomQueue`]。
     #[serde(rename = "queue.updated")]
     QueueUpdated,
+    /// 一个 Bot 把一件事派给了另一个 Bot。payload 是完整的 [`crate::Handoff`]。
+    #[serde(rename = "handoff.created")]
+    HandoffCreated,
+    /// 派出去的活变了（在做、在等下一级、做完、没做成、取消）。payload 是完整的 [`crate::Handoff`]。
+    #[serde(rename = "handoff.updated")]
+    HandoffUpdated,
 }
 
 impl EventKind {
@@ -89,6 +95,8 @@ impl EventKind {
             Self::LinkCreated => "link.created",
             Self::LinkDeleted => "link.deleted",
             Self::QueueUpdated => "queue.updated",
+            Self::HandoffCreated => "handoff.created",
+            Self::HandoffUpdated => "handoff.updated",
         }
     }
 
@@ -114,6 +122,8 @@ impl EventKind {
             "link.created" => Some(Self::LinkCreated),
             "link.deleted" => Some(Self::LinkDeleted),
             "queue.updated" => Some(Self::QueueUpdated),
+            "handoff.created" => Some(Self::HandoffCreated),
+            "handoff.updated" => Some(Self::HandoffUpdated),
             _ => None,
         }
     }
@@ -168,6 +178,8 @@ mod tests {
             EventKind::LinkDeleted,
             EventKind::RunUpdated,
             EventKind::QueueUpdated,
+            EventKind::HandoffCreated,
+            EventKind::HandoffUpdated,
         ] {
             assert_eq!(EventKind::parse(kind.as_str()), Some(kind));
             assert_eq!(
