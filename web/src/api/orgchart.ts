@@ -124,16 +124,25 @@ export function pendingApprovals(
 ): PendingApproval[] {
   const out: PendingApproval[] = [];
   const seen = new Set<string>();
-  for (const handoff of handoffs) {
-    if (!isOpen(handoff.state)) continue;
-    for (const message of chatRooms[handoff.target_room_id]?.messages ?? []) {
-      if (
-        message.state !== "streaming" ||
-        message.sender.kind !== "bot" ||
-        message.sender.bot_id !== handoff.to_bot_id
-      ) {
-        continue;
+  const open = handoffs.filter((handoff) => isOpen(handoff.state));
+  for (const roomId of new Set(open.map((handoff) => handoff.target_room_id))) {
+    const messages = chatRooms[roomId]?.messages ?? [];
+    const seqOf = new Map(messages.map((message) => [message.id, message.seq]));
+    for (const message of messages) {
+      if (message.state !== "streaming" || message.sender.kind !== "bot") continue;
+      const botId = message.sender.bot_id;
+      // 这条回复是在做哪件活：派来的那条消息得在它前面，有几件就算最近的那件。
+      // Bot 在回别的话时等批准、活是之后才派到的，不算在这件活头上。
+      let handoff: Handoff | undefined;
+      let latest = -1;
+      for (const candidate of open) {
+        if (candidate.target_room_id !== roomId || candidate.to_bot_id !== botId) continue;
+        const sent = candidate.target_message_id ? seqOf.get(candidate.target_message_id) : undefined;
+        if (sent === undefined || sent >= message.seq || sent <= latest) continue;
+        handoff = candidate;
+        latest = sent;
       }
+      if (!handoff) continue;
       for (const step of message.steps) {
         if (step.state !== "waiting" || !step.approval || seen.has(step.approval.id)) continue;
         seen.add(step.approval.id);

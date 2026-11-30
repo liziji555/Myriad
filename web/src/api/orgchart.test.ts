@@ -78,9 +78,9 @@ describe("orgTrees", () => {
 });
 
 describe("pendingApprovals", () => {
-  const reply = (id: string, bot: string, state: Message["state"], waiting: boolean): Message => ({
+  const reply = (id: string, bot: string, state: Message["state"], waiting: boolean, seq = 2): Message => ({
     id,
-    seq: 2,
+    seq,
     room_id: "room_coder",
     sender: { kind: "bot", bot_id: bot },
     content: "",
@@ -114,26 +114,56 @@ describe("pendingApprovals", () => {
     updated_at: 1,
   });
 
+  const ask = (id: string, seq: number): Message => ({
+    ...reply(id, "bot_lead", "complete", false, seq),
+    sender: { kind: "user" },
+    kind: "handoff",
+    steps: [],
+  });
+
   const emptyRoom: RoomChat = { messages: [], hasMore: false, loaded: true, queue: [] };
 
   it("只算还没结果的活里、被派活的 Bot 正在写的回复上等批准的那一步", () => {
-    const running = handoff("hnd_1", "coder", "running");
-    const done = handoff("hnd_2", "reviewer", "done");
+    const running = handoff("hnd_1", "coder", "running", { target_message_id: "msg_ask" });
+    const done = handoff("hnd_2", "reviewer", "done", { target_message_id: "msg_ask2" });
     const rooms = {
       room_coder: {
         ...emptyRoom,
         messages: [
+          ask("msg_ask", 1),
           reply("msg_a", "bot_coder", "streaming", true),
           reply("msg_b", "bot_other", "streaming", true),
           reply("msg_c", "bot_coder", "complete", true),
           reply("msg_d", "bot_coder", "streaming", false),
         ],
       },
-      room_reviewer: { ...emptyRoom, messages: [reply("msg_e", "bot_reviewer", "streaming", true)] },
+      room_reviewer: {
+        ...emptyRoom,
+        messages: [ask("msg_ask2", 1), reply("msg_e", "bot_reviewer", "streaming", true)],
+      },
     };
     const pending = pendingApprovals([running, done], rooms);
     expect(pending.map((p) => [p.handoff.id, p.approval.id])).toEqual([["hnd_1", "apr_msg_a"]]);
     expect(pendingApprovals([running], {})).toEqual([]);
+  });
+
+  it("Bot 在回别的话时等批准、活是之后才派到的：不算在这件活头上；有几件算最近派到的那件", () => {
+    const first = handoff("hnd_1", "coder", "running", { target_message_id: "msg_ask" });
+    const later = handoff("hnd_2", "coder", "pending", { target_message_id: "msg_late" });
+    const room = (messages: Message[]) => ({ room_coder: { ...emptyRoom, messages } });
+    const direct = reply("msg_a", "bot_coder", "streaming", true, 2);
+    expect(pendingApprovals([later], room([direct, ask("msg_late", 3)]))).toEqual([]);
+    expect(
+      pendingApprovals([first, later], room([ask("msg_ask", 1), direct, ask("msg_late", 3)])).map(
+        (p) => p.handoff.id,
+      ),
+    ).toEqual(["hnd_1"]);
+    expect(
+      pendingApprovals(
+        [first, later],
+        room([ask("msg_ask", 1), ask("msg_late", 3), reply("msg_b", "bot_coder", "streaming", true, 4)]),
+      ).map((p) => p.handoff.id),
+    ).toEqual(["hnd_2"]);
   });
 
   it("往上找到最开始派活的房间", () => {
