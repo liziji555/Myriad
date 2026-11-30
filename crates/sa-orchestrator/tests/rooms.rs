@@ -1353,6 +1353,8 @@ async fn unaddressed_messages_are_routed_and_fall_back_to_the_host() {
     // 没点名的话，在多 Bot 房间里也标明是用户说的。
     assert_eq!(heard(&t.rig.provider), ["【用户】帮我审一下这个改动"]);
 
+    // 上一条回复写完到那条道收尾之间还有一小段：这时说话会直接交给刚说完的 Bot，不过路由。
+    t.rig.until_idle().await;
     t.rig.say("那个 bug 修一下").await;
     let reply = t.rig.settled(4).await.pop().unwrap();
     assert_eq!(sender_of(&reply), Some(&t.coder));
@@ -1368,6 +1370,7 @@ async fn unaddressed_messages_are_routed_and_fall_back_to_the_host() {
         ]
     );
 
+    t.rig.until_idle().await;
     t.rig.say("随便聊聊").await;
     let reply = t.rig.settled(6).await.pop().unwrap();
     assert_eq!(sender_of(&reply), Some(&t.host));

@@ -170,6 +170,8 @@ pub(crate) struct Shared {
     pub routine_rooms: Mutex<std::collections::HashSet<RoomId>>,
     /// 这个进程什么时候起来的。比它早的定时任务消息是上次没做完的，由调度器重做，房间不再答。
     pub started_at: i64,
+    /// 有没有跨房间派活要收结果。没有的时候一轮结束不用去查，房间里那条道照原样马上结束。
+    pub handoffs_live: std::sync::atomic::AtomicBool,
     /// 别的电脑用 `sa share` 共享过来的目录。
     pub shares: Arc<shares::Shares>,
     /// 「上下文用了多少」要用的：会话记录读过的大小，和每个会话上一轮带的系统提示词、工具说明有多大。
@@ -296,6 +298,7 @@ impl Orchestrator {
                 telegram_username: Mutex::default(),
                 routine_rooms: Mutex::default(),
                 started_at: sa_engine::now_ms(),
+                handoffs_live: std::sync::atomic::AtomicBool::new(false),
                 shares: Arc::default(),
                 context: desks::ContextCache::default(),
                 memory: Mutex::default(),

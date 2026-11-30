@@ -15,6 +15,7 @@ use sa_tools::{Tool, ToolCtx, ToolError, ToolResult};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 /// 派来的活那句话的标题结尾。
@@ -474,6 +475,7 @@ impl Tool for SendToBotTool {
             self.from.clone(),
             self.said_in.clone(),
         );
+        self.shared.handoffs_live.store(true, Ordering::SeqCst);
         let sent = db(move || send(&engine, &room_id, &from, &said_in, &wanted, prompt, wait))
             .await
             .map_err(|error| ToolError(error.to_string()))?;
@@ -710,6 +712,7 @@ impl Orchestrator {
     /// 取消一件派出去的活，连同它下面还没结果的：正在做的 Bot 停下，上一级收到「被取消了」的回报。
     /// 返回被取消的那几件。
     pub async fn cancel_handoff(&self, id: &HandoffId) -> Result<Vec<Handoff>, OrchestratorError> {
+        self.shared.handoffs_live.store(true, Ordering::SeqCst);
         let engine = self.shared.engine.clone();
         let id = id.clone();
         let (cancelled, next) = db(move || {
@@ -738,6 +741,9 @@ impl Orchestrator {
             active_only: true,
             limit: None,
         })?;
+        if !open.is_empty() {
+            self.shared.handoffs_live.store(true, Ordering::SeqCst);
+        }
         // 从最下面一级开始：下级收掉后回报送给上一级，上一级的房间醒来接着处理。
         open.sort_by_key(|a| std::cmp::Reverse(a.depth));
         let mut next = Followup::default();
