@@ -208,16 +208,17 @@ export function useWorkspace(): WorkspaceView {
 
     const loadSnapshot = async (mine: number) => {
       try {
-        const [rooms, bots, notices, routines, links] = await Promise.all([
+        const [rooms, bots, notices, routines, links, handoffs] = await Promise.all([
           api.listRooms(),
           api.listBots(),
           api.listNotices(),
           api.listRoutines(),
           api.listLinks(),
+          api.listHandoffs(),
         ]);
         if (closed || mine !== generation) return;
         setWorkspace(
-          (buffered ?? []).reduce(applyEvent, { rooms, bots, notices, routines, links }),
+          (buffered ?? []).reduce(applyEvent, { rooms, bots, notices, routines, links, handoffs }),
         );
         buffered = null;
         setPhase("ready");

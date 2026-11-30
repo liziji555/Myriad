@@ -2,6 +2,7 @@ import type {
   Bot,
   BotRef,
   Event,
+  Handoff,
   Link,
   LinkRef,
   Notice,
@@ -20,6 +21,8 @@ export interface Workspace {
   readonly routines: readonly Routine[];
   /** 所有房间和外面的连接（GitHub 仓库、Telegram 聊天），按建的先后。 */
   readonly links: readonly Link[];
+  /** 跨房间派出去的活，先派的在前。 */
+  readonly handoffs: readonly Handoff[];
 }
 
 export const emptyWorkspace: Workspace = {
@@ -28,6 +31,7 @@ export const emptyWorkspace: Workspace = {
   notices: [],
   routines: [],
   links: [],
+  handoffs: [],
 };
 
 /** 在这个房间里要显示的提醒：关于这个房间的，和不专属于哪个房间的。 */
@@ -98,6 +102,17 @@ export function applyEvent(state: Workspace, event: Event): Workspace {
     case "link.deleted": {
       const gone = event.payload as LinkRef;
       return { ...state, links: state.links.filter((l) => l.id !== gone.id) };
+    }
+    case "handoff.created":
+    case "handoff.updated": {
+      const handoff = event.payload as Handoff;
+      const known = state.handoffs.some((h) => h.id === handoff.id);
+      return {
+        ...state,
+        handoffs: known
+          ? state.handoffs.map((h) => (h.id === handoff.id ? handoff : h))
+          : [...state.handoffs, handoff],
+      };
     }
     case "notice.created":
     case "notice.updated": {

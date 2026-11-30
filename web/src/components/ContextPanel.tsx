@@ -3,7 +3,19 @@ import { clampPanelWidth, panelWidthAt, PANEL_MAX, PANEL_MIN, PANEL_STEP } from 
 import type { BotStopTarget, GlobalBotSignal } from "../api/presence";
 import type { TaskBoard } from "../api/tasks";
 import type { LinkActions, RoutineActions, TaskActions, Team } from "../api/useWorkspace";
-import type { Bot, BotId, CheckpointInfo, Link, RewindReport, Room, Routine, TaskId } from "../api/types";
+import type {
+  Bot,
+  BotId,
+  CheckpointInfo,
+  Handoff,
+  HandoffId,
+  Link,
+  RewindReport,
+  Room,
+  RoomId,
+  Routine,
+  TaskId,
+} from "../api/types";
 import type { ExecCard } from "../api/execution";
 import { AuditPanel } from "./AuditPanel";
 import { BotProfilePanel, type BotProfileFocusRequest } from "./BotProfilePanel";
@@ -14,6 +26,7 @@ import { Icon, type IconName } from "./Icon";
 import { ModelsPanel } from "./ModelsPanel";
 import { LinksPanel } from "./LinksPanel";
 import { MembersPanel } from "./MembersPanel";
+import { OrgChartPanel } from "./OrgChartPanel";
 import { RoutinesPanel } from "./RoutinesPanel";
 import { TaskGraph } from "./TaskGraph";
 import { TasksPanel } from "./TasksPanel";
@@ -31,13 +44,15 @@ export type PanelTab =
   | "usage"
   | "audit"
   | "files"
-  | "activity";
+  | "activity"
+  | "org";
 
 const TABS: readonly { id: PanelTab; label: string; icon: IconName }[] = [
   { id: "profile", label: "Bot 档案与形象", icon: "bot" },
   { id: "execution", label: "执行态势", icon: "graph" },
   { id: "tasks", label: "房间任务", icon: "tasks" },
   { id: "activity", label: "任务流线图", icon: "graph" },
+  { id: "org", label: "协作架构图", icon: "split" },
   { id: "routines", label: "定时任务", icon: "clock" },
   { id: "members", label: "队员和成员", icon: "users" },
   { id: "files", label: "文件与改动", icon: "file" },
@@ -70,6 +85,11 @@ interface Props {
   /** 这个房间和外面的连接。 */
   links: readonly Link[];
   linkActions: LinkActions;
+  /** 「协作架构图」页：所有房间、跨房间派出去的活。 */
+  rooms: readonly Room[];
+  handoffs: readonly Handoff[];
+  onOpenRoom(roomId: RoomId): void;
+  onCancelHandoff(id: HandoffId): Promise<unknown>;
   /** 变了就让「用量」页重新拉一次。 */
   usageKey: number;
   /** 「执行」页：每个 Bot 一张卡片。 */
@@ -109,6 +129,10 @@ export function ContextPanel({
   routineActions,
   links,
   linkActions,
+  rooms,
+  handoffs,
+  onOpenRoom,
+  onCancelHandoff,
   usageKey,
   execution,
   globalSignals,
@@ -316,6 +340,17 @@ export function ContextPanel({
             checkpoints={checkpoints}
             onRewindCheckpoint={onRewindCheckpoint}
             onJumpMessage={onJumpMessage}
+          />
+        )}
+        {tab === "org" && (
+          <OrgChartPanel
+            key={room.id}
+            room={room}
+            rooms={rooms}
+            bots={bots}
+            handoffs={handoffs}
+            onOpenRoom={onOpenRoom}
+            onCancel={onCancelHandoff}
           />
         )}
         {tab === "members" && <MembersPanel key={room.id} room={room} members={members} bots={bots} team={team} />}
