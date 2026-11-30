@@ -53,6 +53,25 @@ export function saveLayout(layout: Layout): void {
   }
 }
 
+const ROOM_KEY = "sa.room";
+
+/** 上次停在哪个房间：刷新之后还回到那里。 */
+export function loadLastRoom(): string | null {
+  try {
+    return localStorage.getItem(ROOM_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastRoom(roomId: string): void {
+  try {
+    localStorage.setItem(ROOM_KEY, roomId);
+  } catch {
+    // 同 saveLayout：存不了就只是刷新后不记得。
+  }
+}
+
 /** 拖动面板左边的那条线：指针在窗口里的横坐标对应面板多宽。 */
 export function panelWidthAt(pointerX: number, windowWidth: number): number {
   return clampPanelWidth(windowWidth - pointerX);
