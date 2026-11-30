@@ -53,6 +53,29 @@ export function saveLayout(layout: Layout): void {
   }
 }
 
+const ROOM_KEY = "sa.room";
+
+/**
+ * 上次停在哪个房间：刷新之后还回到那里。每个标签页各记各的（sessionStorage），
+ * 新开的窗口或重新打开软件时用最近一次选的（localStorage）。
+ */
+export function loadLastRoom(): string | null {
+  try {
+    return sessionStorage.getItem(ROOM_KEY) ?? localStorage.getItem(ROOM_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastRoom(roomId: string): void {
+  try {
+    sessionStorage.setItem(ROOM_KEY, roomId);
+    localStorage.setItem(ROOM_KEY, roomId);
+  } catch {
+    // 同 saveLayout：存不了就只是刷新后不记得。
+  }
+}
+
 /** 拖动面板左边的那条线：指针在窗口里的横坐标对应面板多宽。 */
 export function panelWidthAt(pointerX: number, windowWidth: number): number {
   return clampPanelWidth(windowWidth - pointerX);

@@ -1,7 +1,7 @@
 import { isOpen, pendingApprovals, rootRoomOf } from "./api/orgchart";
 import { HandoffApprovals } from "./components/HandoffApprovals";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { loadLayout, saveLayout, type Layout } from "./api/layout";
+import { loadLastRoom, loadLayout, saveLastRoom, saveLayout, type Layout } from "./api/layout";
 import { CHECKPOINTS_CHANGED, checkpointsByMessage } from "./api/checkpoints";
 import { EXTENSIONS_CHANGED } from "./api/extensions";
 import { skillPrompt, type SlashCommand } from "./api/slash";
@@ -72,13 +72,22 @@ export function App() {
 function Shell() {
   const emit = useLight();
   const workspace = useWorkspace();
-  const [selected, setSelected] = useState<RoomId | null>(null);
+  const [selected, setSelected] = useState<RoomId | null>(loadLastRoom);
   // 还没选过房间时显示的是第一个：把它记成选中的。不然后台新建了房间（Bot 派活时建的）排到最前面，
   // 眼前的房间会被换掉。
   const firstRoom = workspace.rooms[0]?.id;
+  const selectedExists = workspace.rooms.some((r) => r.id === selected);
+  const restored = useRef(selected);
   useEffect(() => {
-    if (selected === null && firstRoom) setSelected(firstRoom);
-  }, [selected, firstRoom]);
+    // 刷新前记着的房间已经不在了（被删、换了服务器）时也一样落到第一个。
+    // 刚建好、列表里还没出现的房间不算：它是用户自己选的。
+    const stale = selected === null || (selected === restored.current && !selectedExists);
+    if (stale && firstRoom) setSelected(firstRoom);
+    if (firstRoom) restored.current = null;
+  }, [selected, selectedExists, firstRoom]);
+  useEffect(() => {
+    if (selected && selectedExists) saveLastRoom(selected);
+  }, [selected, selectedExists]);
   const [tab, setTab] = useState<PanelTab>("execution");
   const [roomsOpen, setRoomsOpen] = useState(false);
   const docked = useMedia(DOCKED);
