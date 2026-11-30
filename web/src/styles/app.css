@@ -5909,3 +5909,6 @@ button.sa-row:hover {
   padding: 0;
   justify-content: center;
 }
+.sa-sidebar[data-collapsed="true"] .sa-settings-button {
+  align-self: center;
+}
