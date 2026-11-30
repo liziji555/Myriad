@@ -151,6 +151,12 @@ fn report(
             HandoffState::Failed => ("没做成", one.error.as_str()),
             _ => ("被取消了", one.error.as_str()),
         };
+        // 人在协作图里取消的没有另外的原因：说清楚是人取消的，不是出了错。
+        let text = if text.trim().is_empty() && one.state == HandoffState::Cancelled {
+            "用户取消了这件活，不是出错。要不要重派，先问用户。"
+        } else {
+            text
+        };
         if !body.is_empty() {
             body.push_str("\n\n");
         }

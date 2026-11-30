@@ -446,7 +446,9 @@ async fn cancelling_stops_the_branch_and_tells_the_sender() {
     .await;
     let reports = rig.reports();
     assert_eq!(reports.len(), 1);
-    assert!(reports[0].content.contains("Coder（被取消了）"));
+    assert!(reports[0]
+        .content
+        .contains("Coder（被取消了）：\n用户取消了这件活"));
     rig.orchestrator.shutdown().await;
 }
 
