@@ -511,11 +511,28 @@ impl Engine {
                     if task.state == TaskState::Working {
                         task.state = TaskState::Open;
                         task.note = "上一次运行被中断了，会接着做".into();
-                        tasks::push_input(
+                        let reset = crate::plans::reset_running_in_tx(
                             tx,
+                            &task.room_id,
                             &task.id,
-                            "（服务重启过，上一次运行被中断了。先看看现在做到哪一步，再接着做。）",
+                            "服务重启恢复：进行中步骤复位为待处理",
+                            now,
                         )?;
+                        let plan = match reset {
+                            Some((plan, _)) => Some(plan),
+                            None => sa_store::plans::latest(tx, &task.id)?,
+                        };
+                        let resume_hint = match plan {
+                            Some(plan) => format!(
+                                "（服务重启过，上一次运行被中断了。请严格按以下已落盘计划，从下一个未完成步骤继续执行，不要重复已完成步骤。）\n\n{}",
+                                crate::plans::format_plan_brief(&plan)
+                            ),
+                            None => {
+                                "（服务重启过，上一次运行被中断了。先看看现在做到哪一步，再接着做。）"
+                                    .to_string()
+                            }
+                        };
+                        tasks::push_input(tx, &task.id, &resume_hint)?;
                         last = Some(save_task(tx, &mut task, now)?);
                     }
                 }

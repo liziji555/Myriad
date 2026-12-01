@@ -1507,3 +1507,55 @@ async fn handoffs_are_listed_and_cancelled_over_http() {
         .unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn task_plan_endpoint_returns_revisions_and_404_for_missing_task() {
+    let (app, engine) = app();
+    let room = engine.list_rooms().unwrap().remove(0);
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = engine
+        .create_task(sa_engine::NewTask {
+            room_id: room.id,
+            title: "计划接口测试".into(),
+            scope: "测试 /api/tasks/{id}/plan".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(bot.id),
+            created_by: sa_protocol::Sender::User,
+            workspace: String::new(),
+        })
+        .unwrap();
+
+    let path = format!("/api/tasks/{}/plan", task.id);
+    let empty: sa_protocol::TaskPlan = json(app.clone().oneshot(get(&path)).await.unwrap()).await;
+    assert_eq!(empty.task_id, task.id);
+    assert!(empty.current.is_none());
+    assert!(empty.revisions.is_empty());
+
+    engine
+        .update_plan(
+            &task.id,
+            vec![sa_protocol::PlanStep {
+                id: "s1".into(),
+                goal: "完成第一步".into(),
+                role: "开发".into(),
+                needs: vec![],
+                effect: sa_protocol::StepEffect::Write,
+                touches: vec!["src/".into()],
+                check: "cargo test".into(),
+                budget: None,
+                fallback: String::new(),
+                status: sa_protocol::StepStatus::Pending,
+                outcome: String::new(),
+            }],
+            "建立计划",
+        )
+        .unwrap();
+
+    let filled: sa_protocol::TaskPlan = json(app.clone().oneshot(get(&path)).await.unwrap()).await;
+    assert_eq!(filled.revisions.len(), 1);
+    assert_eq!(filled.current.as_ref().unwrap().revision, 1);
+    assert_eq!(filled.current.as_ref().unwrap().steps[0].id, "s1");
+
+    let missing = app.oneshot(get("/api/tasks/tsk_nope/plan")).await.unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}

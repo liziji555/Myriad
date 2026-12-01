@@ -1,13 +1,15 @@
-import type { Message, RoomId, Run, RunId, Task, TaskId, TaskState } from "./types";
+import type { Message, PlanRevision, RoomId, Run, RunId, Task, TaskId, TaskPlan, TaskState } from "./types";
 
 export interface TaskBoard {
   /** 只有打开过的房间在这里，按创建时间升序；其他房间的任务事件直接忽略，打开时再拉。 */
   readonly rooms: Readonly<Record<RoomId, readonly Task[]>>;
   /** 见过的运行：事件流送来的，和展开任务详情时拉到的。 */
   readonly runs: Readonly<Record<RunId, Run>>;
+  /** 见过的任务落盘计划：事件流 `plan.updated` 送来的，或打开房间/展开任务时拉到的。 */
+  readonly plans: Readonly<Record<TaskId, TaskPlan>>;
 }
 
-export const emptyBoard: TaskBoard = { rooms: {}, runs: {} };
+export const emptyBoard: TaskBoard = { rooms: {}, runs: {}, plans: {} };
 
 /** 开始关注一个房间的任务：之后它的任务事件会被记下来。 */
 export function watchTasks(state: TaskBoard, roomId: RoomId): TaskBoard {
@@ -60,6 +62,68 @@ export function runsOf(state: TaskBoard, taskId: TaskId): Run[] {
   return Object.values(state.runs)
     .filter((run) => run.task_id === taskId)
     .sort((a, b) => a.attempt - b.attempt);
+}
+
+/** 合入一条 `plan.updated` 事件：按 revision 幂等排序并更新 current。 */
+export function upsertPlanRevision(state: TaskBoard, revision: PlanRevision): TaskBoard {
+  const existing = state.plans[revision.task_id];
+  const byRev = new Map<number, PlanRevision>((existing?.revisions ?? []).map((r) => [r.revision, r]));
+  const prev = byRev.get(revision.revision);
+  if (prev && prev.created_at === revision.created_at && prev.steps.length === revision.steps.length) {
+    return state;
+  }
+  byRev.set(revision.revision, revision);
+  const revisions = [...byRev.values()].sort((a, b) => a.revision - b.revision);
+  const current = revisions[revisions.length - 1] ?? null;
+  return {
+    ...state,
+    plans: {
+      ...state.plans,
+      [revision.task_id]: { task_id: revision.task_id, current, revisions },
+    },
+  };
+}
+
+/** 合入接口拉到的 `TaskPlan`，保留拉取期间通过事件流新到达的更高修订版。 */
+export function setTaskPlan(state: TaskBoard, plan: TaskPlan): TaskBoard {
+  const existing = state.plans[plan.task_id];
+  const byRev = new Map<number, PlanRevision>(plan.revisions.map((r) => [r.revision, r]));
+  for (const rev of existing?.revisions ?? []) {
+    if (!byRev.has(rev.revision)) byRev.set(rev.revision, rev);
+  }
+  const revisions = [...byRev.values()].sort((a, b) => a.revision - b.revision);
+  const current = revisions[revisions.length - 1] ?? plan.current ?? null;
+  return {
+    ...state,
+    plans: {
+      ...state.plans,
+      [plan.task_id]: { task_id: plan.task_id, current, revisions },
+    },
+  };
+}
+
+export function planOf(state: TaskBoard, taskId: TaskId): TaskPlan | undefined {
+  return state.plans[taskId];
+}
+
+export interface PlanSummary {
+  total: number;
+  done: number;
+  running: number;
+  pending: number;
+  failed: number;
+  cancelled: number;
+}
+
+/** 进度单顶部的简明统计：已完成、进行中、待处理等。 */
+export function planSummary(plan: PlanRevision | null | undefined): PlanSummary {
+  const out: PlanSummary = { total: 0, done: 0, running: 0, pending: 0, failed: 0, cancelled: 0 };
+  if (!plan) return out;
+  out.total = plan.steps.length;
+  for (const step of plan.steps) {
+    out[step.status] += 1;
+  }
+  return out;
 }
 
 export const STATE_LABEL: Record<TaskState, string> = {

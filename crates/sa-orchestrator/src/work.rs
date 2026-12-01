@@ -540,6 +540,11 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 tools.register(ReportTool {
                     reported: reported.clone(),
                 });
+                tools.register(crate::plan::PlanUpdateTool {
+                    shared: shared.clone(),
+                    room_id: task.room_id.clone(),
+                    default_task_id: Some(task.id.clone()),
+                });
                 tools.register(AgentTool {
                     shared: shared.clone(),
                     room_id: task.room_id.clone(),
@@ -658,14 +663,26 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             });
             delivered(report, artifacts)
         }
-        MessageState::Interrupted => RunOutcome {
-            state: RunState::Interrupted,
-            report: None,
-            error: None,
-            task_state: Some(TaskState::Open),
-            note: "上一次运行被中断了，会接着做".into(),
-            artifacts,
-        },
+        MessageState::Interrupted => {
+            let (engine, task_id) = (shared.engine.clone(), task.id.clone());
+            if let Err(error) = db(move || {
+                engine
+                    .reset_running_plan_steps(&task_id, "运行被中断：进行中步骤复位为待处理")
+                    .map(drop)
+            })
+            .await
+            {
+                tracing::warn!(task = %task.id, "中断时复位计划步骤失败：{error}");
+            }
+            RunOutcome {
+                state: RunState::Interrupted,
+                report: None,
+                error: None,
+                task_state: Some(TaskState::Open),
+                note: "上一次运行被中断了，会接着做".into(),
+                artifacts,
+            }
+        }
         MessageState::Cancelled => RunOutcome {
             state: RunState::Cancelled,
             report: None,
@@ -770,8 +787,19 @@ impl Inbox for WorkInbox {
         } else if !extra.is_empty() {
             format!("【用户的新指示】\n{extra}")
         } else if first {
-            "（这个任务上一次没有做完就停了。先看看现在做到哪一步，再接着做，最后用 report 交结果。）"
-                .to_string()
+            let (engine, task_id) = (self.shared.engine.clone(), self.task.id.clone());
+            let plan = db(move || engine.latest_plan(&task_id))
+                .await
+                .ok()
+                .flatten();
+            match plan {
+                Some(plan) => format!(
+                    "（这个任务上一次没有做完就停了。请严格按以下已落盘计划，从下一个未完成步骤继续执行，不要重复已完成步骤，最后用 report 交结果。）\n\n{}",
+                    sa_engine::format_plan_brief(&plan)
+                ),
+                None => "（这个任务上一次没有做完就停了。先看看现在做到哪一步，再接着做，最后用 report 交结果。）"
+                    .to_string(),
+            }
         } else {
             return vec![];
         };
@@ -789,6 +817,10 @@ impl WorkInbox {
         let mut brief = format!("【任务】{}\n\n要做什么：\n{}", task.title, task.scope);
         if !task.acceptance.is_empty() {
             brief.push_str(&format!("\n\n验收标准：\n{}", task.acceptance));
+        }
+        let (engine, task_id) = (self.shared.engine.clone(), task.id.clone());
+        if let Ok(Some(plan)) = db(move || engine.latest_plan(&task_id)).await {
+            brief.push_str(&format!("\n\n{}", sa_engine::format_plan_brief(&plan)));
         }
         let (engine, room_id) = (self.shared.engine.clone(), task.room_id.clone());
         // 多取一些：任务卡、运行过程不算对话，要筛掉。

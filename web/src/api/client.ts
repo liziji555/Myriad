@@ -47,6 +47,7 @@ import type {
   TaskActionRequest,
   TaskDetail,
   TaskId,
+  TaskPlan,
   TemplateFile,
   UpdateApplyResult,
   UpdateBotRequest,
@@ -164,6 +165,8 @@ export const api = {
     postJson<Task>(`/api/rooms/${encodeURIComponent(roomId)}/tasks`, body),
   /** 一个任务和它的执行历史。 */
   getTask: (taskId: TaskId) => request<TaskDetail>(taskPath(taskId)),
+  /** 一个任务的当前计划和历次修改记录。 */
+  taskPlan: (taskId: TaskId) => request<TaskPlan>(taskPath(taskId, "plan")),
   /** 让草稿、等回答、卡住的任务继续；任务正在做时只把 `note` 带给它。 */
   resumeTask: (taskId: TaskId, body: TaskActionRequest) =>
     postJson<Task>(taskPath(taskId, "resume"), body),

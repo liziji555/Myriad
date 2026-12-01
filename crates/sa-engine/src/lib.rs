@@ -10,6 +10,7 @@ mod desks;
 mod external;
 mod handoffs;
 mod messages;
+mod plans;
 mod queue;
 mod routines;
 mod rules;
@@ -38,6 +39,10 @@ pub use handoffs::{
     MAX_HANDOFF_SUMMARY_CHARS,
 };
 pub use messages::UsageRecord;
+pub use plans::{
+    format_plan_brief, next_plan_steps, step_status_label, PlanStepPatch, MAX_PLAN_REASON_CHARS,
+    MAX_PLAN_STEPS, MAX_STEP_ID_CHARS, MAX_STEP_TEXT_CHARS,
+};
 pub use routines::{
     RoutinePatch, MAX_ROOM_ROUTINES, MAX_ROUTINE_FAILURES, MAX_ROUTINE_TITLE_CHARS,
 };

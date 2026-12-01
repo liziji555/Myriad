@@ -4,13 +4,17 @@ import {
   groupTasks,
   isLatestDelivery,
   mergeTasks,
+  planOf,
+  planSummary,
   resetBoard,
   runsOf,
+  setTaskPlan,
+  upsertPlanRevision,
   upsertRun,
   upsertTask,
   watchTasks,
 } from "./tasks";
-import type { Message, Run, Task } from "./types";
+import type { Message, PlanRevision, Run, Task } from "./types";
 
 const ROOM = "room_1";
 const task = (n: number, patch: Partial<Task> = {}): Task => ({
@@ -134,5 +138,61 @@ describe("isLatestDelivery", () => {
     expect(isLatestDelivery(messages, messages[0])).toBe(false);
     expect(isLatestDelivery(messages, messages[1])).toBe(true);
     expect(isLatestDelivery(messages, messages[2])).toBe(true);
+  });
+});
+
+describe("task plans", () => {
+  const rev = (revision: number, status: "pending" | "running" | "done"): PlanRevision => ({
+    task_id: "task_1",
+    revision,
+    reason: `第 ${revision} 版`,
+    diff: [],
+    created_at: revision * 100,
+    steps: [
+      {
+        id: "s1",
+        goal: "第一步",
+        role: "开发",
+        needs: [],
+        effect: "read",
+        touches: [],
+        check: "",
+        fallback: "",
+        status: "done",
+        outcome: "好了",
+      },
+      {
+        id: "s2",
+        goal: "第二步",
+        role: "开发",
+        needs: ["s1"],
+        effect: "write",
+        touches: [],
+        check: "",
+        fallback: "",
+        status,
+        outcome: "",
+      },
+    ],
+  });
+
+  it("merges SSE plan revisions and preserves newer revisions on fetch", () => {
+    let board = upsertPlanRevision(emptyBoard, rev(2, "running"));
+    board = setTaskPlan(board, {
+      task_id: "task_1",
+      current: rev(1, "pending"),
+      revisions: [rev(1, "pending")],
+    });
+    const plan = planOf(board, "task_1");
+    expect(plan?.revisions.map((r) => r.revision)).toEqual([1, 2]);
+    expect(plan?.current?.revision).toBe(2);
+    expect(planSummary(plan?.current)).toEqual({
+      total: 2,
+      done: 1,
+      running: 1,
+      pending: 0,
+      failed: 0,
+      cancelled: 0,
+    });
   });
 });

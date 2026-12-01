@@ -14,8 +14,11 @@ import {
 import { ApiRequestError, api } from "./client";
 import {
   emptyBoard,
+  isFinished,
   mergeTasks,
   resetBoard,
+  setTaskPlan,
+  upsertPlanRevision,
   upsertRun,
   upsertRuns,
   upsertTask,
@@ -39,6 +42,7 @@ import type {
   MessageDelta,
   MessageRef,
   NoticeId,
+  PlanRevision,
   Room,
   RoomActivity,
   RoomQueue,
@@ -50,6 +54,7 @@ import type {
   Run,
   Task,
   TaskId,
+  TaskPlan,
   UpdateBotRequest,
   UpdateRoomRequest,
   UpdateRoutineRequest,
@@ -79,6 +84,8 @@ export interface TaskActions {
   cancel(taskId: TaskId, note: string): Promise<void>;
   /** 拉一个任务的执行历史。 */
   loadRuns(taskId: TaskId): Promise<void>;
+  /** 拉一个任务的当前计划和历次修改记录。 */
+  loadPlan(taskId: TaskId): Promise<TaskPlan>;
 }
 
 /** 对定时任务的操作。结果先放进本地状态，事件流稍后送来同样的内容。失败时抛出。 */
@@ -159,6 +166,8 @@ function applyTaskEvent(board: TaskBoard, event: Event): TaskBoard {
       return upsertTask(board, event.payload as Task);
     case "run.updated":
       return upsertRun(board, event.payload as Run);
+    case "plan.updated":
+      return upsertPlanRevision(board, event.payload as PlanRevision);
     default:
       return board;
   }
@@ -370,6 +379,19 @@ export function useWorkspace(): WorkspaceView {
       return keepLiveQueue ? merged : setQueue(merged, queue);
     });
     setBoard((current) => mergeTasks(current, roomId, tasks));
+    // 顺手为房间里尚未结束的任务预拉落盘计划，便于进度单即时展示。
+    const activeTasks = tasks.filter((t) => !isFinished(t.state));
+    if (activeTasks.length > 0) {
+      void Promise.allSettled(activeTasks.map((t) => api.taskPlan(t.id))).then((results) => {
+        if (resetGen.current !== myReset || roomLoadGen.current[roomId] !== myGen) return;
+        const loaded = results
+          .filter((r): r is PromiseFulfilledResult<TaskPlan> => r.status === "fulfilled")
+          .map((r) => r.value);
+        if (loaded.length > 0) {
+          setBoard((current) => loaded.reduce(setTaskPlan, current));
+        }
+      });
+    }
   }, []);
 
   const tasks = useMemo<TaskActions>(() => {
@@ -392,6 +414,11 @@ export function useWorkspace(): WorkspaceView {
       loadRuns: async (taskId) => {
         const detail = await api.getTask(taskId);
         setBoard((current) => upsertRuns(upsertTask(current, detail.task), detail.runs));
+      },
+      loadPlan: async (taskId) => {
+        const plan = await api.taskPlan(taskId);
+        setBoard((current) => setTaskPlan(current, plan));
+        return plan;
       },
     };
   }, []);

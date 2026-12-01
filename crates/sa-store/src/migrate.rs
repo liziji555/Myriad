@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0018_room_permission.sql"),
     include_str!("../migrations/0019_bot_identity.sql"),
     include_str!("../migrations/0020_handoffs.sql"),
+    include_str!("../migrations/0021_plans.sql"),
 ];
 
 pub const LATEST_SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

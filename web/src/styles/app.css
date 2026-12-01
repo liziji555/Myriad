@@ -5912,3 +5912,207 @@ button.sa-row:hover {
 .sa-sidebar[data-collapsed="true"] .sa-settings-button {
   align-self: center;
 }
+
+/* ---------- P1-2 任务落盘计划与进度单 ---------- */
+.sa-canvas-tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--sa-space-2);
+  padding: 6px var(--sa-space-4);
+  border-bottom: 1px solid var(--sa-border);
+  background: var(--sa-surface);
+  font-size: 12px;
+}
+.sa-canvas-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sa-text-muted);
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+}
+.sa-canvas-tab:hover {
+  color: var(--sa-text);
+  background: var(--sa-surface-hover);
+}
+.sa-canvas-tab[aria-selected="true"] {
+  color: var(--sa-text);
+  background: var(--sa-surface-alt);
+  border-color: var(--sa-border);
+}
+.sa-canvas-plan-view {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: var(--sa-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sa-space-4);
+}
+.sa-canvas-plan-card {
+  border: 1px solid var(--sa-border);
+  border-radius: 10px;
+  background: var(--sa-surface);
+  padding: var(--sa-space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sa-space-2);
+}
+.sa-canvas-plan-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sa-space-2);
+}
+.sa-plan-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sa-space-2);
+  padding: var(--sa-space-2) var(--sa-space-3);
+  border: 1px solid var(--sa-border);
+  border-radius: 8px;
+  background: var(--sa-surface-alt);
+}
+.sa-plan-sheet[data-compact="true"] {
+  margin: var(--sa-space-2) 0;
+}
+.sa-plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sa-space-2);
+}
+.sa-plan-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sa-space-2);
+}
+.sa-plan-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.sa-plan-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sa-space-2);
+  font-size: 12px;
+  color: var(--sa-text-muted);
+}
+.sa-plan-counts [data-status="done"] {
+  color: var(--sa-ok);
+}
+.sa-plan-counts [data-status="running"] {
+  color: var(--sa-accent);
+  font-weight: 500;
+}
+.sa-plan-counts [data-status="failed"] {
+  color: var(--sa-danger);
+}
+.sa-plan-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sa-border);
+  overflow: hidden;
+}
+.sa-plan-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--sa-ok);
+  transition: width 180ms ease;
+}
+.sa-plan-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sa-plan-step {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--sa-surface);
+  border: 1px solid var(--sa-border);
+}
+.sa-plan-step-main {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sa-space-2);
+}
+.sa-plan-status-badge {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--sa-surface-alt);
+  color: var(--sa-text-muted);
+}
+.sa-plan-status-badge[data-status="done"] {
+  color: var(--sa-ok);
+}
+.sa-plan-status-badge[data-status="running"] {
+  color: var(--sa-accent);
+}
+.sa-plan-status-badge[data-status="failed"] {
+  color: var(--sa-danger);
+}
+.sa-plan-step-goal {
+  font-size: 13px;
+  color: var(--sa-text);
+  word-break: break-word;
+}
+.sa-plan-step[data-status="cancelled"] .sa-plan-step-goal {
+  text-decoration: line-through;
+  color: var(--sa-text-muted);
+}
+.sa-plan-step-outcome {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--sa-text-muted);
+}
+.sa-plan-tech,
+.sa-plan-history {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--sa-text-muted);
+}
+.sa-plan-tech > summary,
+.sa-plan-history > summary {
+  cursor: pointer;
+  user-select: none;
+}
+.sa-plan-tech-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 6px 0 0;
+}
+.sa-plan-tech-grid dt {
+  color: var(--sa-text-muted);
+}
+.sa-plan-tech-grid dd {
+  margin: 0;
+  color: var(--sa-text);
+  word-break: break-word;
+}
+.sa-plan-rev-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sa-plan-rev-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sa-space-2);
+  color: var(--sa-text);
+}
+.sa-plan-diff-list {
+  margin: 4px 0 0 16px;
+  padding: 0;
+}

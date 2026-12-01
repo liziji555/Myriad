@@ -7,7 +7,7 @@ import { EXTENSIONS_CHANGED } from "./api/extensions";
 import { skillPrompt, type SlashCommand } from "./api/slash";
 import { globalBotSignalsOf, presenceOf, speakersOf, type Presence } from "./api/presence";
 import { executionOf } from "./api/execution";
-import { STATE_LABEL } from "./api/tasks";
+import { STATE_LABEL, planOf, planSummary } from "./api/tasks";
 import { api } from "./api/client";
 import type { Bot, BotId, CheckpointInfo, RoomId, SkillInfo, TaskId, UpdateStatus } from "./api/types";
 import { useWorkspace } from "./api/useWorkspace";
@@ -37,6 +37,7 @@ import { Sidebar, type RoomState } from "./components/Sidebar";
 import { StageBar } from "./components/StageBar";
 import { WindowControls } from "./components/WindowControls";
 import { Timeline } from "./components/Timeline";
+import { TaskPlanSheet } from "./components/TaskPlanSheet";
 import { FlowView } from "./components/FlowView";
 import { TrajectoryPane } from "./components/TrajectoryPane";
 import { flowOf } from "./api/flow";
@@ -180,6 +181,7 @@ function Shell() {
   // null：没手动点过，有派活时才展开。
   const [trajectoryChoice, setTrajectoryOpen] = useState<boolean | null>(null);
   const [flowExpanded, setFlowExpanded] = useState(false);
+  const [canvasView, setCanvasView] = useState<"chat" | "plan">("chat");
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [checkpointRefresh, setCheckpointRefresh] = useState(0);
   const [extensionsReloadPending, setExtensionsReloadPending] = useState(false);
@@ -884,6 +886,7 @@ function Shell() {
             onSelectRoom={(id) => {
               setSelected(id);
               setFlowExpanded(false);
+              setCanvasView("chat");
               setRoomsOpen(false);
             }}
             onNewBot={() => setBotModalOpen(true)}
@@ -932,29 +935,93 @@ function Shell() {
                     />
                   </>
                 )}
-                <div className="sa-viewpane" hidden={flowExpanded && !!flow}>
-                  <Timeline
-                    key={room.id}
-                    chat={roomChat}
-                    bots={workspace.bots}
-                    tasks={roomTasks}
-                    runs={workspace.board.runs}
-                    taskActions={workspace.tasks}
-                    members={members.filter((bot) => bot.enabled)}
-                    onShowTask={(taskId) => {
-                      setFocusTask(taskId);
-                      showPanel("tasks");
-                    }}
-                    loadError={loadError}
-                    onRetry={() => setRetry((n) => n + 1)}
-                    onLoadOlder={() => workspace.loadOlder(room.id)}
-                    onDecide={workspace.decideApproval}
-                    checkpoints={checkpointMap}
-                    onRewindCheckpoint={handleRewindCheckpoint}
-                    onExample={setPrefill}
-                    hidden={flowExpanded && !!flow}
-                  />
-                </div>
+                {(() => {
+                  const plannedTasks = roomTasks
+                    .map((t) => ({ task: t, plan: planOf(workspace.board, t.id) }))
+                    .filter((item) => Boolean(item.plan?.current?.steps.length));
+                  const showPlanCanvas =
+                    !flowExpanded && canvasView === "plan" && plannedTasks.length > 0;
+                  return (
+                    <>
+                      {!flowExpanded && plannedTasks.length > 0 && (
+                        <div className="sa-canvas-tabs" role="tablist" aria-label="画布视图">
+                          <button
+                            type="button"
+                            role="tab"
+                            className="sa-canvas-tab"
+                            aria-selected={canvasView === "chat"}
+                            onClick={() => setCanvasView("chat")}
+                          >
+                            对话
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            className="sa-canvas-tab"
+                            aria-selected={canvasView === "plan"}
+                            onClick={() => setCanvasView("plan")}
+                          >
+                            进度单（{plannedTasks.length}）
+                          </button>
+                        </div>
+                      )}
+                      {showPlanCanvas && (
+                        <div className="sa-canvas-plan-view" role="tabpanel" aria-label="任务进度单">
+                          {plannedTasks.map(({ task, plan }) => {
+                            const stats = planSummary(plan?.current);
+                            return (
+                              <article key={task.id} className="sa-canvas-plan-card">
+                                <header className="sa-canvas-plan-card-head">
+                                  <div>
+                                    <strong>{task.title}</strong>
+                                    <span className="sa-row-meta">
+                                      {" · "}
+                                      {STATE_LABEL[task.state]} · {stats.done}/{stats.total}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="sa-link"
+                                    onClick={() => {
+                                      setFocusTask(task.id);
+                                      showPanel("tasks");
+                                    }}
+                                  >
+                                    任务详情 →
+                                  </button>
+                                </header>
+                                <TaskPlanSheet plan={plan} />
+                              </article>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <div className="sa-viewpane" hidden={(flowExpanded && !!flow) || showPlanCanvas}>
+                        <Timeline
+                          key={room.id}
+                          chat={roomChat}
+                          bots={workspace.bots}
+                          tasks={roomTasks}
+                          runs={workspace.board.runs}
+                          taskActions={workspace.tasks}
+                          members={members.filter((bot) => bot.enabled)}
+                          onShowTask={(taskId) => {
+                            setFocusTask(taskId);
+                            showPanel("tasks");
+                          }}
+                          loadError={loadError}
+                          onRetry={() => setRetry((n) => n + 1)}
+                          onLoadOlder={() => workspace.loadOlder(room.id)}
+                          onDecide={workspace.decideApproval}
+                          checkpoints={checkpointMap}
+                          onRewindCheckpoint={handleRewindCheckpoint}
+                          onExample={setPrefill}
+                          hidden={(flowExpanded && !!flow) || showPlanCanvas}
+                        />
+                      </div>
+                    </>
+                  );
+                })()}
                 {roomChat?.activity?.routing ? (
                   <p className="sa-room-status" role="status">
                     正在挑选由谁来回答…
