@@ -7,6 +7,7 @@ mod api;
 mod event;
 mod ids;
 mod model;
+pub mod plugin;
 
 pub use api::*;
 pub use event::*;

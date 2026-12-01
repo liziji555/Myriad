@@ -1,0 +1,366 @@
+{
+  "$defs": {
+    "CancelNotification": {
+      "description": "`$/cancel` 通知参数（02 第 3.2 节）。",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/JsonRpcId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "CardKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "markdown",
+            "table",
+            "kv",
+            "progress",
+            "image"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "宿主允许的固定界面卡片类型（02 第 3.1、4.6 节）。"
+    },
+    "EmptyCapability": {
+      "additionalProperties": true,
+      "description": "宿主空能力占位对象（如 `\"host/notify\": {}`）。",
+      "type": "object"
+    },
+    "EmptyParams": {
+      "additionalProperties": true,
+      "description": "`→ initialized` / `→ shutdown` / `→ exit` / `ping` 的空参数/结果对象。",
+      "type": "object"
+    },
+    "HookEvent": {
+      "anyOf": [
+        {
+          "enum": [
+            "pre_tool_use",
+            "post_tool_use",
+            "turn_end",
+            "node_end",
+            "task_end",
+            "plan_updated"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "钩子触发事件类型（02 第 4.1 节）。"
+    },
+    "HostCapabilities": {
+      "additionalProperties": true,
+      "description": "宿主在 `initialize` 里向插件声明的能力集（未知能力字段按 §8.1 规则保留忽略，不报错）。",
+      "properties": {
+        "card": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostCardCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "host/artifact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmptyCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "host/notify": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmptyCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "host/trace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostTraceCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HostCardCapability": {
+      "additionalProperties": true,
+      "description": "宿主声明的界面卡片能力与支持的卡片种类。",
+      "properties": {
+        "kinds": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CardKind"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "HostInfo": {
+      "description": "宿主基本信息。",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "HostTraceCapability": {
+      "additionalProperties": true,
+      "description": "宿主声明的轨迹读取能力。",
+      "properties": {
+        "read": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "InitializeParams": {
+      "description": "`→ initialize` 请求参数（02 第 3.1 节）。",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/HostCapabilities",
+          "default": {}
+        },
+        "config": {
+          "additionalProperties": true,
+          "default": {},
+          "type": "object"
+        },
+        "data_dir": {
+          "type": "string"
+        },
+        "host": {
+          "$ref": "#/$defs/HostInfo"
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protocol": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "host",
+        "data_dir"
+      ],
+      "type": "object"
+    },
+    "InitializeResult": {
+      "description": "`→ initialize` 响应结果（02 第 3.1 节）。",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/PluginCapabilities",
+          "default": {}
+        },
+        "plugin": {
+          "$ref": "#/$defs/PluginInfo"
+        },
+        "protocol": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "plugin"
+      ],
+      "type": "object"
+    },
+    "JsonRpcId": {
+      "anyOf": [
+        {
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "JSON-RPC 请求编号：整数或字符串。"
+    },
+    "PluginCapabilities": {
+      "additionalProperties": true,
+      "description": "插件在 `initialize` 里向宿主声明的能力集（核心不认识的能力按 §8.1 忽略，不报错）。",
+      "properties": {
+        "channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmptyCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginHookCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmptyCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmptyCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmptyCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PluginHookCapability": {
+      "additionalProperties": true,
+      "description": "插件在 `initialize` 里声明的钩子能力与订阅事件列表。",
+      "properties": {
+        "events": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/HookEvent"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "PluginInfo": {
+      "description": "插件基本信息。",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ProgressNotification": {
+      "description": "`$/progress` 通知参数（02 第 3.2 节）：流式结果与进度上报均走此通知。",
+      "properties": {
+        "data": true,
+        "id": {
+          "$ref": "#/$defs/JsonRpcId"
+        }
+      },
+      "required": [
+        "id",
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/lifecycle.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`lifecycle.schema.json` 聚合根类型。",
+  "properties": {
+    "cancel": {
+      "$ref": "#/$defs/CancelNotification"
+    },
+    "exit": {
+      "$ref": "#/$defs/EmptyParams"
+    },
+    "initialize_params": {
+      "$ref": "#/$defs/InitializeParams"
+    },
+    "initialize_result": {
+      "$ref": "#/$defs/InitializeResult"
+    },
+    "initialized": {
+      "$ref": "#/$defs/EmptyParams"
+    },
+    "ping_params": {
+      "$ref": "#/$defs/EmptyParams"
+    },
+    "ping_result": {
+      "$ref": "#/$defs/EmptyParams"
+    },
+    "progress": {
+      "$ref": "#/$defs/ProgressNotification"
+    },
+    "shutdown_params": {
+      "$ref": "#/$defs/EmptyParams"
+    }
+  },
+  "required": [
+    "initialize_params",
+    "initialize_result",
+    "initialized",
+    "ping_params",
+    "ping_result",
+    "cancel",
+    "progress",
+    "shutdown_params",
+    "exit"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Lifecycle, Handshake, Ping & Cancel",
+  "type": "object"
+}

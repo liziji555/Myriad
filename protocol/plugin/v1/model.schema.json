@@ -1,0 +1,350 @@
+{
+  "$defs": {
+    "ModelCompleteParams": {
+      "description": "`→ model/complete` 请求参数（02 第 4.4 节）。",
+      "properties": {
+        "max_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/ModelMessage"
+          },
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thinking": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/ModelToolDef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "model",
+        "messages"
+      ],
+      "type": "object"
+    },
+    "ModelCompleteResult": {
+      "description": "`→ model/complete` 最终响应结果（02 第 4.4 节）。",
+      "properties": {
+        "reasoning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stop": {
+          "$ref": "#/$defs/ModelStopReason"
+        },
+        "text": {
+          "default": "",
+          "type": "string"
+        },
+        "tool_calls": {
+          "items": {
+            "$ref": "#/$defs/ModelToolCall"
+          },
+          "type": "array"
+        },
+        "usage": {
+          "$ref": "#/$defs/ModelUsage"
+        }
+      },
+      "required": [
+        "stop",
+        "usage"
+      ],
+      "type": "object"
+    },
+    "ModelDelta": {
+      "description": "`$/progress` 中模型流式片段 `delta` 内容（02 第 4.4 节）。",
+      "properties": {
+        "reasoning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_call": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelToolCallDelta"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ModelDescriptor": {
+      "description": "模型能力描述（`→ model/list` 返回条目）。",
+      "properties": {
+        "context": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tools": {
+          "default": false,
+          "type": "boolean"
+        },
+        "vision": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "context"
+      ],
+      "type": "object"
+    },
+    "ModelListResult": {
+      "description": "`→ model/list` 响应结果（02 第 4.4 节）。",
+      "properties": {
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelDescriptor"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "type": "object"
+    },
+    "ModelMessage": {
+      "description": "与 `sa-llm::ChatMessage` 对齐的对话消息格式。",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "reasoning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/ModelRole"
+        },
+        "tool_call_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_calls": {
+          "items": {
+            "$ref": "#/$defs/ModelToolCall"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "type": "object"
+    },
+    "ModelProgressData": {
+      "description": "模型流式 `$/progress.data` 载荷。",
+      "properties": {
+        "delta": {
+          "$ref": "#/$defs/ModelDelta"
+        }
+      },
+      "required": [
+        "delta"
+      ],
+      "type": "object"
+    },
+    "ModelRole": {
+      "anyOf": [
+        {
+          "enum": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "与 sa-llm::Role 对齐的对话角色（02 第 4.4 节）。"
+    },
+    "ModelStopReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "end_turn",
+            "tool_use",
+            "max_tokens"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "模型生成结束原因（02 第 4.4 节）。"
+    },
+    "ModelToolCall": {
+      "description": "与 `sa-llm::ToolCall` 对齐的工具调用记录。",
+      "properties": {
+        "arguments": {
+          "description": "工具调用的 JSON 文本参数。",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "arguments"
+      ],
+      "type": "object"
+    },
+    "ModelToolCallDelta": {
+      "description": "流式工具调用增量。",
+      "properties": {
+        "arguments_delta": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ModelToolDef": {
+      "description": "与 `sa-llm::ToolSpec` 对齐的工具定义。",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parameters": true
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters"
+      ],
+      "type": "object"
+    },
+    "ModelUsage": {
+      "description": "Token 用量统计（02 第 4.4 节）。",
+      "properties": {
+        "cache_write": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cached_input": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/model.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "complete_params": {
+      "$ref": "#/$defs/ModelCompleteParams"
+    },
+    "complete_result": {
+      "$ref": "#/$defs/ModelCompleteResult"
+    },
+    "list_result": {
+      "$ref": "#/$defs/ModelListResult"
+    },
+    "progress_data": {
+      "$ref": "#/$defs/ModelProgressData"
+    }
+  },
+  "required": [
+    "list_result",
+    "complete_params",
+    "progress_data",
+    "complete_result"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Model Capability",
+  "type": "object"
+}

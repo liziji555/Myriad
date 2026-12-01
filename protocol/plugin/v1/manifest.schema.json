@@ -1,0 +1,657 @@
+{
+  "$defs": {
+    "ConfigFieldSpec": {
+      "description": "`[config.<key>]` 在插件页渲染的单个配置项定义。",
+      "properties": {
+        "default": true,
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "default": false,
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/ConfigFieldType"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "ConfigFieldType": {
+      "anyOf": [
+        {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "array",
+            "object"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "`[config.<key>]` 配置项字段类型（02 第 6 节）。"
+    },
+    "HarnessEndpoint": {
+      "description": "`[provides.harness]` 外部 Agent CLI（ACP）声明（command 与 url 互斥，必须且只能声明其一）。",
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "url"
+            ]
+          },
+          "properties": {
+            "command": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "prefixItems": [
+                {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "command"
+            ]
+          },
+          "properties": {
+            "url": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      ],
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "protocol": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token_env": {
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "HookEndpoint": {
+      "description": "`[provides.hooks]` 钩子能力声明（command 与 url 互斥，必须且只能声明其一）。",
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "url"
+            ]
+          },
+          "properties": {
+            "command": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "prefixItems": [
+                {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "command"
+            ]
+          },
+          "properties": {
+            "url": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      ],
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "events": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/HookEvent"
+          },
+          "type": "array"
+        },
+        "priority": {
+          "description": "多个钩子的执行优先级，默认 100，小的先跑。",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "token_env": {
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "HookEvent": {
+      "anyOf": [
+        {
+          "enum": [
+            "pre_tool_use",
+            "post_tool_use",
+            "turn_end",
+            "node_end",
+            "task_end",
+            "plan_updated"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "钩子触发事件类型（02 第 4.1 节）。"
+    },
+    "NetworkPermission": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "网络访问权限：`false`（禁用）、`true`（不限）或允许访问的域名列表。"
+    },
+    "PluginLimits": {
+      "description": "`[limits]` 插件资源限制。",
+      "properties": {
+        "max_processes": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_mb": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_secs": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PluginMeta": {
+      "description": "`[plugin]` 基础元信息。",
+      "properties": {
+        "authors": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "homepage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "必填，符合 `^[a-z][a-z0-9-]{1,40}$`。",
+          "pattern": "^[a-z][a-z0-9-]{1,40}$",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/PluginOrigin",
+          "default": "human"
+        },
+        "version": {
+          "description": "必填，完整 SemVer 2.0.0 版本号（如 `1.3.0`、`1.3.0-beta.1+sha.5114f85`）。",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "PluginOrigin": {
+      "anyOf": [
+        {
+          "enum": [
+            "human",
+            "evolved"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "插件来源标记（02 第 6 节）。"
+    },
+    "PluginPermissions": {
+      "description": "`[permissions]` 插件权限声明（02 第 6 节）。",
+      "properties": {
+        "exec": {
+          "default": false,
+          "type": "boolean"
+        },
+        "network": {
+          "$ref": "#/$defs/NetworkPermission",
+          "default": false
+        },
+        "read": {
+          "default": [],
+          "description": "`workdir` | `task` | `data` | 绝对路径。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "secrets": {
+          "default": [],
+          "description": "允许注入的环境变量名列表（严禁写密钥值本身）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "trace": {
+          "$ref": "#/$defs/TracePermission",
+          "default": {
+            "read": false
+          }
+        },
+        "write": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "PluginProvides": {
+      "additionalProperties": true,
+      "description": "`[provides]` 插件提供的全部能力声明（未识别的未来能力键按 §8.1 保留忽略）。",
+      "properties": {
+        "channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hooks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prompts": {
+          "description": "纯数据提示词目录（相对插件根目录）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skills": {
+          "description": "纯数据技能目录（相对插件根目录）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strategies": {
+          "description": "纯数据策略条目文件（相对插件根目录）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PluginRequires": {
+      "description": "`[requires]` 协议与依赖声明。",
+      "properties": {
+        "myriad": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protocol": {
+          "description": "必填，所需插件协议版本范围（如 `^1.0`、`>=1.0`、`1.0`，不允许前后空白）。",
+          "pattern": "^(>=|\\^|~|=)?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "type": "string"
+        },
+        "services": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol"
+      ],
+      "type": "object"
+    },
+    "ServiceEndpoint": {
+      "description": "进程型或 HTTP 型能力入口声明（command 与 url 互斥，必须且只能声明其一）。",
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "url"
+            ]
+          },
+          "properties": {
+            "command": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "prefixItems": [
+                {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "command"
+            ]
+          },
+          "properties": {
+            "url": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      ],
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "token_env": {
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TracePermission": {
+      "description": "轨迹读取权限声明。",
+      "properties": {
+        "read": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/manifest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "完整的 `myriad-plugin.toml` 插件清单（02 第 6 节）。",
+  "properties": {
+    "config": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ConfigFieldSpec"
+      },
+      "default": {},
+      "type": "object"
+    },
+    "limits": {
+      "$ref": "#/$defs/PluginLimits",
+      "default": {}
+    },
+    "permissions": {
+      "$ref": "#/$defs/PluginPermissions",
+      "default": {
+        "exec": false,
+        "network": false,
+        "read": [],
+        "secrets": [],
+        "trace": {
+          "read": false
+        },
+        "write": []
+      }
+    },
+    "plugin": {
+      "$ref": "#/$defs/PluginMeta"
+    },
+    "provides": {
+      "$ref": "#/$defs/PluginProvides",
+      "default": {}
+    },
+    "requires": {
+      "$ref": "#/$defs/PluginRequires"
+    }
+  },
+  "required": [
+    "plugin",
+    "requires"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Plugin Manifest (myriad-plugin.toml)",
+  "type": "object"
+}

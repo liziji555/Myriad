@@ -1,0 +1,230 @@
+{
+  "$defs": {
+    "ArtifactHandle": {
+      "description": "产物句柄（02 第 7.3 节）：大于 256 KiB 的内容通过句柄引用，接收方用 `host/artifact/get` 分段读取。",
+      "properties": {
+        "artifact": {
+          "type": "string"
+        },
+        "mime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "artifact"
+      ],
+      "type": "object"
+    },
+    "JsonRpcError": {
+      "description": "JSON-RPC 2.0 错误对象。",
+      "properties": {
+        "code": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginErrorData"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "JsonRpcErrorResponse": {
+      "description": "JSON-RPC 2.0 错误响应（id 键必填且未知请求时可为 null，error 必填，不得含 result）。",
+      "not": {
+        "required": [
+          "result"
+        ]
+      },
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/JsonRpcError"
+        },
+        "id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JsonRpcId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "jsonrpc": {
+          "const": "2.0",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "error"
+      ],
+      "type": "object"
+    },
+    "JsonRpcId": {
+      "anyOf": [
+        {
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "JSON-RPC 请求编号：整数或字符串。"
+    },
+    "JsonRpcNotification": {
+      "description": "JSON-RPC 2.0 通知消息（无 id，无需响应；显式拒绝 id 字段但允许其他扩展字段）。",
+      "not": {
+        "required": [
+          "id"
+        ]
+      },
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0",
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": true
+      },
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "type": "object"
+    },
+    "JsonRpcRequest": {
+      "description": "JSON-RPC 2.0 请求消息（带 id，需要响应）。",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/JsonRpcId"
+        },
+        "jsonrpc": {
+          "const": "2.0",
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": true
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method"
+      ],
+      "type": "object"
+    },
+    "JsonRpcResponse": {
+      "description": "JSON-RPC 2.0 响应消息：互斥的成功响应（含 result，可为 null）或错误响应（含 error）。",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/JsonRpcSuccessResponse"
+        },
+        {
+          "$ref": "#/$defs/JsonRpcErrorResponse"
+        }
+      ]
+    },
+    "JsonRpcSuccessResponse": {
+      "description": "JSON-RPC 2.0 成功响应（result 必填且可为 null，如 shutdown 回复；不得含 error）。",
+      "not": {
+        "required": [
+          "error"
+        ]
+      },
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/JsonRpcId"
+        },
+        "jsonrpc": {
+          "const": "2.0",
+          "type": "string"
+        },
+        "result": true
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ],
+      "type": "object"
+    },
+    "PluginErrorData": {
+      "additionalProperties": true,
+      "description": "JSON-RPC 2.0 错误附加数据（02 第 5 节：可带 `retry_after_ms` 供核心退避）。",
+      "properties": {
+        "retry_after_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/common.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`common.schema.json` 聚合根类型，确保公共信封与产物句柄全部进入 Schema 校验。",
+  "properties": {
+    "artifact_handle": {
+      "$ref": "#/$defs/ArtifactHandle"
+    },
+    "error": {
+      "$ref": "#/$defs/JsonRpcError"
+    },
+    "error_data": {
+      "$ref": "#/$defs/PluginErrorData"
+    },
+    "notification": {
+      "$ref": "#/$defs/JsonRpcNotification"
+    },
+    "request": {
+      "$ref": "#/$defs/JsonRpcRequest"
+    },
+    "response": {
+      "$ref": "#/$defs/JsonRpcResponse"
+    }
+  },
+  "required": [
+    "request",
+    "notification",
+    "response",
+    "error",
+    "error_data",
+    "artifact_handle"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Common JSON-RPC & Artifact Types",
+  "type": "object"
+}

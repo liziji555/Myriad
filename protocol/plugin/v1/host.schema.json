@@ -1,0 +1,271 @@
+{
+  "$defs": {
+    "HostArtifactGetParams": {
+      "description": "`← host/artifact/get` 请求参数（按字节偏移分段读取产物）。",
+      "properties": {
+        "artifact": {
+          "type": "string"
+        },
+        "limit": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifact"
+      ],
+      "type": "object"
+    },
+    "HostArtifactGetResult": {
+      "description": "`← host/artifact/get` 响应结果。",
+      "properties": {
+        "content": {
+          "description": "文本内容（当 `encoding == \"utf8\"`）或 Base64 编码字节（当 `encoding == \"base64\"`）。",
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "eof": {
+          "type": "boolean"
+        },
+        "mime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total_size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "content",
+        "encoding",
+        "total_size",
+        "eof"
+      ],
+      "type": "object"
+    },
+    "HostArtifactPutParams": {
+      "description": "`← host/artifact/put` 请求参数。",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "HostArtifactPutResult": {
+      "description": "`← host/artifact/put` 响应结果（返回产物句柄）。",
+      "properties": {
+        "artifact": {
+          "type": "string"
+        },
+        "mime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifact",
+        "size"
+      ],
+      "type": "object"
+    },
+    "HostConfigGetParams": {
+      "description": "`← host/config/get` 请求参数。",
+      "properties": {
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HostConfigGetResult": {
+      "description": "`← host/config/get` 响应结果。",
+      "properties": {
+        "config": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "config"
+      ],
+      "type": "object"
+    },
+    "HostNotifyLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "info",
+            "warn",
+            "error"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "宿主通知级别（02 第 4.7 节）。"
+    },
+    "HostNotifyParams": {
+      "description": "`← host/notify` 请求参数（02 第 4.7 节）。",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/HostNotifyLevel",
+          "default": "info"
+        },
+        "message": {
+          "type": "string"
+        },
+        "room": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "type": "object"
+    },
+    "HostTraceQueryParams": {
+      "description": "`← host/trace/query` 请求参数（需要 `trace.read` 权限）。",
+      "properties": {
+        "failure_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HostTraceQueryResult": {
+      "description": "`← host/trace/query` 响应结果。",
+      "properties": {
+        "items": {
+          "items": true,
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/host.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "artifact_get_params": {
+      "$ref": "#/$defs/HostArtifactGetParams"
+    },
+    "artifact_get_result": {
+      "$ref": "#/$defs/HostArtifactGetResult"
+    },
+    "artifact_put_params": {
+      "$ref": "#/$defs/HostArtifactPutParams"
+    },
+    "artifact_put_result": {
+      "$ref": "#/$defs/HostArtifactPutResult"
+    },
+    "config_get_params": {
+      "$ref": "#/$defs/HostConfigGetParams"
+    },
+    "config_get_result": {
+      "$ref": "#/$defs/HostConfigGetResult"
+    },
+    "notify_params": {
+      "$ref": "#/$defs/HostNotifyParams"
+    },
+    "trace_query_params": {
+      "$ref": "#/$defs/HostTraceQueryParams"
+    },
+    "trace_query_result": {
+      "$ref": "#/$defs/HostTraceQueryResult"
+    }
+  },
+  "required": [
+    "notify_params",
+    "artifact_get_params",
+    "artifact_get_result",
+    "artifact_put_params",
+    "artifact_put_result",
+    "trace_query_params",
+    "trace_query_result",
+    "config_get_params",
+    "config_get_result"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Host Services",
+  "type": "object"
+}

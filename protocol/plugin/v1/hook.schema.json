@@ -1,0 +1,149 @@
+{
+  "$defs": {
+    "HookDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "allow",
+            "block",
+            "annotate"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "钩子裁决（02 第 4.1 节）。"
+    },
+    "HookEvent": {
+      "anyOf": [
+        {
+          "enum": [
+            "pre_tool_use",
+            "post_tool_use",
+            "turn_end",
+            "node_end",
+            "task_end",
+            "plan_updated"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
+      ],
+      "description": "钩子触发事件类型（02 第 4.1 节）。"
+    },
+    "HookRunParams": {
+      "description": "`→ hook/run` 请求参数（02 第 4.1 节）。",
+      "properties": {
+        "bot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event": {
+          "$ref": "#/$defs/HookEvent"
+        },
+        "input": true,
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": true,
+        "room": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event"
+      ],
+      "type": "object"
+    },
+    "HookRunResult": {
+      "description": "`→ hook/run` 响应结果（02 第 4.1 节）：decision 为 block 时 message 必填且非空。",
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "block"
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/HookDecision"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "decision"
+      ],
+      "then": {
+        "properties": {
+          "message": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/hook.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/HookDecision"
+    },
+    "event": {
+      "$ref": "#/$defs/HookEvent"
+    },
+    "run_params": {
+      "$ref": "#/$defs/HookRunParams"
+    },
+    "run_result": {
+      "$ref": "#/$defs/HookRunResult"
+    }
+  },
+  "required": [
+    "event",
+    "decision",
+    "run_params",
+    "run_result"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Hook Capability",
+  "type": "object"
+}
