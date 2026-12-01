@@ -4,10 +4,10 @@
 
 use crate::{now_ms, to_json, Audit, Engine, EngineError, Result};
 use sa_protocol::{
-    EventKind, PlanRevision, PlanStep, PlanStepChangeKind, PlanStepDiff, StepStatus, TaskId,
-    TaskPlan,
+    EventKind, PlanRevision, PlanStep, PlanStepChangeKind, PlanStepDiff, RoomId, StepStatus,
+    TaskId, TaskPlan,
 };
-use sa_store::{events, plans, tasks, Transaction};
+use sa_store::{events, plans, rooms, tasks, Transaction};
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_PLAN_STEPS: usize = 50;
@@ -40,28 +40,18 @@ impl Engine {
                 return Ok(Err(EngineError::NotFound("没有这个任务".into())));
             };
             let prev = plans::latest(tx, task_id)?;
-            if let Err(err) = check_immutable_done(prev.as_ref(), &steps) {
-                return Ok(Err(err));
-            }
-            let diff = compute_diff(prev.as_ref(), &steps);
-            let revision = prev.as_ref().map_or(1, |p| p.revision + 1);
-            let plan = PlanRevision {
-                task_id: task.id.clone(),
-                revision,
-                steps,
-                reason: reason.clone(),
-                diff,
-                created_at: now,
-            };
-            plans::insert(tx, &plan)?;
-            let seq = events::append(
+            match write_plan_in_tx(
                 tx,
-                Some(&task.room_id),
-                EventKind::PlanUpdated,
-                &to_json(&plan),
+                &task.room_id,
+                &task.id,
+                prev.as_ref(),
+                steps,
+                &reason,
                 now,
-            )?;
-            Ok(Ok((plan, task.room_id, seq)))
+            )? {
+                Ok((plan, seq)) => Ok(Ok((plan, task.room_id, seq))),
+                Err(err) => Ok(Err(err)),
+            }
         })??;
         self.publish(seq);
         self.audit(
@@ -80,7 +70,8 @@ impl Engine {
         Ok(plan)
     }
 
-    /// 基于当前最新计划，按步骤 ID 局部更新状态或结论（同样遵守「已完成步骤不可篡改」规则）。
+    /// 基于当前最新计划，在**同一个写事务**内读取最新版、应用局部状态/结论补丁并落库，
+    /// 避免并发场景下覆盖主控刚补充的待处理步骤。
     pub fn patch_plan_steps(
         &self,
         task_id: &TaskId,
@@ -90,25 +81,74 @@ impl Engine {
         if patches.is_empty() {
             return Err(EngineError::Invalid("至少要提供一条步骤更新".into()));
         }
-        let current = self.latest_plan(task_id)?.ok_or_else(|| {
-            EngineError::Invalid("这个任务还没有落盘计划，请先提供完整 steps 建计划".into())
-        })?;
-        let mut steps = current.steps;
-        for patch in patches {
-            let id = patch.id.trim();
-            let Some(step) = steps.iter_mut().find(|s| s.id == id) else {
-                return Err(EngineError::Invalid(format!(
-                    "计划里没有编号为「{id}」的步骤"
+        let reason = normalize_reason(reason)?;
+        let now = now_ms();
+        let (plan, room_id, seq) = self.store.write(|tx| {
+            let Some(task) = tasks::get(tx, task_id)? else {
+                return Ok(Err(EngineError::NotFound("没有这个任务".into())));
+            };
+            let Some(prev) = plans::latest(tx, task_id)? else {
+                return Ok(Err(EngineError::Invalid(
+                    "这个任务还没有落盘计划，请先提供完整 steps 建计划".into(),
                 )));
             };
-            if let Some(status) = patch.status {
-                step.status = status;
+            let mut steps = prev.steps.clone();
+            for patch in &patches {
+                let id = patch.id.trim();
+                let Some(step) = steps.iter_mut().find(|s| s.id == id) else {
+                    return Ok(Err(EngineError::Invalid(format!(
+                        "计划里没有编号为「{id}」的步骤"
+                    ))));
+                };
+                if let Some(status) = patch.status {
+                    step.status = status;
+                }
+                if let Some(outcome) = &patch.outcome {
+                    step.outcome = outcome.clone();
+                }
             }
-            if let Some(outcome) = patch.outcome {
-                step.outcome = outcome;
+            let steps = match normalize_steps(steps) {
+                Ok(steps) => steps,
+                Err(err) => return Ok(Err(err)),
+            };
+            match write_plan_in_tx(
+                tx,
+                &task.room_id,
+                &task.id,
+                Some(&prev),
+                steps,
+                &reason,
+                now,
+            )? {
+                Ok((plan, seq)) => Ok(Ok((plan, task.room_id, seq))),
+                Err(err) => Ok(Err(err)),
             }
-        }
-        self.update_plan(task_id, steps, reason)
+        })??;
+        self.publish(seq);
+        self.audit(
+            Audit::user(
+                "plan.updated",
+                format!(
+                    "更新了任务计划（第 {} 版，共 {} 步）",
+                    plan.revision,
+                    plan.steps.len()
+                ),
+            )
+            .room(&room_id)
+            .task(Some(task_id))
+            .detail(&plan.reason),
+        );
+        Ok(plan)
+    }
+
+    /// 房间里所有已建计划任务的最新一版计划（含已完成任务）。
+    pub fn list_room_plans(&self, room_id: &RoomId) -> Result<Vec<PlanRevision>> {
+        self.store.read(|conn| {
+            if rooms::get(conn, room_id)?.is_none() {
+                return Ok(Err(EngineError::NotFound("没有这个房间".into())));
+            }
+            Ok(Ok(plans::latest_in_room(conn, room_id)?))
+        })?
     }
 
     /// 查询任务的当前计划和历次修改历史（`GET /api/tasks/{id}/plan`）。
@@ -154,6 +194,40 @@ impl Engine {
             Ok(None)
         }
     }
+}
+
+/// 在已有写事务内校验不可变规则、计算差异并写入新修订与 `plan.updated` 事件。
+fn write_plan_in_tx(
+    tx: &Transaction<'_>,
+    room_id: &RoomId,
+    task_id: &TaskId,
+    prev: Option<&PlanRevision>,
+    steps: Vec<PlanStep>,
+    reason: &str,
+    now: i64,
+) -> sa_store::Result<Result<(PlanRevision, i64)>> {
+    if let Err(err) = check_immutable_done(prev, &steps) {
+        return Ok(Err(err));
+    }
+    let diff = compute_diff(prev, &steps);
+    let revision = prev.map_or(1, |p| p.revision + 1);
+    let plan = PlanRevision {
+        task_id: task_id.clone(),
+        revision,
+        steps,
+        reason: reason.to_string(),
+        diff,
+        created_at: now,
+    };
+    plans::insert(tx, &plan)?;
+    let seq = events::append(
+        tx,
+        Some(room_id),
+        EventKind::PlanUpdated,
+        &to_json(&plan),
+        now,
+    )?;
+    Ok(Ok((plan, seq)))
 }
 
 /// 在已有写事务内将 `running` 步骤复位为 `pending`，返回新建的 `PlanRevision` 及事件 `seq`。
@@ -318,6 +392,12 @@ fn normalize_steps(raw: Vec<PlanStep>) -> Result<Vec<PlanStep>> {
         step.check = step.check.trim().to_string();
         step.fallback = step.fallback.trim().to_string();
         step.outcome = step.outcome.trim().to_string();
+        if step.status == StepStatus::Done && step.outcome.is_empty() {
+            return Err(EngineError::Invalid(format!(
+                "将步骤「{}」标记为已完成（done）时必须写明结论（outcome）",
+                step.id
+            )));
+        }
         step.needs = step
             .needs
             .into_iter()
@@ -416,7 +496,7 @@ fn check_immutable_done(prev: Option<&PlanRevision>, next: &[PlanStep]) -> Resul
                 old.id
             )));
         }
-        if updated.outcome != old.outcome || updated.goal != old.goal {
+        if updated.goal != old.goal || (!old.outcome.is_empty() && updated.outcome != old.outcome) {
             return Err(EngineError::Invalid(format!(
                 "不允许修改已完成步骤「{}」的目标或结论",
                 old.id
@@ -639,5 +719,51 @@ mod tests {
         let parsed: PlanStep = serde_json::from_str(r#"{"id":"s1","goal":"推送分支"}"#).unwrap();
         assert_eq!(parsed.effect, StepEffect::External);
         assert_eq!(parsed.status, StepStatus::Pending);
+    }
+
+    #[test]
+    fn rejects_done_step_without_outcome_and_lists_room_plans() {
+        let (engine, task_id) = setup();
+        let room_id = engine.get_task(&task_id).unwrap().room_id;
+
+        // 标为 done 但不给结论：拒绝，防止空结论永久锁死。
+        let mut s1_empty = step("s1", "调研", &[], StepEffect::Read);
+        s1_empty.status = StepStatus::Done;
+        assert!(engine
+            .update_plan(&task_id, vec![s1_empty], "空结论")
+            .is_err());
+
+        engine
+            .update_plan(
+                &task_id,
+                vec![step("s1", "调研", &[], StepEffect::Read)],
+                "建计划",
+            )
+            .unwrap();
+        assert!(engine
+            .patch_plan_steps(
+                &task_id,
+                vec![PlanStepPatch {
+                    id: "s1".into(),
+                    status: Some(StepStatus::Done),
+                    outcome: None,
+                }],
+                "缺结论",
+            )
+            .is_err());
+
+        let done = engine
+            .patch_plan_steps(
+                &task_id,
+                vec![PlanStepPatch {
+                    id: "s1".into(),
+                    status: Some(StepStatus::Done),
+                    outcome: Some("已确认模块结构".into()),
+                }],
+                "补齐结论完成",
+            )
+            .unwrap();
+        let room_plans = engine.list_room_plans(&room_id).unwrap();
+        assert_eq!(room_plans, vec![done]);
     }
 }

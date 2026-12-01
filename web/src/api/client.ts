@@ -33,6 +33,7 @@ import type {
   MessagePage,
   Notice,
   NoticeId,
+  PlanRevision,
   Room,
   RoomId,
   Link,
@@ -161,6 +162,9 @@ export const api = {
   decideApproval: (id: ApprovalId, decision: ApprovalDecision) =>
     postJson<void>(`/api/approvals/${encodeURIComponent(id)}/decide`, { decision }),
   listTasks: (roomId: RoomId) => request<Task[]>(`/api/rooms/${encodeURIComponent(roomId)}/tasks`),
+  /** 房间里全部已建计划任务的最新一版计划（含已完成任务），一次批量拉取。 */
+  listRoomPlans: (roomId: RoomId) =>
+    request<PlanRevision[]>(`/api/rooms/${encodeURIComponent(roomId)}/plans`),
   createTask: (roomId: RoomId, body: CreateTaskRequest) =>
     postJson<Task>(`/api/rooms/${encodeURIComponent(roomId)}/tasks`, body),
   /** 一个任务和它的执行历史。 */

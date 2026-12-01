@@ -46,6 +46,25 @@ pub fn list(conn: &Connection, task_id: &TaskId) -> Result<Vec<PlanRevision>> {
     rows.map(|row| row?).collect()
 }
 
+/// 房间里所有已建计划任务的最新一版计划（含已完成任务），一次查出避免 N+1。
+pub fn latest_in_room(
+    conn: &Connection,
+    room_id: &sa_protocol::RoomId,
+) -> Result<Vec<PlanRevision>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.task_id, p.revision, p.steps_json, p.reason, p.diff_json, p.created_at
+         FROM plans p
+         INNER JOIN tasks t ON t.id = p.task_id
+         WHERE t.room_id = ?1
+           AND p.revision = (
+               SELECT MAX(p2.revision) FROM plans p2 WHERE p2.task_id = p.task_id
+           )
+         ORDER BY t.created_at ASC, t.id ASC",
+    )?;
+    let rows = stmt.query_map([room_id.as_str()], read)?;
+    rows.map(|row| row?).collect()
+}
+
 fn read(row: &Row<'_>) -> rusqlite::Result<Result<PlanRevision>> {
     let task_id: String = row.get(0)?;
     let revision: i64 = row.get(1)?;

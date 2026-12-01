@@ -663,26 +663,14 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             });
             delivered(report, artifacts)
         }
-        MessageState::Interrupted => {
-            let (engine, task_id) = (shared.engine.clone(), task.id.clone());
-            if let Err(error) = db(move || {
-                engine
-                    .reset_running_plan_steps(&task_id, "运行被中断：进行中步骤复位为待处理")
-                    .map(drop)
-            })
-            .await
-            {
-                tracing::warn!(task = %task.id, "中断时复位计划步骤失败：{error}");
-            }
-            RunOutcome {
-                state: RunState::Interrupted,
-                report: None,
-                error: None,
-                task_state: Some(TaskState::Open),
-                note: "上一次运行被中断了，会接着做".into(),
-                artifacts,
-            }
-        }
+        MessageState::Interrupted => RunOutcome {
+            state: RunState::Interrupted,
+            report: None,
+            error: None,
+            task_state: Some(TaskState::Open),
+            note: "上一次运行被中断了，会接着做".into(),
+            artifacts,
+        },
         MessageState::Cancelled => RunOutcome {
             state: RunState::Cancelled,
             report: None,
@@ -707,6 +695,29 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             },
         },
     };
+    // 只要本轮结束把任务留在可续跑状态（中断、停止、看门狗拦停、失败、等待回答），
+    // 就把还标着 running 的步骤复位为 pending，防止下次续跑时漏掉被停下的步骤；已完成步骤与终态任务不动。
+    if matches!(
+        outcome.task_state,
+        Some(TaskState::Open | TaskState::Blocked | TaskState::Waiting)
+    ) {
+        let reset_reason = match outcome.state {
+            RunState::Interrupted => "运行被中断：进行中步骤复位为待处理",
+            RunState::Cancelled => "运行被停止：进行中步骤复位为待处理",
+            RunState::Failed => "运行出错：进行中步骤复位为待处理",
+            _ => "等待继续：进行中步骤复位为待处理",
+        };
+        let (engine, task_id) = (shared.engine.clone(), task.id.clone());
+        if let Err(error) = db(move || {
+            engine
+                .reset_running_plan_steps(&task_id, reset_reason)
+                .map(drop)
+        })
+        .await
+        {
+            tracing::warn!(task = %task.id, "收尾时复位计划步骤失败：{error}");
+        }
+    }
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
     if let Err(error) = db(move || engine.finish_run(&run_id, outcome)).await {
         tracing::error!(task = %task.id, "运行结果没记上：{error}");
@@ -784,22 +795,38 @@ impl Inbox for WorkInbox {
                 brief.push_str(&format!("\n\n【用户的新指示】\n{extra}"));
             }
             brief
-        } else if !extra.is_empty() {
-            format!("【用户的新指示】\n{extra}")
         } else if first {
+            // 无论有没有新补充说明（回答、打回意见、重启恢复），每轮首次取输入都带上最新落盘计划，
+            // 确保主控中途修订过的步骤也能被干活的 Bot 看到；用户指示放在最后保持最高优先级。
             let (engine, task_id) = (self.shared.engine.clone(), self.task.id.clone());
             let plan = db(move || engine.latest_plan(&task_id))
                 .await
                 .ok()
                 .flatten();
-            match plan {
-                Some(plan) => format!(
-                    "（这个任务上一次没有做完就停了。请严格按以下已落盘计划，从下一个未完成步骤继续执行，不要重复已完成步骤，最后用 report 交结果。）\n\n{}",
-                    sa_engine::format_plan_brief(&plan)
-                ),
-                None => "（这个任务上一次没有做完就停了。先看看现在做到哪一步，再接着做，最后用 report 交结果。）"
-                    .to_string(),
+            if !extra.is_empty() {
+                match plan {
+                    Some(plan) => {
+                        let brief = sa_engine::format_plan_brief(&plan);
+                        if extra.contains("【已落盘的任务计划") {
+                            extra
+                        } else {
+                            format!("{brief}\n\n【用户的新指示】\n{extra}")
+                        }
+                    }
+                    None => format!("【用户的新指示】\n{extra}"),
+                }
+            } else {
+                match plan {
+                    Some(plan) => format!(
+                        "（这个任务上一次没有做完就停了。请严格按以下已落盘计划，从下一个未完成步骤继续执行，不要重复已完成步骤，最后用 report 交结果。）\n\n{}",
+                        sa_engine::format_plan_brief(&plan)
+                    ),
+                    None => "（这个任务上一次没有做完就停了。先看看现在做到哪一步，再接着做，最后用 report 交结果。）"
+                        .to_string(),
+                }
             }
+        } else if !extra.is_empty() {
+            format!("【用户的新指示】\n{extra}")
         } else {
             return vec![];
         };

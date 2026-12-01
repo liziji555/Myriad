@@ -14,7 +14,6 @@ import {
 import { ApiRequestError, api } from "./client";
 import {
   emptyBoard,
-  isFinished,
   mergeTasks,
   resetBoard,
   setTaskPlan,
@@ -367,10 +366,11 @@ export function useWorkspace(): WorkspaceView {
     // 先关注再拉：拉取期间事件流送来的消息会留下来，和拉到的那一页合并。
     setChat((current) => watchRoom(current, roomId));
     setBoard((current) => watchTasks(current, roomId));
-    const [page, tasks, queue] = await Promise.all([
+    const [page, tasks, queue, roomPlans] = await Promise.all([
       api.listMessages(roomId),
       api.listTasks(roomId),
       api.listQueue(roomId),
+      api.listRoomPlans(roomId).catch(() => [] as PlanRevision[]),
     ]);
     if (resetGen.current !== myReset || roomLoadGen.current[roomId] !== myGen) return;
     const keepLiveQueue = (queueVersion.current[roomId] ?? 0) !== myQueueVer;
@@ -378,20 +378,7 @@ export function useWorkspace(): WorkspaceView {
       const merged = mergePage(current, roomId, page, false);
       return keepLiveQueue ? merged : setQueue(merged, queue);
     });
-    setBoard((current) => mergeTasks(current, roomId, tasks));
-    // 顺手为房间里尚未结束的任务预拉落盘计划，便于进度单即时展示。
-    const activeTasks = tasks.filter((t) => !isFinished(t.state));
-    if (activeTasks.length > 0) {
-      void Promise.allSettled(activeTasks.map((t) => api.taskPlan(t.id))).then((results) => {
-        if (resetGen.current !== myReset || roomLoadGen.current[roomId] !== myGen) return;
-        const loaded = results
-          .filter((r): r is PromiseFulfilledResult<TaskPlan> => r.status === "fulfilled")
-          .map((r) => r.value);
-        if (loaded.length > 0) {
-          setBoard((current) => loaded.reduce(setTaskPlan, current));
-        }
-      });
-    }
+    setBoard((current) => roomPlans.reduce(upsertPlanRevision, mergeTasks(current, roomId, tasks)));
   }, []);
 
   const tasks = useMemo<TaskActions>(() => {

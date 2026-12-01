@@ -1556,6 +1556,14 @@ async fn task_plan_endpoint_returns_revisions_and_404_for_missing_task() {
     assert_eq!(filled.current.as_ref().unwrap().revision, 1);
     assert_eq!(filled.current.as_ref().unwrap().steps[0].id, "s1");
 
+    // 房间级批量接口包含所有已建计划任务的最新一版计划。
+    let room_plans_path = format!("/api/rooms/{}/plans", task.room_id);
+    let listed: Vec<sa_protocol::PlanRevision> =
+        json(app.clone().oneshot(get(&room_plans_path)).await.unwrap()).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].task_id, task.id);
+    assert_eq!(listed[0].revision, 1);
+
     let missing = app.oneshot(get("/api/tasks/tsk_nope/plan")).await.unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }

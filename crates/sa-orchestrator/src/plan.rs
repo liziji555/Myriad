@@ -247,6 +247,10 @@ impl Tool for PlanUpdateTool {
         true
     }
 
+    fn finishes_once_started(&self) -> bool {
+        true
+    }
+
     async fn call(&self, input: Value, _ctx: &ToolCtx) -> ToolResult {
         let parsed: PlanUpdateInput =
             serde_json::from_value(input).map_err(|e| ToolError(format!("计划参数不对：{e}")))?;

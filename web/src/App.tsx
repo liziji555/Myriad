@@ -451,6 +451,7 @@ function Shell() {
   // 从协作视图、工作树轨迹或检查点面板点一个节点：若在更早分页里先自动补拉，再滚过去闪一下。
   const openMessage = async (messageId: string): Promise<boolean> => {
     if (flowExpanded) setFlowExpanded(false);
+    if (canvasView !== "chat") setCanvasView("chat");
     if (roomId) {
       const found = await workspace.findMessage(roomId, messageId);
       if (!found) return false;
@@ -484,8 +485,9 @@ function Shell() {
         });
       }
     };
-    if (flowExpanded) {
+    if (flowExpanded || canvasView !== "chat") {
       setFlowExpanded(false);
+      setCanvasView("chat");
       window.setTimeout(() => {
         reveal(row);
         fireToTree();
