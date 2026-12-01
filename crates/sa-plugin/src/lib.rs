@@ -6,12 +6,21 @@
 
 pub mod host;
 pub mod manifest;
+pub mod resource;
+pub mod supervisor;
 pub mod transport;
 pub mod undo;
 
 pub use host::{HostConfig, PluginHost, PluginState, PluginStatus};
 pub use manifest::{
     hash_directory, load_lock, load_manifest, save_lock, LOCK_FILENAME, MANIFEST_FILENAME,
+};
+pub use resource::{measure_process_tree, measure_process_trees, ProcessTreeUsage};
+pub use supervisor::{
+    truncate_json_value, truncate_output_text, CircuitBreaker, FailureAction, FaultPolicy,
+    DEFAULT_CALL_TIMEOUT_SECS, DEFAULT_CIRCUIT_THRESHOLD, DEFAULT_CIRCUIT_WINDOW_SECS,
+    DEFAULT_INITIAL_BACKOFF_SECS, DEFAULT_MAX_BACKOFF_SECS, DEFAULT_MAX_OUTPUT_BYTES,
+    MAX_CALL_TIMEOUT_SECS,
 };
 pub use transport::{HostCallbacks, PluginProcess, ProcessConfig};
 pub use undo::{

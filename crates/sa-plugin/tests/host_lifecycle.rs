@@ -278,6 +278,7 @@ async fn heartbeat_misses_mark_plugin_failed_without_crashing_host() {
     cfg.heartbeat_interval = Duration::from_millis(40);
     cfg.heartbeat_timeout = Duration::from_millis(40);
     cfg.heartbeat_max_misses = 2;
+    cfg.fault_policy.auto_restart = false;
     cfg.extra_env
         .insert("SA_TEST_PLUGIN_IGNORE_PING".into(), "1".into());
 
