@@ -55,8 +55,8 @@ pub struct PluginMeta {
 /// `[requires]` 协议与依赖声明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginRequires {
-    /// 必填，所需插件协议版本范围（如 `^1.0`）。
-    #[schemars(regex(pattern = r"^(>=|\^|~|=)?\s*(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"))]
+    /// 必填，所需插件协议版本范围（如 `^1.0`、`>=1.0`、`1.0`，不允许前后空白）。
+    #[schemars(regex(pattern = r"^(>=|\^|~|=)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"))]
     pub protocol: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub myriad: Option<String>,
@@ -64,17 +64,23 @@ pub struct PluginRequires {
     pub services: Vec<String>,
 }
 
+fn command_array_schema() -> Value {
+    serde_json::json!({
+        "type": "array",
+        "minItems": 1,
+        "prefixItems": [
+            { "type": "string", "minLength": 1, "pattern": r"\S" }
+        ],
+        "items": { "type": "string" }
+    })
+}
+
 fn exclusive_transport_one_of() -> Value {
+    let cmd = command_array_schema();
     serde_json::json!([
         {
             "required": ["command"],
-            "properties": {
-                "command": {
-                    "type": "array",
-                    "items": { "type": "string", "minLength": 1, "pattern": r"\S" },
-                    "minItems": 1
-                }
-            },
+            "properties": { "command": cmd },
             "not": { "required": ["url"] }
         },
         {
@@ -90,9 +96,9 @@ fn exclusive_transport_one_of() -> Value {
 /// 进程型或 HTTP 型能力入口声明（同 `command` 共享同一子进程；`command` 与 `url` 必须且只能声明其一）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceEndpoint {
-    /// 标准输入输出传输：启动命令与参数。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub command: Vec<String>,
+    /// 标准输入输出传输：启动命令与参数（保留 Option 以区分未声明与显式空数组 `command = []`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
     /// HTTP 远程传输地址（与 `command` 互斥二选一）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -107,17 +113,14 @@ impl JsonSchema for ServiceEndpoint {
     }
 
     fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        let cmd = command_array_schema();
         let one_of = exclusive_transport_one_of();
         json_schema!({
             "type": "object",
             "description": "进程型或 HTTP 型能力入口声明（command 与 url 互斥，必须且只能声明其一）。",
             "properties": {
-                "command": {
-                    "type": "array",
-                    "items": { "type": "string", "minLength": 1, "pattern": r"\S" },
-                    "minItems": 1
-                },
-                "url": { "type": ["string", "null"], "minLength": 1, "pattern": r"\S" },
+                "command": cmd,
+                "url": { "type": "string", "minLength": 1, "pattern": r"\S" },
                 "token_env": {
                     "type": ["string", "null"],
                     "pattern": r"^[A-Z_][A-Z0-9_]*$"
@@ -131,8 +134,8 @@ impl JsonSchema for ServiceEndpoint {
 /// `[provides.hooks]` 钩子能力声明（`command` 与 `url` 互斥二选一）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookEndpoint {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,17 +154,14 @@ impl JsonSchema for HookEndpoint {
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let event_schema = generator.subschema_for::<HookEvent>();
+        let cmd = command_array_schema();
         let one_of = exclusive_transport_one_of();
         json_schema!({
             "type": "object",
             "description": "`[provides.hooks]` 钩子能力声明（command 与 url 互斥，必须且只能声明其一）。",
             "properties": {
-                "command": {
-                    "type": "array",
-                    "items": { "type": "string", "minLength": 1, "pattern": r"\S" },
-                    "minItems": 1
-                },
-                "url": { "type": ["string", "null"], "minLength": 1, "pattern": r"\S" },
+                "command": cmd,
+                "url": { "type": "string", "minLength": 1, "pattern": r"\S" },
                 "token_env": {
                     "type": ["string", "null"],
                     "pattern": r"^[A-Z_][A-Z0-9_]*$"
@@ -185,8 +185,8 @@ impl JsonSchema for HookEndpoint {
 /// `[provides.harness]` 外部 Agent CLI（ACP）声明（`command` 与 `url` 互斥二选一）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessEndpoint {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -201,17 +201,14 @@ impl JsonSchema for HarnessEndpoint {
     }
 
     fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        let cmd = command_array_schema();
         let one_of = exclusive_transport_one_of();
         json_schema!({
             "type": "object",
             "description": "`[provides.harness]` 外部 Agent CLI（ACP）声明（command 与 url 互斥，必须且只能声明其一）。",
             "properties": {
-                "command": {
-                    "type": "array",
-                    "items": { "type": "string", "minLength": 1, "pattern": r"\S" },
-                    "minItems": 1
-                },
-                "url": { "type": ["string", "null"], "minLength": 1, "pattern": r"\S" },
+                "command": cmd,
+                "url": { "type": "string", "minLength": 1, "pattern": r"\S" },
                 "token_env": {
                     "type": ["string", "null"],
                     "pattern": r"^[A-Z_][A-Z0-9_]*$"
@@ -419,7 +416,7 @@ impl PluginManifest {
             if let Some(ep) = ep {
                 validate_endpoint(
                     label,
-                    &ep.command,
+                    ep.command.as_deref(),
                     ep.url.as_deref(),
                     ep.token_env.as_deref(),
                     &mut errors,
@@ -429,7 +426,7 @@ impl PluginManifest {
         if let Some(ep) = &self.provides.hooks {
             validate_endpoint(
                 "provides.hooks",
-                &ep.command,
+                ep.command.as_deref(),
                 ep.url.as_deref(),
                 ep.token_env.as_deref(),
                 &mut errors,
@@ -438,7 +435,7 @@ impl PluginManifest {
         if let Some(ep) = &self.provides.harness {
             validate_endpoint(
                 "provides.harness",
-                &ep.command,
+                ep.command.as_deref(),
                 ep.url.as_deref(),
                 ep.token_env.as_deref(),
                 &mut errors,
@@ -454,21 +451,26 @@ impl PluginManifest {
 
 fn validate_endpoint(
     label: &str,
-    command: &[String],
+    command: Option<&[String]>,
     url: Option<&str>,
     token_env: Option<&str>,
     errors: &mut Vec<String>,
 ) {
-    let has_cmd = !command.is_empty();
-    let has_url = url.is_some_and(|u| !u.trim().is_empty());
-    if !has_cmd && !has_url {
-        errors.push(format!("{label} 必须声明 command 或 url 之一"));
-    }
-    if has_cmd && has_url {
-        errors.push(format!("{label} 不能同时声明 command 和 url"));
-    }
-    if has_cmd && command.iter().any(|arg| arg.trim().is_empty()) {
-        errors.push(format!("{label}.command 不能包含空白参数项"));
+    match (command, url) {
+        (None, None) => errors.push(format!("{label} 必须声明 command 或 url 之一")),
+        (Some(_), Some(_)) => errors.push(format!("{label} 不能同时声明 command 和 url")),
+        (Some(cmd), None) => {
+            if cmd.is_empty() || cmd[0].trim().is_empty() {
+                errors.push(format!(
+                    "{label}.command 不能为空且首项可执行程序名必须非空"
+                ));
+            }
+        }
+        (None, Some(u)) => {
+            if u.trim().is_empty() {
+                errors.push(format!("{label}.url 不能为空"));
+            }
+        }
     }
     if let Some(env_name) = token_env {
         if !is_valid_env_var_name(env_name) {
@@ -556,21 +558,19 @@ pub fn is_valid_semver(ver: &str) -> bool {
     parts.next().is_none() && valid_num(major) && valid_num(minor) && valid_num(patch)
 }
 
-/// 解析协议版本要求（如 `^1.0`、`~1.0`、`>=1.0`、`=1.0`、`1.0`），返回 `(操作符, major, minor)`。
+/// 解析协议版本要求（如 `^1.0`、`~1.0`、`>=1.0`、`=1.0`、`1.0`，禁止前后或中间空白），返回 `(操作符, major, minor)`。
 pub fn parse_protocol_req(req: &str) -> Option<(&str, u32, u32)> {
-    let s = req.trim();
-    let (op, rest) = if let Some(r) = s.strip_prefix(">=") {
+    let (op, rest) = if let Some(r) = req.strip_prefix(">=") {
         (">=", r)
-    } else if let Some(r) = s.strip_prefix('^') {
+    } else if let Some(r) = req.strip_prefix('^') {
         ("^", r)
-    } else if let Some(r) = s.strip_prefix('~') {
+    } else if let Some(r) = req.strip_prefix('~') {
         ("~", r)
-    } else if let Some(r) = s.strip_prefix('=') {
+    } else if let Some(r) = req.strip_prefix('=') {
         ("=", r)
     } else {
-        ("", s)
+        ("", req)
     };
-    let rest = rest.trim();
     let (maj_s, min_s) = rest.split_once('.')?;
     let valid_num = |p: &str| {
         !p.is_empty()

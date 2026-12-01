@@ -590,28 +590,72 @@ lint_command = { type = "string", default = "cargo fmt --check", label = "检查
         "合法清单必须通过 manifest.schema.json 校验"
     );
 
-    // 互斥传输：空 endpoint (`observer = {}`) 与双传输 (`command` + `url`) 在 Rust 和 Schema 双端都必须失败
-    let empty_ep = json!({
+    // 互斥传输与参数校验：直接拿同一份原始 JSON 同步比对 Schema 与 Rust（不经过二次序列化掩盖空字段）。
+    // 1. 合法可执行程序后带空字符串 CLI 参数（如 --prefix ""）：双端均须放行
+    let empty_cli_arg = json!({
         "plugin": { "name": "git-helper", "version": "1.3.0" },
         "requires": { "protocol": "^1.0" },
-        "provides": { "observer": {} }
+        "provides": { "tools": { "command": ["./bin/helper", "--prefix", ""] } }
     });
-    assert!(!manifest_v.is_valid(&empty_ep));
-    assert!(serde_json::from_value::<PluginManifest>(empty_ep)
-        .unwrap()
-        .validate()
-        .is_err());
+    assert!(
+        manifest_v.is_valid(&empty_cli_arg),
+        "Schema 必须允许首项非空、后续含空字符串的 CLI 参数"
+    );
+    assert_eq!(
+        serde_json::from_value::<PluginManifest>(empty_cli_arg)
+            .unwrap()
+            .validate(),
+        Ok(())
+    );
 
-    let dual_ep = json!({
-        "plugin": { "name": "git-helper", "version": "1.3.0" },
-        "requires": { "protocol": "^1.0" },
-        "provides": { "hooks": { "command": ["./a"], "url": "https://example.com" } }
-    });
-    assert!(!manifest_v.is_valid(&dual_ep));
-    assert!(serde_json::from_value::<PluginManifest>(dual_ep)
-        .unwrap()
-        .validate()
-        .is_err());
+    // 2. 空 endpoint、双传输、显式空备用传输、首项空白命令、带前后空白的版本范围：双端均须拒绝
+    for invalid_raw in [
+        json!({
+            "plugin": { "name": "git-helper", "version": "1.3.0" },
+            "requires": { "protocol": "^1.0" },
+            "provides": { "observer": {} }
+        }),
+        json!({
+            "plugin": { "name": "git-helper", "version": "1.3.0" },
+            "requires": { "protocol": "^1.0" },
+            "provides": { "hooks": { "command": ["./a"], "url": "https://example.com" } }
+        }),
+        json!({
+            "plugin": { "name": "git-helper", "version": "1.3.0" },
+            "requires": { "protocol": "^1.0" },
+            "provides": { "observer": { "url": "https://example.com", "command": [] } }
+        }),
+        json!({
+            "plugin": { "name": "git-helper", "version": "1.3.0" },
+            "requires": { "protocol": "^1.0" },
+            "provides": { "observer": { "command": ["./a"], "url": "" } }
+        }),
+        json!({
+            "plugin": { "name": "git-helper", "version": "1.3.0" },
+            "requires": { "protocol": "^1.0" },
+            "provides": { "tools": { "command": ["   ", "--flag"] } }
+        }),
+        json!({
+            "plugin": { "name": "git-helper", "version": "1.3.0" },
+            "requires": { "protocol": " ^1.0 " }
+        }),
+        json!({
+            "plugin": { "name": "git-helper", "version": "1.3.0" },
+            "requires": { "protocol": "^1.0 " }
+        }),
+    ] {
+        assert!(
+            !manifest_v.is_valid(&invalid_raw),
+            "Schema 必须拒绝：{invalid_raw}"
+        );
+        assert!(
+            serde_json::from_value::<PluginManifest>(invalid_raw.clone())
+                .unwrap()
+                .validate()
+                .is_err(),
+            "Rust validate 必须拒绝：{invalid_raw}"
+        );
+    }
 
     // 完整 SemVer 2.0.0 校验（正反用例双端一致）
     for good_ver in [

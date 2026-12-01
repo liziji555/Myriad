@@ -61,11 +61,16 @@
           "properties": {
             "command": {
               "items": {
-                "minLength": 1,
-                "pattern": "\\S",
                 "type": "string"
               },
               "minItems": 1,
+              "prefixItems": [
+                {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                }
+              ],
               "type": "array"
             }
           },
@@ -94,11 +99,16 @@
       "properties": {
         "command": {
           "items": {
-            "minLength": 1,
-            "pattern": "\\S",
             "type": "string"
           },
           "minItems": 1,
+          "prefixItems": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          ],
           "type": "array"
         },
         "protocol": {
@@ -117,10 +127,7 @@
         "url": {
           "minLength": 1,
           "pattern": "\\S",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "type": "object"
@@ -137,11 +144,16 @@
           "properties": {
             "command": {
               "items": {
-                "minLength": 1,
-                "pattern": "\\S",
                 "type": "string"
               },
               "minItems": 1,
+              "prefixItems": [
+                {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                }
+              ],
               "type": "array"
             }
           },
@@ -170,11 +182,16 @@
       "properties": {
         "command": {
           "items": {
-            "minLength": 1,
-            "pattern": "\\S",
             "type": "string"
           },
           "minItems": 1,
+          "prefixItems": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          ],
           "type": "array"
         },
         "events": {
@@ -202,10 +219,7 @@
         "url": {
           "minLength": 1,
           "pattern": "\\S",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "type": "object"
@@ -490,8 +504,8 @@
           ]
         },
         "protocol": {
-          "description": "必填，所需插件协议版本范围（如 `^1.0`）。",
-          "pattern": "^(>=|\\^|~|=)?\\s*(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "description": "必填，所需插件协议版本范围（如 `^1.0`、`>=1.0`、`1.0`，不允许前后空白）。",
+          "pattern": "^(>=|\\^|~|=)?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
           "type": "string"
         },
         "services": {
@@ -519,11 +533,16 @@
           "properties": {
             "command": {
               "items": {
-                "minLength": 1,
-                "pattern": "\\S",
                 "type": "string"
               },
               "minItems": 1,
+              "prefixItems": [
+                {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                }
+              ],
               "type": "array"
             }
           },
@@ -552,11 +571,16 @@
       "properties": {
         "command": {
           "items": {
-            "minLength": 1,
-            "pattern": "\\S",
             "type": "string"
           },
           "minItems": 1,
+          "prefixItems": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          ],
           "type": "array"
         },
         "token_env": {
@@ -569,10 +593,7 @@
         "url": {
           "minLength": 1,
           "pattern": "\\S",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "type": "object"
