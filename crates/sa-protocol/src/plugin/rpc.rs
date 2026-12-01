@@ -1,8 +1,10 @@
 //! JSON-RPC 2.0 传输信封、标准与 Myriad 扩展错误码以及产物句柄（02 插件协议 第 2、5、7.3 节）。
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// JSON-RPC 2.0 协议版本号固定值。
@@ -42,8 +44,8 @@ pub enum JsonRpcId {
     String(String),
 }
 
-/// JSON-RPC 2.0 请求消息（需要响应）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// JSON-RPC 2.0 请求消息（带 `id`，需要响应）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct JsonRpcRequest {
     pub jsonrpc: String,
     pub id: JsonRpcId,
@@ -52,13 +54,98 @@ pub struct JsonRpcRequest {
     pub params: Option<Value>,
 }
 
-/// JSON-RPC 2.0 通知消息（无 `id`，无需响应）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+impl<'de> Deserialize<'de> for JsonRpcRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map = Map::<String, Value>::deserialize(deserializer)?;
+        let jsonrpc = take_jsonrpc_2_0(&mut map)?;
+        let id_val = map
+            .remove("id")
+            .ok_or_else(|| D::Error::missing_field("id"))?;
+        let id: JsonRpcId = serde_json::from_value(id_val).map_err(D::Error::custom)?;
+        let method_val = map
+            .remove("method")
+            .ok_or_else(|| D::Error::missing_field("method"))?;
+        let method: String = serde_json::from_value(method_val).map_err(D::Error::custom)?;
+        let params = map.remove("params");
+        Ok(Self {
+            jsonrpc,
+            id,
+            method,
+            params,
+        })
+    }
+}
+
+impl JsonSchema for JsonRpcRequest {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("JsonRpcRequest")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let id_schema = generator.subschema_for::<JsonRpcId>();
+        json_schema!({
+            "type": "object",
+            "description": "JSON-RPC 2.0 请求消息（带 id，需要响应）。",
+            "properties": {
+                "jsonrpc": { "type": "string", "const": "2.0" },
+                "id": id_schema,
+                "method": { "type": "string" },
+                "params": true
+            },
+            "required": ["jsonrpc", "id", "method"]
+        })
+    }
+}
+
+/// JSON-RPC 2.0 通知消息（严禁包含 `id` 字段，但仍允许无关的未来扩展字段）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct JsonRpcNotification {
     pub jsonrpc: String,
     pub method: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
+}
+
+impl<'de> Deserialize<'de> for JsonRpcNotification {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map = Map::<String, Value>::deserialize(deserializer)?;
+        if map.contains_key("id") {
+            return Err(D::Error::custom(
+                "JSON-RPC notification must not contain 'id'",
+            ));
+        }
+        let jsonrpc = take_jsonrpc_2_0(&mut map)?;
+        let method_val = map
+            .remove("method")
+            .ok_or_else(|| D::Error::missing_field("method"))?;
+        let method: String = serde_json::from_value(method_val).map_err(D::Error::custom)?;
+        let params = map.remove("params");
+        Ok(Self {
+            jsonrpc,
+            method,
+            params,
+        })
+    }
+}
+
+impl JsonSchema for JsonRpcNotification {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("JsonRpcNotification")
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "object",
+            "description": "JSON-RPC 2.0 通知消息（无 id，无需响应；显式拒绝 id 字段但允许其他扩展字段）。",
+            "properties": {
+                "jsonrpc": { "type": "string", "const": "2.0" },
+                "method": { "type": "string" },
+                "params": true
+            },
+            "required": ["jsonrpc", "method"],
+            "not": { "required": ["id"] }
+        })
+    }
 }
 
 /// JSON-RPC 2.0 错误附加数据（02 第 5 节：可带 `retry_after_ms` 供核心退避）。
@@ -79,16 +166,217 @@ pub struct JsonRpcError {
     pub data: Option<PluginErrorData>,
 }
 
-/// JSON-RPC 2.0 响应消息（`result` 与 `error` 二选一）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct JsonRpcResponse {
+/// JSON-RPC 2.0 成功响应：`result` 为必填（允许显式 `null`，如 `shutdown` 的返回），且不得同时含 `error`。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JsonRpcSuccessResponse {
     pub jsonrpc: String,
-    #[serde(default)]
+    pub id: JsonRpcId,
+    pub result: Value,
+}
+
+impl<'de> Deserialize<'de> for JsonRpcSuccessResponse {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map = Map::<String, Value>::deserialize(deserializer)?;
+        if map.contains_key("error") {
+            return Err(D::Error::custom(
+                "JSON-RPC success response must not contain 'error'",
+            ));
+        }
+        let jsonrpc = take_jsonrpc_2_0(&mut map)?;
+        let id_val = map
+            .remove("id")
+            .ok_or_else(|| D::Error::missing_field("id"))?;
+        let id: JsonRpcId = serde_json::from_value(id_val).map_err(D::Error::custom)?;
+        let result = map
+            .remove("result")
+            .ok_or_else(|| D::Error::missing_field("result"))?;
+        Ok(Self {
+            jsonrpc,
+            id,
+            result,
+        })
+    }
+}
+
+impl JsonSchema for JsonRpcSuccessResponse {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("JsonRpcSuccessResponse")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let id_schema = generator.subschema_for::<JsonRpcId>();
+        json_schema!({
+            "type": "object",
+            "description": "JSON-RPC 2.0 成功响应（result 必填且可为 null，如 shutdown 回复；不得含 error）。",
+            "properties": {
+                "jsonrpc": { "type": "string", "const": "2.0" },
+                "id": id_schema,
+                "result": true
+            },
+            "required": ["jsonrpc", "id", "result"],
+            "not": { "required": ["error"] }
+        })
+    }
+}
+
+/// JSON-RPC 2.0 错误响应：`id` 键必填（无法识别请求 ID 时为显式 `null`），`error` 必填，且不得同时含 `result`。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JsonRpcErrorResponse {
+    pub jsonrpc: String,
     pub id: Option<JsonRpcId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<JsonRpcError>,
+    pub error: JsonRpcError,
+}
+
+impl<'de> Deserialize<'de> for JsonRpcErrorResponse {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map = Map::<String, Value>::deserialize(deserializer)?;
+        if map.contains_key("result") {
+            return Err(D::Error::custom(
+                "JSON-RPC error response must not contain 'result'",
+            ));
+        }
+        let jsonrpc = take_jsonrpc_2_0(&mut map)?;
+        let id_val = map
+            .remove("id")
+            .ok_or_else(|| D::Error::missing_field("id"))?;
+        let id: Option<JsonRpcId> = if id_val.is_null() {
+            None
+        } else {
+            Some(serde_json::from_value(id_val).map_err(D::Error::custom)?)
+        };
+        let err_val = map
+            .remove("error")
+            .ok_or_else(|| D::Error::missing_field("error"))?;
+        let error: JsonRpcError = serde_json::from_value(err_val).map_err(D::Error::custom)?;
+        Ok(Self { jsonrpc, id, error })
+    }
+}
+
+impl JsonSchema for JsonRpcErrorResponse {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("JsonRpcErrorResponse")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let id_schema = generator.subschema_for::<JsonRpcId>();
+        let err_schema = generator.subschema_for::<JsonRpcError>();
+        json_schema!({
+            "type": "object",
+            "description": "JSON-RPC 2.0 错误响应（id 键必填且未知请求时可为 null，error 必填，不得含 result）。",
+            "properties": {
+                "jsonrpc": { "type": "string", "const": "2.0" },
+                "id": {
+                    "oneOf": [
+                        id_schema,
+                        { "type": "null" }
+                    ]
+                },
+                "error": err_schema
+            },
+            "required": ["jsonrpc", "id", "error"],
+            "not": { "required": ["result"] }
+        })
+    }
+}
+
+/// JSON-RPC 2.0 响应消息：互斥的成功或错误二选一（严格拒绝无结果、缺 `id` 或同时带 `result` 与 `error` 的畸形回复）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum JsonRpcResponse {
+    Success(JsonRpcSuccessResponse),
+    Error(JsonRpcErrorResponse),
+}
+
+impl JsonRpcResponse {
+    pub fn success(id: JsonRpcId, result: Value) -> Self {
+        Self::Success(JsonRpcSuccessResponse {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id,
+            result,
+        })
+    }
+
+    pub fn error(id: Option<JsonRpcId>, error: JsonRpcError) -> Self {
+        Self::Error(JsonRpcErrorResponse {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id,
+            error,
+        })
+    }
+
+    pub fn id(&self) -> Option<&JsonRpcId> {
+        match self {
+            Self::Success(s) => Some(&s.id),
+            Self::Error(e) => e.id.as_ref(),
+        }
+    }
+
+    pub fn result(&self) -> Option<&Value> {
+        match self {
+            Self::Success(s) => Some(&s.result),
+            Self::Error(_) => None,
+        }
+    }
+
+    pub fn error_obj(&self) -> Option<&JsonRpcError> {
+        match self {
+            Self::Success(_) => None,
+            Self::Error(e) => Some(&e.error),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for JsonRpcResponse {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let Some(obj) = value.as_object() else {
+            return Err(D::Error::custom("JSON-RPC response must be an object"));
+        };
+        let has_result = obj.contains_key("result");
+        let has_error = obj.contains_key("error");
+        match (has_result, has_error) {
+            (true, false) => serde_json::from_value(value)
+                .map(Self::Success)
+                .map_err(D::Error::custom),
+            (false, true) => serde_json::from_value(value)
+                .map(Self::Error)
+                .map_err(D::Error::custom),
+            (true, true) => Err(D::Error::custom(
+                "JSON-RPC response must not contain both 'result' and 'error'",
+            )),
+            (false, false) => Err(D::Error::custom(
+                "JSON-RPC response must contain either 'result' or 'error'",
+            )),
+        }
+    }
+}
+
+impl JsonSchema for JsonRpcResponse {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("JsonRpcResponse")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let ok_schema = generator.subschema_for::<JsonRpcSuccessResponse>();
+        let err_schema = generator.subschema_for::<JsonRpcErrorResponse>();
+        json_schema!({
+            "description": "JSON-RPC 2.0 响应消息：互斥的成功响应（含 result，可为 null）或错误响应（含 error）。",
+            "oneOf": [ok_schema, err_schema]
+        })
+    }
+}
+
+fn take_jsonrpc_2_0<E: serde::de::Error>(map: &mut Map<String, Value>) -> Result<String, E> {
+    let val = map
+        .remove("jsonrpc")
+        .ok_or_else(|| E::missing_field("jsonrpc"))?;
+    let s: String = serde_json::from_value(val).map_err(E::custom)?;
+    if s != JSONRPC_VERSION {
+        return Err(E::custom(format!(
+            "expected jsonrpc version '2.0', got '{s}'"
+        )));
+    }
+    Ok(s)
 }
 
 /// 产物句柄（02 第 7.3 节）：大于 256 KiB 的内容通过句柄引用，接收方用 `host/artifact/get` 分段读取。

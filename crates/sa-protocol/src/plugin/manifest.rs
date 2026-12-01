@@ -1,13 +1,18 @@
 //! 插件清单 `myriad-plugin.toml` 类型与静态校验（02 插件协议 第 6 节）。
 
+use crate::impl_extensible_enum_schema;
 use crate::plugin::capabilities::HookEvent;
-use schemars::JsonSchema;
+use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+/// 官方 SemVer 2.0.0 完整正则表达式（含 prerelease 无前导零规则与 build metadata 校验）。
+pub const SEMVER_2_0_REGEX: &str = r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$";
+
 /// 插件来源标记（02 第 6 节）：人工编写或自进化生成。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginOrigin {
     #[default]
@@ -17,13 +22,23 @@ pub enum PluginOrigin {
     Other,
 }
 
+impl_extensible_enum_schema!(
+    PluginOrigin,
+    "PluginOrigin",
+    "插件来源标记（02 第 6 节）。",
+    ["human", "evolved"]
+);
+
 /// `[plugin]` 基础元信息。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginMeta {
     /// 必填，符合 `^[a-z][a-z0-9-]{1,40}$`。
     #[schemars(regex(pattern = r"^[a-z][a-z0-9-]{1,40}$"))]
     pub name: String,
-    /// 必填，语义化版本（如 `1.3.0`）。
+    /// 必填，完整 SemVer 2.0.0 版本号（如 `1.3.0`、`1.3.0-beta.1+sha.5114f85`）。
+    #[schemars(regex(
+        pattern = r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+    ))]
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -41,6 +56,7 @@ pub struct PluginMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginRequires {
     /// 必填，所需插件协议版本范围（如 `^1.0`）。
+    #[schemars(regex(pattern = r"^(>=|\^|~|=)?\s*(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"))]
     pub protocol: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub myriad: Option<String>,
@@ -48,13 +64,36 @@ pub struct PluginRequires {
     pub services: Vec<String>,
 }
 
-/// 进程型或 HTTP 型能力入口声明（同 `command` 共享同一子进程）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+fn exclusive_transport_one_of() -> Value {
+    serde_json::json!([
+        {
+            "required": ["command"],
+            "properties": {
+                "command": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "pattern": r"\S" },
+                    "minItems": 1
+                }
+            },
+            "not": { "required": ["url"] }
+        },
+        {
+            "required": ["url"],
+            "properties": {
+                "url": { "type": "string", "minLength": 1, "pattern": r"\S" }
+            },
+            "not": { "required": ["command"] }
+        }
+    ])
+}
+
+/// 进程型或 HTTP 型能力入口声明（同 `command` 共享同一子进程；`command` 与 `url` 必须且只能声明其一）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceEndpoint {
     /// 标准输入输出传输：启动命令与参数。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
-    /// HTTP 远程传输地址（与 `command` 二选一）。
+    /// HTTP 远程传输地址（与 `command` 互斥二选一）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// HTTP 传输认证令牌环境变量名（只写变量名，不写密钥本身）。
@@ -62,8 +101,35 @@ pub struct ServiceEndpoint {
     pub token_env: Option<String>,
 }
 
-/// `[provides.hooks]` 钩子能力声明。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+impl JsonSchema for ServiceEndpoint {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("ServiceEndpoint")
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        let one_of = exclusive_transport_one_of();
+        json_schema!({
+            "type": "object",
+            "description": "进程型或 HTTP 型能力入口声明（command 与 url 互斥，必须且只能声明其一）。",
+            "properties": {
+                "command": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "pattern": r"\S" },
+                    "minItems": 1
+                },
+                "url": { "type": ["string", "null"], "minLength": 1, "pattern": r"\S" },
+                "token_env": {
+                    "type": ["string", "null"],
+                    "pattern": r"^[A-Z_][A-Z0-9_]*$"
+                }
+            },
+            "oneOf": one_of
+        })
+    }
+}
+
+/// `[provides.hooks]` 钩子能力声明（`command` 与 `url` 互斥二选一）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookEndpoint {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
@@ -78,8 +144,46 @@ pub struct HookEndpoint {
     pub priority: Option<i32>,
 }
 
-/// `[provides.harness]` 外部 Agent CLI（ACP）声明。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+impl JsonSchema for HookEndpoint {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("HookEndpoint")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let event_schema = generator.subschema_for::<HookEvent>();
+        let one_of = exclusive_transport_one_of();
+        json_schema!({
+            "type": "object",
+            "description": "`[provides.hooks]` 钩子能力声明（command 与 url 互斥，必须且只能声明其一）。",
+            "properties": {
+                "command": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "pattern": r"\S" },
+                    "minItems": 1
+                },
+                "url": { "type": ["string", "null"], "minLength": 1, "pattern": r"\S" },
+                "token_env": {
+                    "type": ["string", "null"],
+                    "pattern": r"^[A-Z_][A-Z0-9_]*$"
+                },
+                "events": {
+                    "type": "array",
+                    "items": event_schema,
+                    "default": []
+                },
+                "priority": {
+                    "description": "多个钩子的执行优先级，默认 100，小的先跑。",
+                    "type": ["integer", "null"],
+                    "format": "int32"
+                }
+            },
+            "oneOf": one_of
+        })
+    }
+}
+
+/// `[provides.harness]` 外部 Agent CLI（ACP）声明（`command` 与 `url` 互斥二选一）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessEndpoint {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
@@ -89,6 +193,34 @@ pub struct HarnessEndpoint {
     pub token_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
+}
+
+impl JsonSchema for HarnessEndpoint {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("HarnessEndpoint")
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        let one_of = exclusive_transport_one_of();
+        json_schema!({
+            "type": "object",
+            "description": "`[provides.harness]` 外部 Agent CLI（ACP）声明（command 与 url 互斥，必须且只能声明其一）。",
+            "properties": {
+                "command": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "pattern": r"\S" },
+                    "minItems": 1
+                },
+                "url": { "type": ["string", "null"], "minLength": 1, "pattern": r"\S" },
+                "token_env": {
+                    "type": ["string", "null"],
+                    "pattern": r"^[A-Z_][A-Z0-9_]*$"
+                },
+                "protocol": { "type": ["string", "null"] }
+            },
+            "oneOf": one_of
+        })
+    }
 }
 
 /// `[provides]` 插件提供的全部能力声明（未识别的未来能力键按 §8.1 保留忽略）。
@@ -176,7 +308,7 @@ pub struct PluginLimits {
 }
 
 /// `[config.<key>]` 配置项字段类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigFieldType {
     String,
@@ -188,6 +320,13 @@ pub enum ConfigFieldType {
     #[serde(other)]
     Other,
 }
+
+impl_extensible_enum_schema!(
+    ConfigFieldType,
+    "ConfigFieldType",
+    "`[config.<key>]` 配置项字段类型（02 第 6 节）。",
+    ["string", "integer", "number", "boolean", "array", "object"]
+);
 
 /// `[config.<key>]` 在插件页渲染的单个配置项定义。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -220,7 +359,7 @@ pub struct PluginManifest {
 }
 
 impl PluginManifest {
-    /// 静态校验清单字段是否符合 02 第 6 节规范（名称正则、语义化版本、协议要求、环境变量名与资源限制）。
+    /// 静态校验清单字段是否符合 02 第 6 节规范（名称正则、完整 SemVer 2.0.0、协议要求、环境变量名与资源限制）。
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
         if !is_valid_plugin_name(&self.plugin.name) {
@@ -231,7 +370,7 @@ impl PluginManifest {
         }
         if !is_valid_semver(&self.plugin.version) {
             errors.push(format!(
-                "plugin.version「{}」不是合法的语义化版本（MAJOR.MINOR.PATCH）",
+                "plugin.version「{}」不是合法的 SemVer 2.0.0 版本号",
                 self.plugin.version
             ));
         }
@@ -328,6 +467,9 @@ fn validate_endpoint(
     if has_cmd && has_url {
         errors.push(format!("{label} 不能同时声明 command 和 url"));
     }
+    if has_cmd && command.iter().any(|arg| arg.trim().is_empty()) {
+        errors.push(format!("{label}.command 不能包含空白参数项"));
+    }
     if let Some(env_name) = token_env {
         if !is_valid_env_var_name(env_name) {
             errors.push(format!("{label}.token_env「{env_name}」必须是环境变量名"));
@@ -346,8 +488,56 @@ pub fn is_valid_plugin_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
+/// 完整校验 SemVer 2.0.0 版本字符串（核心三段无前导零 + 可选 `-prerelease` + 可选 `+build`）。
 pub fn is_valid_semver(ver: &str) -> bool {
-    let core = ver.split(['-', '+']).next().unwrap_or("");
+    // 1. 分离可选 +build metadata
+    let (before_build, build) = match ver.split_once('+') {
+        Some((head, b)) => (head, Some(b)),
+        None => (ver, None),
+    };
+    if let Some(b) = build {
+        if b.is_empty() {
+            return false;
+        }
+        for ident in b.split('.') {
+            if ident.is_empty()
+                || !ident
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            {
+                return false;
+            }
+        }
+    }
+
+    // 2. 分离可选 -prerelease
+    let (core, pre) = match before_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (before_build, None),
+    };
+    if let Some(p) = pre {
+        if p.is_empty() {
+            return false;
+        }
+        for ident in p.split('.') {
+            if ident.is_empty()
+                || !ident
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            {
+                return false;
+            }
+            // 纯数字预发布标识符禁止前导零（SemVer 2.0.0 第 9 条）
+            if ident.bytes().all(|c| c.is_ascii_digit())
+                && ident.len() > 1
+                && ident.starts_with('0')
+            {
+                return false;
+            }
+        }
+    }
+
+    // 3. 校验 MAJOR.MINOR.PATCH
     let mut parts = core.split('.');
     let Some(major) = parts.next() else {
         return false;
@@ -382,7 +572,12 @@ pub fn parse_protocol_req(req: &str) -> Option<(&str, u32, u32)> {
     };
     let rest = rest.trim();
     let (maj_s, min_s) = rest.split_once('.')?;
-    if min_s.contains('.') || maj_s.is_empty() || min_s.is_empty() {
+    let valid_num = |p: &str| {
+        !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && (p.len() == 1 || !p.starts_with('0'))
+    };
+    if !valid_num(maj_s) || !valid_num(min_s) {
         return None;
     }
     let maj = maj_s.parse::<u32>().ok()?;

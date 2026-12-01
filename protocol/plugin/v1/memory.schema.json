@@ -39,14 +39,21 @@
       "type": "object"
     },
     "MemoryKind": {
-      "description": "记忆条目分类（02 第 4.5 节）。",
-      "enum": [
-        "strategy",
-        "knowledge",
-        "episode",
-        "other"
+      "anyOf": [
+        {
+          "enum": [
+            "strategy",
+            "knowledge",
+            "episode"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "记忆条目分类（02 第 4.5 节）。"
     },
     "MemoryPutParams": {
       "description": "`→ memory/put` 请求参数。",

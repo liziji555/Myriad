@@ -27,16 +27,23 @@
       "type": "object"
     },
     "CardKind": {
-      "description": "宿主允许的固定界面卡片类型（02 第 3.1、4.6 节；插件不能注入自定义网页代码）。",
-      "enum": [
-        "markdown",
-        "table",
-        "kv",
-        "progress",
-        "image",
-        "other"
+      "anyOf": [
+        {
+          "enum": [
+            "markdown",
+            "table",
+            "kv",
+            "progress",
+            "image"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "宿主允许的固定界面卡片类型（02 第 3.1、4.6 节）。"
     },
     "CardShowParams": {
       "description": "`← card/show` 请求参数（02 第 4.6 节）。",
@@ -63,14 +70,21 @@
       "type": "object"
     },
     "ChannelConnectionState": {
-      "description": "渠道连接状态。",
-      "enum": [
-        "connected",
-        "reconnecting",
-        "failed",
-        "other"
+      "anyOf": [
+        {
+          "enum": [
+            "connected",
+            "reconnecting",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "渠道连接状态（02 第 4.3 节）。"
     },
     "ChannelReceiveNotification": {
       "description": "`← channel/receive` 通知参数（02 第 4.3 节）。",

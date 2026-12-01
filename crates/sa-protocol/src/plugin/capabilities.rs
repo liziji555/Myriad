@@ -1,19 +1,52 @@
 //! 插件六大扩展能力与宿主服务消息定义（02 插件协议 第 4.1–4.7 节）。
 //!
 //! 兼容性原则（02 第 8.1 节）：
-//! - 所有可扩展枚举均带 `#[serde(other)] Other`，收到未来次版本新增枚举值时不报错；
+//! - 所有可扩展枚举在 Rust 侧带 `#[serde(other)] Other`，且在 JSON Schema 侧通过
+//!   `anyOf: [{ enum: [已知值...] }, { type: "string" }]` 接受未来次版本新增枚举字符串；
 //! - 所有结构体均不设 `deny_unknown_fields`，收到未来新增可选字段时自动忽略。
 
 use crate::plugin::rpc::ArtifactHandle;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+/// 为支持前向兼容的开放枚举生成统一 Draft 2020-12 Schema：
+/// 列出全部已知 v1.0 枚举值供文档与代码生成使用，同时接受未来次版本新增的字符串值。
+#[macro_export]
+#[doc(hidden)]
+macro_rules! impl_extensible_enum_schema {
+    ($ty:ty, $name:literal, $desc:literal, [$($val:literal),+ $(,)?]) => {
+        impl schemars::JsonSchema for $ty {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                std::borrow::Cow::Borrowed($name)
+            }
+
+            fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                schemars::json_schema!({
+                    "description": $desc,
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "enum": [$($val),+]
+                        },
+                        {
+                            "type": "string",
+                            "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。"
+                        }
+                    ]
+                })
+            }
+        }
+    };
+}
 
 // ==================== 4.1 hook（钩子） ====================
 
 /// 钩子触发事件类型（02 第 4.1 节）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
     PreToolUse,
@@ -27,8 +60,22 @@ pub enum HookEvent {
     Other,
 }
 
+impl_extensible_enum_schema!(
+    HookEvent,
+    "HookEvent",
+    "钩子触发事件类型（02 第 4.1 节）。",
+    [
+        "pre_tool_use",
+        "post_tool_use",
+        "turn_end",
+        "node_end",
+        "task_end",
+        "plan_updated"
+    ]
+);
+
 /// 钩子裁决（02 第 4.1 节）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookDecision {
     Allow,
@@ -38,6 +85,13 @@ pub enum HookDecision {
     #[serde(other)]
     Other,
 }
+
+impl_extensible_enum_schema!(
+    HookDecision,
+    "HookDecision",
+    "钩子裁决（02 第 4.1 节）。",
+    ["allow", "block", "annotate"]
+);
 
 /// `→ hook/run` 请求参数（02 第 4.1 节）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -59,12 +113,63 @@ pub struct HookRunParams {
     pub output: Option<Value>,
 }
 
-/// `→ hook/run` 响应结果（02 第 4.1 节）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// `→ hook/run` 响应结果（02 第 4.1 节）：`decision == "block"` 时 `message` 必填且非空，交给模型。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HookRunResult {
     pub decision: HookDecision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for HookRunResult {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map = Map::<String, Value>::deserialize(deserializer)?;
+        let decision_val = map
+            .remove("decision")
+            .ok_or_else(|| D::Error::missing_field("decision"))?;
+        let decision: HookDecision =
+            serde_json::from_value(decision_val).map_err(D::Error::custom)?;
+        let message: Option<String> = match map.remove("message") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(serde_json::from_value(v).map_err(D::Error::custom)?),
+        };
+        if decision == HookDecision::Block && message.as_deref().is_none_or(|m| m.trim().is_empty())
+        {
+            return Err(D::Error::custom(
+                "hook decision 'block' requires a non-empty 'message' for the model",
+            ));
+        }
+        Ok(Self { decision, message })
+    }
+}
+
+impl JsonSchema for HookRunResult {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("HookRunResult")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let decision_schema = generator.subschema_for::<HookDecision>();
+        json_schema!({
+            "type": "object",
+            "description": "`→ hook/run` 响应结果（02 第 4.1 节）：decision 为 block 时 message 必填且非空。",
+            "properties": {
+                "decision": decision_schema,
+                "message": { "type": ["string", "null"] }
+            },
+            "required": ["decision"],
+            "if": {
+                "properties": { "decision": { "const": "block" } },
+                "required": ["decision"]
+            },
+            "then": {
+                "properties": {
+                    "message": { "type": "string", "minLength": 1, "pattern": r"\S" }
+                },
+                "required": ["message"]
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -78,7 +183,7 @@ pub struct HookSchemaBundle {
 // ==================== 4.2 observer（观察器、评审器） ====================
 
 /// 观察器结论（02 第 4.2 节）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObserverVerdict {
     Success,
@@ -87,6 +192,13 @@ pub enum ObserverVerdict {
     #[serde(other)]
     Other,
 }
+
+impl_extensible_enum_schema!(
+    ObserverVerdict,
+    "ObserverVerdict",
+    "观察器结论（02 第 4.2 节）。",
+    ["success", "failure", "partial"]
+);
 
 /// 客观测试统计。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -182,7 +294,7 @@ pub struct ChannelReceiveNotification {
 }
 
 /// 渠道连接状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelConnectionState {
     Connected,
@@ -191,6 +303,13 @@ pub enum ChannelConnectionState {
     #[serde(other)]
     Other,
 }
+
+impl_extensible_enum_schema!(
+    ChannelConnectionState,
+    "ChannelConnectionState",
+    "渠道连接状态（02 第 4.3 节）。",
+    ["connected", "reconnecting", "failed"]
+);
 
 /// `→ channel/status` 响应结果（02 第 4.3 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -228,7 +347,7 @@ pub struct ModelListResult {
 }
 
 /// 与 `sa-llm::Role` 对齐的消息角色。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelRole {
     System,
@@ -238,6 +357,13 @@ pub enum ModelRole {
     #[serde(other)]
     Other,
 }
+
+impl_extensible_enum_schema!(
+    ModelRole,
+    "ModelRole",
+    "与 sa-llm::Role 对齐的对话角色（02 第 4.4 节）。",
+    ["system", "user", "assistant", "tool"]
+);
 
 /// 与 `sa-llm::ToolCall` 对齐的工具调用记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -323,7 +449,7 @@ pub struct ModelUsage {
 }
 
 /// 生成结束原因。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelStopReason {
     EndTurn,
@@ -332,6 +458,13 @@ pub enum ModelStopReason {
     #[serde(other)]
     Other,
 }
+
+impl_extensible_enum_schema!(
+    ModelStopReason,
+    "ModelStopReason",
+    "模型生成结束原因（02 第 4.4 节）。",
+    ["end_turn", "tool_use", "max_tokens"]
+);
 
 /// `→ model/complete` 最终响应结果（02 第 4.4 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -357,7 +490,7 @@ pub struct ModelSchemaBundle {
 // ==================== 4.5 memory（记忆后端） ====================
 
 /// 记忆条目分类（02 第 4.5 节）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {
     Strategy,
@@ -366,6 +499,13 @@ pub enum MemoryKind {
     #[serde(other)]
     Other,
 }
+
+impl_extensible_enum_schema!(
+    MemoryKind,
+    "MemoryKind",
+    "记忆条目分类（02 第 4.5 节）。",
+    ["strategy", "knowledge", "episode"]
+);
 
 /// `→ memory/put` 请求参数。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -423,7 +563,7 @@ pub struct MemorySchemaBundle {
 // ==================== 4.6 card（界面卡片） ====================
 
 /// 宿主允许的固定界面卡片类型（02 第 3.1、4.6 节；插件不能注入自定义网页代码）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CardKind {
     Markdown,
@@ -434,6 +574,13 @@ pub enum CardKind {
     #[serde(other)]
     Other,
 }
+
+impl_extensible_enum_schema!(
+    CardKind,
+    "CardKind",
+    "宿主允许的固定界面卡片类型（02 第 3.1、4.6 节）。",
+    ["markdown", "table", "kv", "progress", "image"]
+);
 
 /// `← card/show` 请求参数（02 第 4.6 节）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -469,7 +616,7 @@ pub struct CardSchemaBundle {
 // ==================== 4.7 核心提供给插件的服务（host/*） ====================
 
 /// `← host/notify` 提醒级别。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostNotifyLevel {
     #[default]
@@ -479,6 +626,13 @@ pub enum HostNotifyLevel {
     #[serde(other)]
     Other,
 }
+
+impl_extensible_enum_schema!(
+    HostNotifyLevel,
+    "HostNotifyLevel",
+    "宿主通知级别（02 第 4.7 节）。",
+    ["info", "warn", "error"]
+);
 
 /// `← host/notify` 请求参数（02 第 4.7 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

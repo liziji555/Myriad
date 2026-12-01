@@ -133,14 +133,21 @@
       "type": "object"
     },
     "HostNotifyLevel": {
-      "description": "`← host/notify` 提醒级别。",
-      "enum": [
-        "info",
-        "warn",
-        "error",
-        "other"
+      "anyOf": [
+        {
+          "enum": [
+            "info",
+            "warn",
+            "error"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "宿主通知级别（02 第 4.7 节）。"
     },
     "HostNotifyParams": {
       "description": "`← host/notify` 请求参数（02 第 4.7 节）。",

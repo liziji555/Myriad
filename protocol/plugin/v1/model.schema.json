@@ -193,25 +193,39 @@
       "type": "object"
     },
     "ModelRole": {
-      "description": "与 `sa-llm::Role` 对齐的消息角色。",
-      "enum": [
-        "system",
-        "user",
-        "assistant",
-        "tool",
-        "other"
+      "anyOf": [
+        {
+          "enum": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "与 sa-llm::Role 对齐的对话角色（02 第 4.4 节）。"
     },
     "ModelStopReason": {
-      "description": "生成结束原因。",
-      "enum": [
-        "end_turn",
-        "tool_use",
-        "max_tokens",
-        "other"
+      "anyOf": [
+        {
+          "enum": [
+            "end_turn",
+            "tool_use",
+            "max_tokens"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "模型生成结束原因（02 第 4.4 节）。"
     },
     "ModelToolCall": {
       "description": "与 `sa-llm::ToolCall` 对齐的工具调用记录。",

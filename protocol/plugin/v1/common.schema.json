@@ -53,6 +53,39 @@
       ],
       "type": "object"
     },
+    "JsonRpcErrorResponse": {
+      "description": "JSON-RPC 2.0 错误响应（id 键必填且未知请求时可为 null，error 必填，不得含 result）。",
+      "not": {
+        "required": [
+          "result"
+        ]
+      },
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/JsonRpcError"
+        },
+        "id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JsonRpcId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "jsonrpc": {
+          "const": "2.0",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "error"
+      ],
+      "type": "object"
+    },
     "JsonRpcId": {
       "anyOf": [
         {
@@ -66,9 +99,15 @@
       "description": "JSON-RPC 请求编号：整数或字符串。"
     },
     "JsonRpcNotification": {
-      "description": "JSON-RPC 2.0 通知消息（无 `id`，无需响应）。",
+      "description": "JSON-RPC 2.0 通知消息（无 id，无需响应；显式拒绝 id 字段但允许其他扩展字段）。",
+      "not": {
+        "required": [
+          "id"
+        ]
+      },
       "properties": {
         "jsonrpc": {
+          "const": "2.0",
           "type": "string"
         },
         "method": {
@@ -83,12 +122,13 @@
       "type": "object"
     },
     "JsonRpcRequest": {
-      "description": "JSON-RPC 2.0 请求消息（需要响应）。",
+      "description": "JSON-RPC 2.0 请求消息（带 id，需要响应）。",
       "properties": {
         "id": {
           "$ref": "#/$defs/JsonRpcId"
         },
         "jsonrpc": {
+          "const": "2.0",
           "type": "string"
         },
         "method": {
@@ -104,36 +144,37 @@
       "type": "object"
     },
     "JsonRpcResponse": {
-      "description": "JSON-RPC 2.0 响应消息（`result` 与 `error` 二选一）。",
-      "properties": {
-        "error": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JsonRpcError"
-            },
-            {
-              "type": "null"
-            }
-          ]
+      "description": "JSON-RPC 2.0 响应消息：互斥的成功响应（含 result，可为 null）或错误响应（含 error）。",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/JsonRpcSuccessResponse"
         },
+        {
+          "$ref": "#/$defs/JsonRpcErrorResponse"
+        }
+      ]
+    },
+    "JsonRpcSuccessResponse": {
+      "description": "JSON-RPC 2.0 成功响应（result 必填且可为 null，如 shutdown 回复；不得含 error）。",
+      "not": {
+        "required": [
+          "error"
+        ]
+      },
+      "properties": {
         "id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JsonRpcId"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "$ref": "#/$defs/JsonRpcId"
         },
         "jsonrpc": {
+          "const": "2.0",
           "type": "string"
         },
         "result": true
       },
       "required": [
-        "jsonrpc"
+        "jsonrpc",
+        "id",
+        "result"
       ],
       "type": "object"
     },

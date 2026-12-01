@@ -1,8 +1,7 @@
 {
   "$defs": {
     "HookDecision": {
-      "description": "钩子裁决（02 第 4.1 节）。",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "allow",
@@ -12,15 +11,14 @@
           "type": "string"
         },
         {
-          "const": "other",
-          "description": "未知的未来裁决值（核心按放行或降级处理，不报错）。",
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
           "type": "string"
         }
-      ]
+      ],
+      "description": "钩子裁决（02 第 4.1 节）。"
     },
     "HookEvent": {
-      "description": "钩子触发事件类型（02 第 4.1 节）。",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "pre_tool_use",
@@ -33,11 +31,11 @@
           "type": "string"
         },
         {
-          "const": "other",
-          "description": "未知的未来事件值（02 第 8.1 节：按「其他」处理，不报错）。",
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
           "type": "string"
         }
-      ]
+      ],
+      "description": "钩子触发事件类型（02 第 4.1 节）。"
     },
     "HookRunParams": {
       "description": "`→ hook/run` 请求参数（02 第 4.1 节）。",
@@ -84,7 +82,17 @@
       "type": "object"
     },
     "HookRunResult": {
-      "description": "`→ hook/run` 响应结果（02 第 4.1 节）。",
+      "description": "`→ hook/run` 响应结果（02 第 4.1 节）：decision 为 block 时 message 必填且非空。",
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "block"
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
       "properties": {
         "decision": {
           "$ref": "#/$defs/HookDecision"
@@ -99,6 +107,18 @@
       "required": [
         "decision"
       ],
+      "then": {
+        "properties": {
+          "message": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
       "type": "object"
     }
   },

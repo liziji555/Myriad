@@ -13,16 +13,23 @@
       "type": "object"
     },
     "CardKind": {
-      "description": "宿主允许的固定界面卡片类型（02 第 3.1、4.6 节；插件不能注入自定义网页代码）。",
-      "enum": [
-        "markdown",
-        "table",
-        "kv",
-        "progress",
-        "image",
-        "other"
+      "anyOf": [
+        {
+          "enum": [
+            "markdown",
+            "table",
+            "kv",
+            "progress",
+            "image"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "宿主允许的固定界面卡片类型（02 第 3.1、4.6 节）。"
     },
     "EmptyCapability": {
       "additionalProperties": true,
@@ -35,8 +42,7 @@
       "type": "object"
     },
     "HookEvent": {
-      "description": "钩子触发事件类型（02 第 4.1 节）。",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "pre_tool_use",
@@ -49,11 +55,11 @@
           "type": "string"
         },
         {
-          "const": "other",
-          "description": "未知的未来事件值（02 第 8.1 节：按「其他」处理，不报错）。",
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
           "type": "string"
         }
-      ]
+      ],
+      "description": "钩子触发事件类型（02 第 4.1 节）。"
     },
     "HostCapabilities": {
       "additionalProperties": true,

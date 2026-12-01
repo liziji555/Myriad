@@ -30,25 +30,75 @@
       "type": "object"
     },
     "ConfigFieldType": {
-      "description": "`[config.<key>]` 配置项字段类型。",
-      "enum": [
-        "string",
-        "integer",
-        "number",
-        "boolean",
-        "array",
-        "object",
-        "other"
+      "anyOf": [
+        {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "array",
+            "object"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "`[config.<key>]` 配置项字段类型（02 第 6 节）。"
     },
     "HarnessEndpoint": {
-      "description": "`[provides.harness]` 外部 Agent CLI（ACP）声明。",
+      "description": "`[provides.harness]` 外部 Agent CLI（ACP）声明（command 与 url 互斥，必须且只能声明其一）。",
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "url"
+            ]
+          },
+          "properties": {
+            "command": {
+              "items": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "command"
+            ]
+          },
+          "properties": {
+            "url": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      ],
       "properties": {
         "command": {
           "items": {
+            "minLength": 1,
+            "pattern": "\\S",
             "type": "string"
           },
+          "minItems": 1,
           "type": "array"
         },
         "protocol": {
@@ -58,12 +108,15 @@
           ]
         },
         "token_env": {
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
           "type": [
             "string",
             "null"
           ]
         },
         "url": {
+          "minLength": 1,
+          "pattern": "\\S",
           "type": [
             "string",
             "null"
@@ -73,12 +126,55 @@
       "type": "object"
     },
     "HookEndpoint": {
-      "description": "`[provides.hooks]` 钩子能力声明。",
+      "description": "`[provides.hooks]` 钩子能力声明（command 与 url 互斥，必须且只能声明其一）。",
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "url"
+            ]
+          },
+          "properties": {
+            "command": {
+              "items": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "command"
+            ]
+          },
+          "properties": {
+            "url": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      ],
       "properties": {
         "command": {
           "items": {
+            "minLength": 1,
+            "pattern": "\\S",
             "type": "string"
           },
+          "minItems": 1,
           "type": "array"
         },
         "events": {
@@ -97,12 +193,15 @@
           ]
         },
         "token_env": {
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
           "type": [
             "string",
             "null"
           ]
         },
         "url": {
+          "minLength": 1,
+          "pattern": "\\S",
           "type": [
             "string",
             "null"
@@ -112,8 +211,7 @@
       "type": "object"
     },
     "HookEvent": {
-      "description": "钩子触发事件类型（02 第 4.1 节）。",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "pre_tool_use",
@@ -126,11 +224,11 @@
           "type": "string"
         },
         {
-          "const": "other",
-          "description": "未知的未来事件值（02 第 8.1 节：按「其他」处理，不报错）。",
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
           "type": "string"
         }
-      ]
+      ],
+      "description": "钩子触发事件类型（02 第 4.1 节）。"
     },
     "NetworkPermission": {
       "anyOf": [
@@ -214,7 +312,8 @@
           "default": "human"
         },
         "version": {
-          "description": "必填，语义化版本（如 `1.3.0`）。",
+          "description": "必填，完整 SemVer 2.0.0 版本号（如 `1.3.0`、`1.3.0-beta.1+sha.5114f85`）。",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$",
           "type": "string"
         }
       },
@@ -225,13 +324,20 @@
       "type": "object"
     },
     "PluginOrigin": {
-      "description": "插件来源标记（02 第 6 节）：人工编写或自进化生成。",
-      "enum": [
-        "human",
-        "evolved",
-        "other"
+      "anyOf": [
+        {
+          "enum": [
+            "human",
+            "evolved"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "未来次版本新增的未知枚举值（02 第 8.1 节：接收方按 Other 处理，不得报错）。",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "插件来源标记（02 第 6 节）。"
     },
     "PluginPermissions": {
       "description": "`[permissions]` 插件权限声明（02 第 6 节）。",
@@ -385,6 +491,7 @@
         },
         "protocol": {
           "description": "必填，所需插件协议版本范围（如 `^1.0`）。",
+          "pattern": "^(>=|\\^|~|=)?\\s*(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
           "type": "string"
         },
         "services": {
@@ -401,24 +508,67 @@
       "type": "object"
     },
     "ServiceEndpoint": {
-      "description": "进程型或 HTTP 型能力入口声明（同 `command` 共享同一子进程）。",
+      "description": "进程型或 HTTP 型能力入口声明（command 与 url 互斥，必须且只能声明其一）。",
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "url"
+            ]
+          },
+          "properties": {
+            "command": {
+              "items": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "command"
+            ]
+          },
+          "properties": {
+            "url": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      ],
       "properties": {
         "command": {
-          "description": "标准输入输出传输：启动命令与参数。",
           "items": {
+            "minLength": 1,
+            "pattern": "\\S",
             "type": "string"
           },
+          "minItems": 1,
           "type": "array"
         },
         "token_env": {
-          "description": "HTTP 传输认证令牌环境变量名（只写变量名，不写密钥本身）。",
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
           "type": [
             "string",
             "null"
           ]
         },
         "url": {
-          "description": "HTTP 远程传输地址（与 `command` 二选一）。",
+          "minLength": 1,
+          "pattern": "\\S",
           "type": [
             "string",
             "null"

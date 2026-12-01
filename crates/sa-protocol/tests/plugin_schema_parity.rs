@@ -1,20 +1,21 @@
 //! P2-1 插件协议 v1 规范与 Schema 严格比对测试（docs/框架/02-插件协议.md & 07-路线图与验收.md）：
 //! 1. 仓库内 `protocol/plugin/v1/*.schema.json` 必须与 `sa_protocol::plugin` Rust 类型完全一致，
 //!    多出、缺失或任一字段/类型/枚举漂移都会导致测试失败；
-//! 2. `02-插件协议.md` 中的全部消息、清单 `myriad-plugin.toml` 与 `plugins.lock` 示例均能严格反序列化并通过校验；
-//! 3. 前向兼容规则（02 第 8.1 节）：收到未知字段、未知能力与未知枚举值不报错。
+//! 2. 使用真实 Draft 2020-12 JSON Schema 校验器（`jsonschema`）对全部正反用例做双端（Rust + Schema）一致性验证；
+//! 3. `02-插件协议.md` 中的全部消息、shutdown `result: null`、清单 `myriad-plugin.toml` 与 `plugins.lock` 示例均严格通过；
+//! 4. 前向兼容规则（02 第 8.1 节）：未知字段、未知能力与未来次版本枚举字符串在 Rust 与 Schema 两侧均放行。
 
 use sa_protocol::plugin::{
-    error_code, methods, protocol_schemas, ArtifactHandle, CancelNotification, CardKind,
-    CardShowParams, CardShowResult, CardUpdateParams, ChannelConnectionState,
-    ChannelReceiveNotification, ChannelSendParams, ChannelSendResult, ChannelStatusResult,
-    HookDecision, HookEvent, HookRunParams, HookRunResult, HostArtifactGetParams,
-    HostArtifactPutParams, HostConfigGetParams, HostNotifyParams, HostTraceQueryParams,
-    InitializeParams, InitializeResult, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
-    MemoryDeleteParams, MemoryKind, MemoryPutParams, MemoryQueryParams, MemoryQueryResult,
-    ModelCompleteParams, ModelCompleteResult, ModelListResult, ModelProgressData,
-    ObserverJudgeParams, ObserverJudgeResult, ObserverVerdict, PluginManifest, PluginsLock,
-    ProgressNotification,
+    error_code, is_valid_semver, methods, protocol_req_matches, protocol_schemas, ArtifactHandle,
+    CancelNotification, CardKind, CardShowParams, CardShowResult, CardUpdateParams,
+    ChannelConnectionState, ChannelReceiveNotification, ChannelSendParams, ChannelSendResult,
+    ChannelStatusResult, HookDecision, HookEvent, HookRunParams, HookRunResult,
+    HostArtifactGetParams, HostArtifactPutParams, HostConfigGetParams, HostNotifyParams,
+    HostTraceQueryParams, InitializeParams, InitializeResult, JsonRpcId, JsonRpcNotification,
+    JsonRpcRequest, JsonRpcResponse, MemoryDeleteParams, MemoryKind, MemoryPutParams,
+    MemoryQueryParams, MemoryQueryResult, ModelCompleteParams, ModelCompleteResult,
+    ModelListResult, ModelProgressData, ObserverJudgeParams, ObserverJudgeResult, ObserverVerdict,
+    PluginManifest, PluginsLock, ProgressNotification,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -43,6 +44,23 @@ fn canonicalize(val: &Value) -> Value {
         Value::Array(arr) => Value::Array(arr.iter().map(canonicalize).collect()),
         other => other.clone(),
     }
+}
+
+/// 从已落盘的 `protocol/plugin/v1/<filename>` 构造针对指定 `$defs/<def>`（或根 Schema）的 Draft 2020-12 校验器。
+fn validator_for(filename: &str, def_name: Option<&str>) -> jsonschema::Validator {
+    let raw = std::fs::read_to_string(schema_dir().join(filename))
+        .unwrap_or_else(|e| panic!("无法读取 {filename}：{e}"));
+    let mut doc: Value = serde_json::from_str(&raw).unwrap();
+    if let Some(def) = def_name {
+        let defs = doc.get("$defs").cloned().unwrap_or_else(|| json!({}));
+        doc = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": defs,
+            "$ref": format!("#/$defs/{def}")
+        });
+    }
+    jsonschema::draft202012::new(&doc)
+        .unwrap_or_else(|e| panic!("编译 Schema {filename} ({def_name:?}) 失败：{e}"))
 }
 
 fn check_schema_parity(
@@ -105,7 +123,6 @@ fn protocol_v1_schemas_match_rust_types_exactly() {
             let raw = std::fs::read_to_string(&path).unwrap();
             let parsed: Value = serde_json::from_str(&raw)
                 .unwrap_or_else(|e| panic!("{} 不是合法 JSON：{e}", path.display()));
-            // 每个 Schema 文件都必须声明 Draft 2020-12、$id 和 title
             assert_eq!(
                 parsed.get("$schema").and_then(Value::as_str),
                 Some("https://json-schema.org/draft/2020-12/schema"),
@@ -125,6 +142,9 @@ fn protocol_v1_schemas_match_rust_types_exactly() {
                     .is_some_and(|t| !t.trim().is_empty()),
                 "{filename} 必须声明非空 title"
             );
+            // 每个已发布的 Schema 都必须能通过真实 Draft 2020-12 编译器编译
+            jsonschema::draft202012::new(&parsed)
+                .unwrap_or_else(|e| panic!("{filename} 不是合法 Draft 2020-12 Schema：{e}"));
             actual_files.insert(filename, parsed);
         }
     }
@@ -158,28 +178,106 @@ fn protocol_v1_schemas_match_rust_types_exactly() {
 }
 
 #[test]
-fn doc_02_json_examples_deserialize_and_round_trip() {
-    // 3.1 initialize 请求与响应（原文示例）
-    let init_req: JsonRpcRequest = serde_json::from_value(json!({
+fn jsonrpc_envelope_handles_shutdown_null_rejects_malformed_and_distinguishes_notifications() {
+    let req_v = validator_for("common.schema.json", Some("JsonRpcRequest"));
+    let notif_v = validator_for("common.schema.json", Some("JsonRpcNotification"));
+    let resp_v = validator_for("common.schema.json", Some("JsonRpcResponse"));
+
+    // 1. shutdown 回复 `result: null` 往返不丢字段，且通过 Schema 校验
+    let shutdown_reply = json!({ "jsonrpc": "2.0", "id": 1, "result": null });
+    assert!(resp_v.is_valid(&shutdown_reply));
+    let parsed: JsonRpcResponse = serde_json::from_value(shutdown_reply.clone()).unwrap();
+    assert_eq!(parsed.id(), Some(&JsonRpcId::Number(1)));
+    assert_eq!(parsed.result(), Some(&Value::Null));
+    let roundtrip = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(roundtrip, shutdown_reply);
+
+    // 2. 未知请求 ID 的错误回复允许显式 `id: null`
+    let parse_err = json!({
         "jsonrpc": "2.0",
-        "id": 1,
-        "method": methods::INITIALIZE,
-        "params": {
-            "protocol": "1.0",
-            "host": { "name": "myriad", "version": "1.2.0" },
-            "capabilities": {
-                "host/notify": {},
-                "host/artifact": {},
-                "host/trace": { "read": false },
-                "card": { "kinds": ["markdown", "table", "kv", "progress", "image"] }
-            },
-            "config": { "lint_command": "cargo fmt --check" },
-            "data_dir": "/tmp/plugins/git-helper/data",
-            "locale": "zh-CN"
-        }
-    }))
-    .unwrap();
-    let init_params: InitializeParams = serde_json::from_value(init_req.params.unwrap()).unwrap();
+        "id": null,
+        "error": { "code": error_code::PARSE_ERROR, "message": "parse error" }
+    });
+    assert!(resp_v.is_valid(&parse_err));
+    let parsed_err: JsonRpcResponse = serde_json::from_value(parse_err).unwrap();
+    assert_eq!(parsed_err.id(), None);
+    assert_eq!(
+        parsed_err.error_obj().unwrap().code,
+        error_code::PARSE_ERROR
+    );
+
+    // 3. 畸形回复：缺结果、缺 id、同时带 result 与 error —— Rust 与 Schema 双端必须全部拒绝
+    for malformed in [
+        json!({ "jsonrpc": "2.0", "id": 1 }),
+        json!({ "jsonrpc": "2.0", "result": {} }),
+        json!({ "jsonrpc": "2.0", "error": { "code": -32603, "message": "missing id" } }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": null,
+            "error": { "code": -32603, "message": "both result and error" }
+        }),
+    ] {
+        assert!(
+            !resp_v.is_valid(&malformed),
+            "Schema 必须拒绝畸形响应：{malformed}"
+        );
+        assert!(
+            serde_json::from_value::<JsonRpcResponse>(malformed.clone()).is_err(),
+            "Rust 解码必须拒绝畸形响应：{malformed}"
+        );
+    }
+
+    // 4. 带 id 的 ping 只能是 Request，不能作为 Notification（Rust 与 Schema 双端拒绝）
+    let ping_req = json!({ "jsonrpc": "2.0", "id": 1, "method": methods::PING });
+    assert!(req_v.is_valid(&ping_req));
+    assert!(serde_json::from_value::<JsonRpcRequest>(ping_req.clone()).is_ok());
+    assert!(
+        !notif_v.is_valid(&ping_req),
+        "Notification Schema 必须拒绝带 id 的请求"
+    );
+    assert!(
+        serde_json::from_value::<JsonRpcNotification>(ping_req).is_err(),
+        "JsonRpcNotification 必须拒绝带 id 的请求"
+    );
+
+    // 5. 无 id 但带未来扩展字段的通知双端放行
+    let ext_notif = json!({
+        "jsonrpc": "2.0",
+        "method": methods::CANCEL,
+        "params": { "id": 1 },
+        "x_future_extension": true
+    });
+    assert!(notif_v.is_valid(&ext_notif));
+    assert!(serde_json::from_value::<JsonRpcNotification>(ext_notif).is_ok());
+}
+
+#[test]
+fn doc_02_json_examples_deserialize_and_validate_against_schemas() {
+    let init_params_v = validator_for("lifecycle.schema.json", Some("InitializeParams"));
+    let init_result_v = validator_for("lifecycle.schema.json", Some("InitializeResult"));
+    let hook_in_v = validator_for("hook.schema.json", Some("HookRunParams"));
+    let hook_out_v = validator_for("hook.schema.json", Some("HookRunResult"));
+    let obs_in_v = validator_for("observer.schema.json", Some("ObserverJudgeParams"));
+    let obs_out_v = validator_for("observer.schema.json", Some("ObserverJudgeResult"));
+    let card_show_v = validator_for("card.schema.json", Some("CardShowParams"));
+
+    // 3.1 initialize 请求与响应（原文示例）
+    let init_params_json = json!({
+        "protocol": "1.0",
+        "host": { "name": "myriad", "version": "1.2.0" },
+        "capabilities": {
+            "host/notify": {},
+            "host/artifact": {},
+            "host/trace": { "read": false },
+            "card": { "kinds": ["markdown", "table", "kv", "progress", "image"] }
+        },
+        "config": { "lint_command": "cargo fmt --check" },
+        "data_dir": "/tmp/plugins/git-helper/data",
+        "locale": "zh-CN"
+    });
+    assert!(init_params_v.is_valid(&init_params_json));
+    let init_params: InitializeParams = serde_json::from_value(init_params_json).unwrap();
     assert_eq!(init_params.protocol, "1.0");
     assert_eq!(init_params.host.name, "myriad");
     assert_eq!(
@@ -193,20 +291,16 @@ fn doc_02_json_examples_deserialize_and_round_trip() {
         ]
     );
 
-    let init_resp: JsonRpcResponse = serde_json::from_value(json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "result": {
-            "protocol": "1.0",
-            "plugin": { "name": "git-helper", "version": "1.3.0" },
-            "capabilities": {
-                "hook": { "events": ["post_tool_use", "task_end"] },
-                "observer": {}
-            }
+    let init_result_json = json!({
+        "protocol": "1.0",
+        "plugin": { "name": "git-helper", "version": "1.3.0" },
+        "capabilities": {
+            "hook": { "events": ["post_tool_use", "task_end"] },
+            "observer": {}
         }
-    }))
-    .unwrap();
-    let init_result: InitializeResult = serde_json::from_value(init_resp.result.unwrap()).unwrap();
+    });
+    assert!(init_result_v.is_valid(&init_result_json));
+    let init_result: InitializeResult = serde_json::from_value(init_result_json).unwrap();
     assert_eq!(init_result.plugin.name, "git-helper");
     assert_eq!(
         init_result.capabilities.hook.as_ref().unwrap().events,
@@ -221,7 +315,7 @@ fn doc_02_json_examples_deserialize_and_round_trip() {
     }))
     .unwrap();
     let cancel: CancelNotification = serde_json::from_value(cancel_notif.params.unwrap()).unwrap();
-    assert_eq!(cancel.id, sa_protocol::plugin::JsonRpcId::Number(7));
+    assert_eq!(cancel.id, JsonRpcId::Number(7));
 
     let progress: ProgressNotification = serde_json::from_value(json!({
         "id": "req_1",
@@ -231,26 +325,55 @@ fn doc_02_json_examples_deserialize_and_round_trip() {
     let model_prog: ModelProgressData = serde_json::from_value(progress.data).unwrap();
     assert_eq!(model_prog.delta.text.as_deref(), Some("hello"));
 
-    // 4.1 hook/run
-    let hook_in: HookRunParams = serde_json::from_value(json!({
+    // 4.1 hook/run（含 block 必填 message 约束验证）
+    let hook_in_json = json!({
         "event": "pre_tool_use",
         "room": "r_1",
         "bot": "b_2",
         "task": "t_3",
         "tool": "shell",
         "input": { "command": "git push" }
-    }))
-    .unwrap();
+    });
+    assert!(hook_in_v.is_valid(&hook_in_json));
+    let hook_in: HookRunParams = serde_json::from_value(hook_in_json).unwrap();
     assert_eq!(hook_in.event, HookEvent::PreToolUse);
-    let hook_out: HookRunResult = serde_json::from_value(json!({
-        "decision": "allow",
-        "message": "可选，附给模型的话"
-    }))
-    .unwrap();
-    assert_eq!(hook_out.decision, HookDecision::Allow);
+
+    let hook_allow = json!({ "decision": "allow" });
+    assert!(hook_out_v.is_valid(&hook_allow));
+    assert_eq!(
+        serde_json::from_value::<HookRunResult>(hook_allow)
+            .unwrap()
+            .decision,
+        HookDecision::Allow
+    );
+
+    let hook_block_ok = json!({ "decision": "block", "message": "禁止直接向 main 强推" });
+    assert!(hook_out_v.is_valid(&hook_block_ok));
+    assert_eq!(
+        serde_json::from_value::<HookRunResult>(hook_block_ok)
+            .unwrap()
+            .decision,
+        HookDecision::Block
+    );
+
+    for bad_block in [
+        json!({ "decision": "block" }),
+        json!({ "decision": "block", "message": null }),
+        json!({ "decision": "block", "message": "" }),
+        json!({ "decision": "block", "message": "   " }),
+    ] {
+        assert!(
+            !hook_out_v.is_valid(&bad_block),
+            "Schema 必须拒绝缺少非空 message 的 block：{bad_block}"
+        );
+        assert!(
+            serde_json::from_value::<HookRunResult>(bad_block.clone()).is_err(),
+            "Rust 必须拒绝缺少非空 message 的 block：{bad_block}"
+        );
+    }
 
     // 4.2 observer/judge
-    let obs_in: ObserverJudgeParams = serde_json::from_value(json!({
+    let obs_in_json = json!({
         "node": "n_9",
         "goal": "修复并补测试",
         "check": "cargo test -p sa-engine handoffs",
@@ -261,16 +384,19 @@ fn doc_02_json_examples_deserialize_and_round_trip() {
         },
         "diff": { "artifact": "a_77" },
         "trace": { "artifact": "a_78" }
-    }))
-    .unwrap();
+    });
+    assert!(obs_in_v.is_valid(&obs_in_json));
+    let obs_in: ObserverJudgeParams = serde_json::from_value(obs_in_json).unwrap();
     assert_eq!(obs_in.objective.tests.unwrap().passed, 41);
-    let obs_out: ObserverJudgeResult = serde_json::from_value(json!({
+
+    let obs_out_json = json!({
         "verdict": "partial",
         "signatures": [{ "code": "F-SCOPE", "detail": "改了 Cargo.lock" }],
         "score": 0.7,
         "notes": "测试过了，但顺手升级了依赖"
-    }))
-    .unwrap();
+    });
+    assert!(obs_out_v.is_valid(&obs_out_json));
+    let obs_out: ObserverJudgeResult = serde_json::from_value(obs_out_json).unwrap();
     assert_eq!(obs_out.verdict, ObserverVerdict::Partial);
 
     // 4.3 channel/*
@@ -351,13 +477,14 @@ fn doc_02_json_examples_deserialize_and_round_trip() {
     assert_eq!(mem_del.id, "exp_1");
 
     // 4.6 card/*
-    let card_show: CardShowParams = serde_json::from_value(json!({
+    let card_show_json = json!({
         "room": "r_1",
         "kind": "table",
         "title": "检查结果",
         "data": { "rows": [] }
-    }))
-    .unwrap();
+    });
+    assert!(card_show_v.is_valid(&card_show_json));
+    let card_show: CardShowParams = serde_json::from_value(card_show_json).unwrap();
     assert_eq!(card_show.kind, CardKind::Table);
     let card_res: CardShowResult = serde_json::from_value(json!({ "card": "c_1" })).unwrap();
     assert_eq!(card_res.card, "c_1");
@@ -399,17 +526,26 @@ fn doc_02_json_examples_deserialize_and_round_trip() {
     }))
     .unwrap();
     assert_eq!(
-        err_resp.error.unwrap().data.unwrap().retry_after_ms,
+        err_resp
+            .error_obj()
+            .unwrap()
+            .data
+            .as_ref()
+            .unwrap()
+            .retry_after_ms,
         Some(1000)
     );
 }
 
 #[test]
-fn doc_02_manifest_and_plugins_lock_toml_parse_and_validate() {
+fn doc_02_manifest_and_plugins_lock_toml_parse_and_validate_with_schema() {
+    let manifest_v = validator_for("manifest.schema.json", None);
+    let lock_v = validator_for("plugins-lock.schema.json", None);
+
     let manifest_toml = r#"
 [plugin]
 name = "git-helper"
-version = "1.3.0"
+version = "1.3.0-beta.2+sha.5114f85"
 description = "提交前自动检查和整理 Git 改动"
 authors = ["liziji555"]
 license = "MIT"
@@ -448,13 +584,77 @@ lint_command = { type = "string", default = "cargo fmt --check", label = "检查
 "#;
     let manifest: PluginManifest = toml::from_str(manifest_toml).unwrap();
     assert_eq!(manifest.validate(), Ok(()));
-    assert_eq!(manifest.plugin.name, "git-helper");
-    assert_eq!(manifest.provides.hooks.as_ref().unwrap().priority, Some(50));
+    let manifest_json = serde_json::to_value(&manifest).unwrap();
+    assert!(
+        manifest_v.is_valid(&manifest_json),
+        "合法清单必须通过 manifest.schema.json 校验"
+    );
 
-    // 校验非法清单会被静态拒绝
+    // 互斥传输：空 endpoint (`observer = {}`) 与双传输 (`command` + `url`) 在 Rust 和 Schema 双端都必须失败
+    let empty_ep = json!({
+        "plugin": { "name": "git-helper", "version": "1.3.0" },
+        "requires": { "protocol": "^1.0" },
+        "provides": { "observer": {} }
+    });
+    assert!(!manifest_v.is_valid(&empty_ep));
+    assert!(serde_json::from_value::<PluginManifest>(empty_ep)
+        .unwrap()
+        .validate()
+        .is_err());
+
+    let dual_ep = json!({
+        "plugin": { "name": "git-helper", "version": "1.3.0" },
+        "requires": { "protocol": "^1.0" },
+        "provides": { "hooks": { "command": ["./a"], "url": "https://example.com" } }
+    });
+    assert!(!manifest_v.is_valid(&dual_ep));
+    assert!(serde_json::from_value::<PluginManifest>(dual_ep)
+        .unwrap()
+        .validate()
+        .is_err());
+
+    // 完整 SemVer 2.0.0 校验（正反用例双端一致）
+    for good_ver in [
+        "1.3.0",
+        "0.1.0-alpha.1",
+        "1.0.0-0.3.7",
+        "1.3.0+20130313144700",
+        "1.3.0-beta.2+exp.sha.5114f85",
+    ] {
+        assert!(is_valid_semver(good_ver), "合法 SemVer 被误拒：{good_ver}");
+        let m = json!({
+            "plugin": { "name": "git-helper", "version": good_ver },
+            "requires": { "protocol": "^1.0" }
+        });
+        assert!(
+            manifest_v.is_valid(&m),
+            "Schema 误拒合法 SemVer：{good_ver}"
+        );
+    }
+    for bad_ver in [
+        "1.3.0-",
+        "1.3.0+",
+        "1.3.0-01",
+        "1.3.0-alpha..1",
+        "1.3.0+build..1",
+        "01.2.3",
+        "v1.0.0",
+    ] {
+        assert!(!is_valid_semver(bad_ver), "非法 SemVer 未被拒绝：{bad_ver}");
+        let m = json!({
+            "plugin": { "name": "git-helper", "version": bad_ver },
+            "requires": { "protocol": "^1.0" }
+        });
+        assert!(
+            !manifest_v.is_valid(&m),
+            "Schema 未拒绝非法 SemVer：{bad_ver}"
+        );
+    }
+
+    // 校验其他非法清单字段会被静态拒绝
     let mut bad = manifest.clone();
     bad.plugin.name = "Invalid_Name".into();
-    bad.plugin.version = "01.2.3".into();
+    bad.plugin.version = "1.3.0-".into();
     bad.requires.protocol = "not-a-version".into();
     bad.provides.skills = Some("../escape".into());
     bad.permissions.secrets = vec!["ghp_secret_value_not_env".into()];
@@ -462,13 +662,13 @@ lint_command = { type = "string", default = "cargo fmt --check", label = "检查
     let errs = bad.validate().unwrap_err();
     assert!(errs.len() >= 6, "应检出全部 6 处违规，实际: {errs:?}");
 
-    assert!(sa_protocol::plugin::protocol_req_matches("^1.0", 1, 0));
-    assert!(sa_protocol::plugin::protocol_req_matches("^1.0", 1, 3));
-    assert!(!sa_protocol::plugin::protocol_req_matches("^1.0", 2, 0));
-    assert!(!sa_protocol::plugin::protocol_req_matches("^1.2", 1, 0));
-    assert!(sa_protocol::plugin::protocol_req_matches("=1.0", 1, 0));
-    assert!(!sa_protocol::plugin::protocol_req_matches("=1.0", 1, 1));
-    assert!(sa_protocol::plugin::protocol_req_matches(">=1.0", 2, 0));
+    assert!(protocol_req_matches("^1.0", 1, 0));
+    assert!(protocol_req_matches("^1.0", 1, 3));
+    assert!(!protocol_req_matches("^1.0", 2, 0));
+    assert!(!protocol_req_matches("^1.2", 1, 0));
+    assert!(protocol_req_matches("=1.0", 1, 0));
+    assert!(!protocol_req_matches("=1.0", 1, 1));
+    assert!(protocol_req_matches(">=1.0", 2, 0));
 
     // 7.2 plugins.lock
     let lock_toml = r#"
@@ -483,12 +683,19 @@ config = { lint_command = "cargo fmt --check" }
     let lock: PluginsLock = toml::from_str(lock_toml).unwrap();
     assert_eq!(lock.plugin.len(), 1);
     assert!(lock.plugin[0].enabled);
+    assert!(lock_v.is_valid(&serde_json::to_value(&lock).unwrap()));
 }
 
 #[test]
-fn forward_compatibility_ignores_unknown_fields_capabilities_and_enum_values() {
-    // 02 第 8.1 节：收到不认识的字段、能力、枚举值必须忽略，不能报错（枚举值按「其他」处理）。
-    let init_res: InitializeResult = serde_json::from_value(json!({
+fn forward_compatibility_passes_both_rust_and_published_schemas() {
+    // 02 第 8.1 节：收到不认识的字段、能力、枚举值在 Rust 与已发布 Schema 两侧都必须放行，不能报错。
+    let init_res_v = validator_for("lifecycle.schema.json", Some("InitializeResult"));
+    let hook_out_v = validator_for("hook.schema.json", Some("HookRunResult"));
+    let obs_out_v = validator_for("observer.schema.json", Some("ObserverJudgeResult"));
+    let card_show_v = validator_for("card.schema.json", Some("CardShowParams"));
+    let manifest_v = validator_for("manifest.schema.json", None);
+
+    let init_json = json!({
         "protocol": "1.4",
         "plugin": { "name": "future-plugin", "version": "2.0.0", "future_meta": true },
         "capabilities": {
@@ -496,8 +703,9 @@ fn forward_compatibility_ignores_unknown_fields_capabilities_and_enum_values() {
             "future_capability_v1_4": { "enabled": true }
         },
         "unknown_top_level": 42
-    }))
-    .unwrap();
+    });
+    assert!(init_res_v.is_valid(&init_json));
+    let init_res: InitializeResult = serde_json::from_value(init_json).unwrap();
     assert_eq!(
         init_res.capabilities.hook.as_ref().unwrap().events,
         vec![HookEvent::PreToolUse, HookEvent::Other]
@@ -507,25 +715,38 @@ fn forward_compatibility_ignores_unknown_fields_capabilities_and_enum_values() {
         .extra
         .contains_key("future_capability_v1_4"));
 
-    let hook_out: HookRunResult = serde_json::from_value(json!({
+    let hook_json = json!({
         "decision": "defer_to_human",
         "extra_hint": "v1.2"
-    }))
-    .unwrap();
+    });
+    assert!(hook_out_v.is_valid(&hook_json));
+    let hook_out: HookRunResult = serde_json::from_value(hook_json).unwrap();
     assert_eq!(hook_out.decision, HookDecision::Other);
 
-    let obs_out: ObserverJudgeResult = serde_json::from_value(json!({
+    let obs_json = json!({
         "verdict": "inconclusive",
         "future_metric": 0.99
-    }))
-    .unwrap();
+    });
+    assert!(obs_out_v.is_valid(&obs_json));
+    let obs_out: ObserverJudgeResult = serde_json::from_value(obs_json).unwrap();
     assert_eq!(obs_out.verdict, ObserverVerdict::Other);
 
-    let card: CardShowParams = serde_json::from_value(json!({
+    let card_json = json!({
         "kind": "chart_3d",
         "title": "未来卡片",
         "data": {}
-    }))
-    .unwrap();
+    });
+    assert!(card_show_v.is_valid(&card_json));
+    let card: CardShowParams = serde_json::from_value(card_json).unwrap();
     assert_eq!(card.kind, CardKind::Other);
+
+    let future_manifest = json!({
+        "plugin": { "name": "future-plugin", "version": "1.0.0", "origin": "community_curated" },
+        "requires": { "protocol": "^1.0" },
+        "config": {
+            "mode": { "type": "secret_ref" }
+        }
+    });
+    assert!(manifest_v.is_valid(&future_manifest));
+    assert!(serde_json::from_value::<PluginManifest>(future_manifest).is_ok());
 }
