@@ -1216,40 +1216,49 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     };
 
     // 拉取本轮实际执行步骤的范围（touches）与可执行验收命令（check），用于客观检查与范围检查。
-    let (obs_touches, acceptance_checks, end_cost) =
+    let (obs_touches, acceptance_checks, check_slot, end_cost) =
         if let Some((_, ref node_step_id, _, ref initial_statuses, prior_unresolved_failure, _)) =
             node_meta
         {
-            let (engine, task_id, step_id, init) = (
+            let (engine, task_id, room_id, step_id, init) = (
                 shared.engine.clone(),
                 task.id.clone(),
+                task.room_id.clone(),
                 node_step_id.clone(),
                 initial_statuses.clone(),
             );
+            let default_ws = shared.settings.fence.root().display().to_string();
             db(move || {
                 let plan = engine.latest_plan(&task_id)?;
                 let saved_checks = engine.list_step_checks(&task_id)?;
-                let (touches, checks) = plan
+                let ws = engine
+                    .task_source(&task_id)?
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(default_ws);
+                let (touches, checks, slot) = plan
                     .map(|p| {
-                        resolve_run_step_scope_and_checks(
+                        let (touches, checks) = resolve_run_step_scope_and_checks(
                             &p,
                             step_id.as_deref(),
                             &init,
                             &saved_checks,
                             prior_unresolved_failure,
-                        )
+                        );
+                        let slot = (!checks.is_empty())
+                            .then(|| check_slot_from_groups(&room_id, &ws, &task_id, &p, &checks));
+                        (touches, checks, slot)
                     })
                     .unwrap_or_default();
                 let spend = engine
                     .task_spend(&task_id)
                     .map(|s| sa_engine::micros_to_cost(s.total))
                     .unwrap_or(0.0);
-                Ok((touches, checks, spend))
+                Ok((touches, checks, slot, spend))
             })
             .await
             .unwrap_or_default()
         } else {
-            (vec![], vec![], 0.0)
+            (vec![], vec![], None, 0.0)
         };
 
     // 决定是否应当执行步骤的客观验收命令：仅在正常完结（或已交 Done 结果）且未被停止时执行。
@@ -1267,7 +1276,16 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 .is_some_and(|r| r.status == ReportStatus::Done),
         };
     let (acceptance_run, step_check_updates) = if should_run_checks {
-        run_acceptance_checks(&observer, &fence, cancel.clone(), &acceptance_checks).await
+        run_acceptance_checks(
+            shared,
+            &task.id,
+            check_slot.as_ref(),
+            &observer,
+            &fence,
+            cancel.clone(),
+            &acceptance_checks,
+        )
+        .await
     } else {
         (None, vec![])
     };
@@ -1573,7 +1591,40 @@ enum AcceptanceRun {
     Denied { command: String },
 }
 
+/// 从即将执行的验收命令所属步骤快照构造调度槽位，确保 `External` 或冲突范围的验收命令
+/// 在真正执行前必须通过冲突准入（绝不在旧 Read 槽位下并发跑 External 验收命令）。
+fn check_slot_from_groups(
+    room_id: &RoomId,
+    workspace: &str,
+    task_id: &TaskId,
+    plan: &sa_protocol::PlanRevision,
+    groups: &[CheckGroup],
+) -> crate::scheduler::ActiveSlot {
+    let ids: HashSet<&str> = groups
+        .iter()
+        .flat_map(|g| g.step_ids.iter().map(String::as_str))
+        .collect();
+    let check_steps: Vec<&sa_protocol::PlanStep> = plan
+        .steps
+        .iter()
+        .filter(|s| ids.contains(s.id.as_str()))
+        .collect();
+    let mut synthetic = plan.clone();
+    synthetic.steps = check_steps
+        .into_iter()
+        .cloned()
+        .map(|mut s| {
+            s.status = sa_protocol::StepStatus::Running;
+            s
+        })
+        .collect();
+    crate::scheduler::task_slot_from_plan(room_id, workspace, task_id, Some(&synthetic))
+}
+
 async fn run_acceptance_checks(
+    shared: &Arc<Shared>,
+    task_id: &TaskId,
+    check_slot: Option<&crate::scheduler::ActiveSlot>,
     observer: &RoomObserver,
     fence: &sa_tools::Fence,
     cancel: CancellationToken,
@@ -1594,6 +1645,10 @@ async fn run_acceptance_checks(
         observer
             .tool_started(&call_id, "shell", &title, &args_json)
             .await;
+        // 审批等待前释放旧槽位，防止审批阻塞期间占住冲突锁；审批通过后立刻按验收步骤快照重新准入。
+        if check_slot.is_some() {
+            release_slot(shared, task_id);
+        }
         let approved = observer
             .request_approval(sa_kernel::ApprovalRequest {
                 call_id: &call_id,
@@ -1629,6 +1684,17 @@ async fn run_acceptance_checks(
                 }),
                 statuses,
             );
+        }
+        if let Some(slot) = check_slot {
+            if ensure_live_slot(shared, task_id, slot.clone(), &cancel)
+                .await
+                .is_err()
+            {
+                observer
+                    .tool_finished(&call_id, sa_kernel::StepEnd::Stopped, "验收命令准入被取消")
+                    .await;
+                return (last_outcome.map(AcceptanceRun::Outcome), statuses);
+            }
         }
         let mut check_ctx = ToolCtx::new(fence.clone());
         check_ctx.cancel = cancel.clone();
