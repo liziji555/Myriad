@@ -170,17 +170,20 @@ impl Engine {
                                 .into(),
                         )));
                     }
+                    let q_note = if note.trim().is_empty() {
+                        content
+                    } else {
+                        note.trim()
+                    };
                     if matches!(task.state, TaskState::Open | TaskState::Blocked)
                         || (task.state == TaskState::Draft && task.owner_bot_id.is_some())
                     {
                         task.state = TaskState::Waiting;
-                        if !note.trim().is_empty() {
-                            task.note = note.trim().to_string();
-                        }
+                        task.note = q_note.to_string();
                         save_task(tx, &mut task, now)?;
-                    } else if task.state == TaskState::Draft && !note.trim().is_empty() {
-                        // 未指定负责人的草稿保持 Draft，保留界面里的负责人选择器，避免回答后无法启动。
-                        task.note = note.trim().to_string();
+                    } else if task.state == TaskState::Draft {
+                        // 未指定负责人的草稿保持 Draft，保留界面里的负责人选择器与回答框，避免回答后无法启动。
+                        task.note = q_note.to_string();
                         save_task(tx, &mut task, now)?;
                     }
                 }

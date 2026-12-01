@@ -97,6 +97,7 @@ const RUN_LABEL: Record<Run["state"], string> = {
 
 /** 任务的那句说明是什么意思，跟着状态变。 */
 const NOTE_LABEL: Partial<Record<Task["state"], string>> = {
+  draft: "它问",
   waiting: "它问",
   blocked: "卡在",
   dropped: "原因",

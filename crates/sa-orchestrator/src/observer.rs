@@ -342,7 +342,11 @@ pub fn observe(input: &ObservationInput) -> ObservationResult {
         .filter(|s| !s.is_empty())
     {
         objective_failed = true;
-        let kind = classify_text_failure(err);
+        let kind = if is_model_credential_error(err) {
+            FailureCode::Model
+        } else {
+            classify_text_failure(err)
+        };
         push_sig(
             &mut signatures,
             &mut seen,
@@ -660,6 +664,25 @@ fn classify_tool_call_failure(call: &ObservedToolCall) -> Option<FailureSignatur
         format!("{} ({})：{}", call.tool, cmd_identity, diag)
     };
     Some(make_failure_signature(code, &detail))
+}
+
+/// 判断一段来自模型服务或执行 harness 的终端错误是否属于模型凭证/密钥配置失败。
+/// 仅应用于 `ObservationInput::error`（以及已归类为 `FailureCode::Model` 的签名），
+/// 不应用于验收命令或工具输出，避免应用级 `401 Unauthorized` 误触发模型鉴权放弃。
+pub fn is_model_credential_error(text: &str) -> bool {
+    let low = text.to_lowercase();
+    low.contains("模型服务拒绝了访问凭证")
+        || low.contains("密钥不对")
+        || low.contains("invalid api key")
+        || low.contains("invalid_api_key")
+        || low.contains("authentication failed")
+        || low.contains("http 401")
+        || low.contains("401 unauthorized")
+        || low.contains("没有配置强档模型")
+        || low.contains("没有配置均衡档模型")
+        || low.contains("没有配置轻量档模型")
+        || low.contains("没有配置模型")
+        || (low.contains("模型") && low.contains("密钥") && low.contains("没有配置"))
 }
 
 /// 从错误或看门狗停机文本中归类失败代码（覆盖 14 种签名）。

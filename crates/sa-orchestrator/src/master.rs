@@ -716,37 +716,10 @@ fn suggestions_for_node(node: &Node) -> Vec<&'static str> {
 }
 
 fn is_auth_failure(node: &Node) -> bool {
-    let is_model_credential_text = |text: &str| {
-        let low = text.to_lowercase();
-        low.contains("模型服务拒绝了访问凭证")
-            || low.contains("密钥不对")
-            || low.contains("invalid api key")
-            || low.contains("invalid_api_key")
-            || low.contains("authentication failed")
-            || low.contains("http 401")
-            || low.contains("401 unauthorized")
-            || low.contains("没有配置强档模型")
-            || low.contains("没有配置均衡档模型")
-            || low.contains("没有配置轻量档模型")
-            || low.contains("没有配置模型")
-            || (low.contains("模型") && low.contains("密钥") && low.contains("没有配置"))
-    };
-    // 仅在模型/权限/兜底类签名（或无测试/构建签名时的节点说明）上识别模型凭证错误，
-    // 避免把测试输出里的「未配置测试数据库」等应用级报错误判为模型密钥错误。
-    let has_app_code_failure = node.signatures.iter().any(|s| {
-        matches!(
-            s.code,
-            FailureCode::Test | FailureCode::Build | FailureCode::Tool
-        )
-    });
-    if !has_app_code_failure && is_model_credential_text(&node.verdict_note) {
-        return true;
-    }
+    // 仅识别由模型服务或执行 harness 终端错误生成的 `FailureCode::Model` 凭证签名；
+    // 验收命令或工具输出里的 `401 Unauthorized: permission denied` 归类为 Perm/Test/Tool，绝不误判为模型密钥错误。
     node.signatures.iter().any(|s| {
-        matches!(
-            s.code,
-            FailureCode::Model | FailureCode::Perm | FailureCode::Other
-        ) && is_model_credential_text(&s.detail)
+        s.code == FailureCode::Model && crate::observer::is_model_credential_error(&s.detail)
     })
 }
 
@@ -1515,9 +1488,50 @@ mod tests {
         );
         assert!(matches!(key_action, PlannedMasterAction::GiveUp { .. }));
 
-        // Codex 等外部 harness 返回 `unexpected status 401 Unauthorized`（不带 HTTP 前缀）：同样识别为鉴权失败并直接放弃。
-        let mut codex_fail = sample_failed_node("bot_master", FailureCode::Other);
-        codex_fail.signatures[0].detail = "unexpected status 401 Unauthorized".into();
+        // 应用级验收命令报 `401 Unauthorized: permission denied`（由 observer 归类为 Perm 而非 Model）：
+        // 绝不能误判为模型凭证错误，必须正常进入重试流程。
+        let app_401_obs = crate::observer::observe(&crate::observer::ObservationInput {
+            check: Some(crate::observer::CheckOutcome {
+                command: "pytest".into(),
+                exit_code: Some(1),
+                timed_out: false,
+                output: "AssertionError: 401 Unauthorized: permission denied".into(),
+            }),
+            ..Default::default()
+        });
+        assert!(app_401_obs
+            .signatures
+            .iter()
+            .all(|s| s.code != FailureCode::Model));
+        let mut app_401_node = sample_failed_node("bot_master", FailureCode::Perm);
+        app_401_node.signatures = app_401_obs.signatures;
+        app_401_node.verdict_note = app_401_obs.note;
+        let app_401_action = pick_next_action(
+            &brief,
+            &app_401_node,
+            ModelTier::Strong,
+            &[],
+            &bots,
+            std::slice::from_ref(&initial_key),
+            &["初始尝试".into()],
+            1,
+            DEFAULT_MAX_STEP_RETRIES,
+        );
+        assert!(matches!(app_401_action, PlannedMasterAction::Retry(_)));
+
+        // Codex 等外部 harness 返回终端错误 `unexpected status 401 Unauthorized`（不带 HTTP 前缀）：
+        // observer 归类为 Model，主控识别为鉴权失败并直接放弃。
+        let codex_obs = crate::observer::observe(&crate::observer::ObservationInput {
+            error: Some("unexpected status 401 Unauthorized".into()),
+            ..Default::default()
+        });
+        assert!(codex_obs
+            .signatures
+            .iter()
+            .any(|s| s.code == FailureCode::Model));
+        let mut codex_fail = sample_failed_node("bot_master", FailureCode::Model);
+        codex_fail.signatures = codex_obs.signatures;
+        codex_fail.verdict_note = codex_obs.note;
         let codex_action = pick_next_action(
             &brief,
             &codex_fail,
