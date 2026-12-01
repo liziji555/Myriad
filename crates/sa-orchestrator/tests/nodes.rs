@@ -60,6 +60,8 @@ fn boot(dir: &Path, replies: Vec<MockReply>) -> (Arc<Engine>, Orchestrator, Arc<
         Arc::new(FixedModels(mock.clone())),
         settings,
     );
+    // 本文件专项测试单轮观察器落盘与人工调用 resume_task 的行为，关闭自动重试回路。
+    orchestrator.set_master_auto_retry(false);
     (engine, orchestrator, mock)
 }
 

@@ -9,6 +9,7 @@ pub mod cron;
 mod desks;
 mod external;
 mod handoffs;
+mod master;
 mod messages;
 mod nodes;
 mod plans;
@@ -38,6 +39,10 @@ pub use external::{Incoming, IncomingKind, Receipt, PAIRING_TTL_MS};
 pub use handoffs::{
     HandoffFilter, HandoffPatch, NewHandoff, MAX_HANDOFF_DEPTH, MAX_HANDOFF_FANOUT,
     MAX_HANDOFF_SUMMARY_CHARS,
+};
+pub use master::{
+    action_label, canonical_approach_key, validate_retry_approach, NewMasterDecision,
+    DEFAULT_MAX_STEP_RETRIES,
 };
 pub use messages::UsageRecord;
 pub use nodes::{make_failure_signature, normalize_signature_detail, NewNode, NodeFinish};

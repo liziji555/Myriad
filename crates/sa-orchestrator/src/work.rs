@@ -337,6 +337,21 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             .task_spend(&task_id)
             .map(|s| sa_engine::micros_to_cost(s.total))
             .unwrap_or(0.0);
+        // 若主控在上次失败后通过「换模型」发起重试，本轮沿用该持久化的目标模型档位（跨重启生效）。
+        let decisions = engine.list_master_decisions(&task_id)?;
+        let last_give_up_idx = decisions
+            .iter()
+            .rposition(|d| d.action == sa_protocol::MasterActionKind::GiveUp);
+        let recent_decisions = match last_give_up_idx {
+            Some(i) => &decisions[i + 1..],
+            None => &decisions[..],
+        };
+        let used_tier = recent_decisions
+            .iter()
+            .rev()
+            .find(|d| d.action == sa_protocol::MasterActionKind::Retry)
+            .and_then(|d| d.model_tier)
+            .unwrap_or(ModelTier::Strong);
         let node = engine.create_node(sa_engine::NewNode {
             source_kind: sa_protocol::NodeSourceKind::TaskRun,
             source_id: run_id_str,
@@ -354,10 +369,15 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             start_cost,
             initial_step_statuses,
             prior_unresolved_failure,
+            used_tier,
         ))
     })
     .await
     .ok();
+    let run_model_tier = node_meta
+        .as_ref()
+        .map(|(_, _, _, _, _, tier)| *tier)
+        .unwrap_or(ModelTier::Strong);
 
     let pulse = Arc::new(AtomicI64::new(sa_engine::now_ms()));
     shared
@@ -530,7 +550,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     } else {
         match (
             Transcript::open(&path),
-            shared.models.resolve(ModelTier::Strong),
+            shared.models.resolve(run_model_tier),
         ) {
             (Err(error), _) => TurnEnd::Failed(format!("任务的会话记录打不开：{error}")),
             (_, Err(reason)) => TurnEnd::Failed(reason),
@@ -744,7 +764,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
 
     // 拉取本轮实际执行步骤的范围（touches）与可执行验收命令（check），用于客观检查与范围检查。
     let (obs_touches, acceptance_checks, end_cost) =
-        if let Some((_, ref node_step_id, _, ref initial_statuses, prior_unresolved_failure)) =
+        if let Some((_, ref node_step_id, _, ref initial_statuses, prior_unresolved_failure, _)) =
             node_meta
         {
             let (engine, task_id, step_id, init) = (
@@ -857,7 +877,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     };
 
     // 在提交 finish_run 之前先算完观察器结论，并在同一数据库事务里原子提交 run + node + 签名。
-    let node_finish = if let Some((node_id, _, start_cost, _, _)) = node_meta {
+    let node_finish = if let Some((node_id, _, start_cost, _, _, _)) = node_meta {
         let node_cost = (end_cost - start_cost).max(0.0);
         let mut tool_calls = observer.observed_tool_calls();
         let mut check_outcome = None;
@@ -940,12 +960,45 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         None
     };
 
+    // 仅对客观失败或超时的节点触发主控决策回路；用户手动停止或看门狗熔断（Cancelled）不自动重试。
+    let failed_node_for_master = node_finish.as_ref().and_then(|(nid, finish)| {
+        if !stopped
+            && !shared.shutdown.is_cancelled()
+            && finish.verdict == sa_protocol::NodeVerdict::Failure
+            && matches!(
+                finish.state,
+                sa_protocol::NodeState::Failed | sa_protocol::NodeState::TimedOut
+            )
+        {
+            Some(nid.clone())
+        } else {
+            None
+        }
+    });
+
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
-    if let Err(error) =
-        db(move || engine.finish_run_with_node(&run_id, outcome, node_finish, &step_check_updates))
-            .await
+    match db(move || {
+        engine.finish_run_with_node(&run_id, outcome, node_finish, &step_check_updates)
+    })
+    .await
     {
-        tracing::error!(task = %task.id, "运行结果没记上：{error}");
+        Ok(_) => {
+            if let Some(nid) = failed_node_for_master {
+                let engine = shared.engine.clone();
+                if let Ok(failed_node) = db(move || engine.get_node(&nid)).await {
+                    crate::master::handle_failed_task_node(
+                        shared,
+                        &task.id,
+                        &failed_node,
+                        run_model_tier,
+                    )
+                    .await;
+                }
+            }
+        }
+        Err(error) => {
+            tracing::error!(task = %task.id, "运行结果没记上：{error}");
+        }
     }
 }
 

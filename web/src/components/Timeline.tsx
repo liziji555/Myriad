@@ -243,6 +243,16 @@ export function Timeline({
             return <EventItem key={message.id} message={message} />;
           if (message.kind === "handoff")
             return <HandoffItem key={message.id} message={message} />;
+          if (message.kind === "question" || message.kind === "explanation") {
+            return (
+              <MasterCardItem
+                key={message.id}
+                message={message}
+                bots={bots}
+                onShowTask={onShowTask}
+              />
+            );
+          }
           const task = tasks.find((t) => t.id === message.task_id);
           if (message.kind === "task" || message.kind === "delivery") {
             return (
@@ -389,6 +399,55 @@ function HandoffItem({ message }: { message: Message }) {
           <pre>{body}</pre>
         </details>
       )}
+    </li>
+  );
+}
+
+/** 主控提问卡（question）与说明卡（explanation）：01 主控与执行 第 1.3 节。 */
+function MasterCardItem({
+  message,
+  bots,
+  onShowTask,
+}: {
+  message: Message;
+  bots: readonly Bot[];
+  onShowTask: (id: TaskId) => void;
+}) {
+  const isQuestion = message.kind === "question";
+  const label = isQuestion ? "主控提问卡" : "主控说明卡";
+  const sender = message.sender;
+  const senderName =
+    sender.kind === "bot"
+      ? (bots.find((b) => b.id === sender.bot_id)?.name ?? "主控")
+      : "主控";
+  return (
+    <li
+      className="sa-msg-event"
+      data-message-id={message.id}
+      data-kind={message.kind}
+    >
+      <div className="sa-event-head">
+        <span className="sa-tag">{label}</span>
+        <span>{senderName}</span>
+        <time
+          className="sa-msg-time"
+          dateTime={new Date(message.created_at).toISOString()}
+        >
+          {formatTime(message.created_at)}
+        </time>
+        {message.task_id && (
+          <button
+            type="button"
+            className="sa-link-btn"
+            onClick={() => onShowTask(message.task_id!)}
+          >
+            查看任务
+          </button>
+        )}
+      </div>
+      <div className="sa-msg-body">
+        <Markdown content={message.content} />
+      </div>
     </li>
   );
 }

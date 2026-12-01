@@ -1,0 +1,305 @@
+//! P1-4 主控动作端到端验收测试（docs/框架/07-路线图与验收.md）：
+//! 1. 在故意失败的任务里，主控最多换做法重试 2 次（共 3 次尝试），每次做法严格不同，第 3 次失败后自动给出三段式「说明卡」；
+//! 2. 主控调用 `ask_user` 工具发出「提问卡」，关联任务自动置为 `Waiting` 并记录 `AskUser` 决策；
+//! 3. 预算耗尽的任务不重试，直接给出「说明卡」。
+
+use sa_engine::Engine;
+use sa_llm::{MockProvider, MockReply};
+use sa_orchestrator::{Budget, ModelRouter, Orchestrator, ResolvedModel, Settings};
+use sa_protocol::{
+    CreateTaskRequest, MasterActionKind, MessageKind, ModelTier, NodeState, NodeVerdict,
+    PermissionMode, TaskState, UpdateRoomRequest,
+};
+use sa_store::Store;
+use sa_tools::Fence;
+use serde_json::json;
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+struct FixedModels(Arc<MockProvider>);
+
+impl ModelRouter for FixedModels {
+    fn resolve(&self, tier: ModelTier) -> Result<ResolvedModel, String> {
+        Ok(ResolvedModel {
+            provider: self.0.clone(),
+            model: format!("mock-{}", tier.as_str()),
+            thinking: None,
+            context_window: None,
+        })
+    }
+}
+
+fn boot_with_budget(
+    dir: &Path,
+    replies: Vec<MockReply>,
+    budget: Budget,
+) -> (Arc<Engine>, Orchestrator, Arc<MockProvider>) {
+    let data = dir.join("data");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let engine = Arc::new(Engine::new(Store::open(&data.join("state.db")).unwrap()).unwrap());
+    engine.ensure_defaults().unwrap();
+    engine.recover_interrupted().unwrap();
+    engine.recover_runs().unwrap();
+    let mock = Arc::new(MockProvider::scripted(replies));
+    let settings = Settings {
+        sessions_dir: data.join("sessions"),
+        fence: Fence::new(&work, std::slice::from_ref(&data)).unwrap(),
+        prompt: None,
+        max_steps: 10,
+        max_parallel_bots: 3,
+        max_parallel_harness: sa_orchestrator::DEFAULT_MAX_PARALLEL_HARNESS,
+        allow_private_network: false,
+        approval_timeout: Duration::from_secs(60),
+        work_dir: data.join("tasks"),
+        github: None,
+        budget,
+        watchdog: Default::default(),
+        routines: Default::default(),
+    };
+    // 使用默认 master_auto_retry = true（生产行为）
+    let orchestrator = Orchestrator::new(
+        engine.clone(),
+        Arc::new(FixedModels(mock.clone())),
+        settings,
+    );
+    (engine, orchestrator, mock)
+}
+
+#[tokio::test]
+async fn deliberately_failing_task_retries_at_most_twice_with_different_approaches_then_posts_explanation_card(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = json!({
+        "reason": "单步故意失败验收命令",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "尝试通过严格验收",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["attempt.txt"],
+                "check": "echo \"test result: FAILED\"; exit 1",
+                "fallback": "改用反向排查法重新检查输入",
+                "status": "running"
+            }
+        ]
+    })
+    .to_string();
+    let write_a1 = json!({ "path": "attempt.txt", "content": "try 1\n" }).to_string();
+    let write_a2 = json!({ "path": "attempt.txt", "content": "try 2\n" }).to_string();
+    let write_a3 = json!({ "path": "attempt.txt", "content": "try 3\n" }).to_string();
+    let report_done = json!({ "status": "done", "summary": "已尝试修复" }).to_string();
+
+    let replies = vec![
+        // 第 1 次尝试（初始）
+        MockReply::tool_calls("", &[("a1_p", "plan_update", &plan)]),
+        MockReply::tool_calls("", &[("a1_w", "write", &write_a1)]),
+        MockReply::tool_calls("", &[("a1_r", "report", &report_done)]),
+        MockReply::text("首次尝试结束。"),
+        // 第 2 次尝试（主控第 1 次换做法重试：步骤 fallback 策略）
+        MockReply::tool_calls("", &[("a2_w", "write", &write_a2)]),
+        MockReply::tool_calls("", &[("a2_r", "report", &report_done)]),
+        MockReply::text("第一次重试结束。"),
+        // 第 3 次尝试（主控第 2 次换做法重试：换房间里的另一名 Bot）
+        MockReply::tool_calls("", &[("a3_w", "write", &write_a3)]),
+        MockReply::tool_calls("", &[("a3_r", "report", &report_done)]),
+        MockReply::text("第二次重试结束。"),
+    ];
+
+    let (engine, orch, _mock) = boot_with_budget(dir.path(), replies, Budget::default());
+    let room = engine.list_rooms().unwrap().remove(0);
+    engine
+        .edit_room(
+            &room.id,
+            &UpdateRoomRequest {
+                permission: Some(PermissionMode::Full),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let master_bot = engine.list_bots().unwrap().remove(0);
+    let worker_bot = engine
+        .create_bot("工程师", ModelTier::Mid, "负责排查与修复代码")
+        .unwrap();
+    engine.add_room_member(&room.id, &worker_bot.id).unwrap();
+
+    let task = orch
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "故意失败的重试上限测试".into(),
+                scope: "验证主控最多重试 2 次且每次换做法，然后给出说明卡".into(),
+                acceptance: Some("验收命令返回 0".into()),
+                owner_bot_id: Some(master_bot.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+    // 等到房间出现主控发出的说明卡（MessageKind::Explanation）。
+    let mut explanation = None;
+    for _ in 0..400 {
+        let page = engine.list_messages(&room.id, None, 100).unwrap();
+        if let Some(msg) = page
+            .messages
+            .into_iter()
+            .find(|m| m.kind == MessageKind::Explanation && m.task_id.as_ref() == Some(&task.id))
+        {
+            explanation = Some(msg);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let explanation = explanation.expect("第 3 次失败后主控必须发出说明卡");
+
+    // 给短暂缓冲，确认不会开启第 4 次运行。
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(
+        nodes.len(),
+        3,
+        "同一步应恰好执行 3 次（1 次初始 + 2 次换做法重试），实际：{} 次",
+        nodes.len()
+    );
+    assert_eq!(nodes[0].state, NodeState::Reported);
+    assert_eq!(nodes[1].state, NodeState::Reported);
+    assert_eq!(nodes[2].state, NodeState::Reported);
+    assert_eq!(nodes[0].verdict, Some(NodeVerdict::Failure));
+    assert_eq!(nodes[1].verdict, Some(NodeVerdict::Failure));
+    assert_eq!(nodes[2].verdict, Some(NodeVerdict::Failure));
+    assert_eq!(nodes[1].retry_of.as_ref(), Some(&nodes[0].id));
+    assert_eq!(nodes[2].retry_of.as_ref(), Some(&nodes[1].id));
+
+    let decisions = engine.list_master_decisions(&task.id).unwrap();
+    let retries: Vec<_> = decisions
+        .iter()
+        .filter(|d| d.action == MasterActionKind::Retry)
+        .collect();
+    let give_ups: Vec<_> = decisions
+        .iter()
+        .filter(|d| d.action == MasterActionKind::GiveUp)
+        .collect();
+    assert_eq!(retries.len(), 2, "主控最多重试 2 次");
+    assert_eq!(give_ups.len(), 1, "达到上限后应记录 1 次 GiveUp 决策");
+
+    // 校验 3 次尝试（1 次初始 Dispatch + 2 次 Retry）的做法指纹严格两两不同。
+    let attempt_keys: Vec<&str> = decisions
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.action,
+                MasterActionKind::Dispatch | MasterActionKind::Retry
+            )
+        })
+        .map(|d| d.approach_key.as_str())
+        .collect();
+    assert_eq!(attempt_keys.len(), 3);
+    let unique_keys: HashSet<&str> = attempt_keys.iter().copied().collect();
+    assert_eq!(
+        unique_keys.len(),
+        3,
+        "每次重试必须换做法，不能原样重来：{attempt_keys:?}"
+    );
+    // 第 2 次重试切换了房间里的另一名 Bot（工程师）。
+    assert_eq!(nodes[2].bot_id, worker_bot.id);
+
+    // 校验说明卡包含固定三段内容。
+    assert!(explanation.content.contains("【说明卡】"));
+    assert!(explanation.content.contains("### 做到哪"));
+    assert!(explanation.content.contains("### 卡在哪"));
+    assert!(explanation.content.contains("### 建议怎么办"));
+    assert_eq!(engine.get_task(&task.id).unwrap().state, TaskState::Blocked);
+
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn master_ask_user_tool_posts_question_card_and_pauses_task_in_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let engine = Arc::new(Engine::new(Store::open(&data.join("state.db")).unwrap()).unwrap());
+    engine.ensure_defaults().unwrap();
+    let room = engine.list_rooms().unwrap().remove(0);
+    let master_bot = engine.list_bots().unwrap().remove(0);
+
+    // 先建一个任务（不立即开工，留给提问卡关联）。
+    let task = engine
+        .create_task(sa_engine::NewTask {
+            room_id: room.id.clone(),
+            title: "数据库迁移策略确认".into(),
+            scope: "需要用户拍板是否保留旧表".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(master_bot.id.clone()),
+            created_by: sa_protocol::Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+
+    let ask_args = json!({
+        "question": "迁移完成后是否立即删除旧表 legacy_logs？",
+        "context": "删除旧表不可逆，当前仍有 30 天历史数据。",
+        "options": ["保留旧表 7 天观察期", "迁移完立即删除旧表"],
+        "recommended": "建议先保留旧表 7 天观察期，确认线上无回滚需求再清理。",
+        "task_id": task.id.as_str()
+    })
+    .to_string();
+    let mock = Arc::new(MockProvider::scripted(vec![
+        MockReply::tool_calls("", &[("ask_1", "ask_user", &ask_args)]),
+        MockReply::text("我已发出提问卡，等你确认方案后继续。"),
+    ]));
+    let settings = Settings {
+        sessions_dir: data.join("sessions"),
+        fence: Fence::new(&work, std::slice::from_ref(&data)).unwrap(),
+        prompt: None,
+        max_steps: 10,
+        max_parallel_bots: 3,
+        max_parallel_harness: sa_orchestrator::DEFAULT_MAX_PARALLEL_HARNESS,
+        allow_private_network: false,
+        approval_timeout: Duration::from_secs(60),
+        work_dir: data.join("tasks"),
+        github: None,
+        budget: Budget::default(),
+        watchdog: Default::default(),
+        routines: Default::default(),
+    };
+    let orch = Orchestrator::new(engine.clone(), Arc::new(FixedModels(mock)), settings);
+
+    orch.post_message(&room.id, "帮我处理一下数据库迁移".into())
+        .await
+        .unwrap();
+
+    let mut question_msg = None;
+    for _ in 0..300 {
+        let page = engine.list_messages(&room.id, None, 100).unwrap();
+        if let Some(m) = page
+            .messages
+            .into_iter()
+            .find(|m| m.kind == MessageKind::Question)
+        {
+            question_msg = Some(m);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let question_msg = question_msg.expect("主控调用 ask_user 后应产生提问卡消息");
+    assert!(question_msg.content.contains("【提问卡】"));
+    assert!(question_msg.content.contains("保留旧表 7 天观察期"));
+    assert_eq!(question_msg.task_id.as_ref(), Some(&task.id));
+    assert_eq!(engine.get_task(&task.id).unwrap().state, TaskState::Waiting);
+
+    let decisions = engine.list_master_decisions(&task.id).unwrap();
+    assert!(decisions
+        .iter()
+        .any(|d| d.action == MasterActionKind::AskUser));
+
+    orch.shutdown().await;
+}

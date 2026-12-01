@@ -20,6 +20,7 @@ mod github;
 mod handoff;
 pub mod harness;
 mod manage_bots;
+pub mod master;
 pub mod observer;
 mod plan;
 mod project_docs;
@@ -195,6 +196,8 @@ pub(crate) struct Shared {
     pub mcp_specs: Mutex<Vec<sa_tools::mcp::McpSpec>>,
     /// 单次输出超限被截断时的自动续写次数上限（生产默认 2，测试默认 0）。
     pub max_truncated_recoveries: std::sync::atomic::AtomicUsize,
+    /// 节点客观失败后是否自动触发主控换做法重试 / 放弃说明卡回路（默认开启）。
+    pub master_auto_retry: std::sync::atomic::AtomicBool,
 }
 
 struct RoomHandle {
@@ -319,8 +322,16 @@ impl Orchestrator {
                 claude_pool: claude_stream::ClaudePool::default(),
                 mcp_specs: Mutex::default(),
                 max_truncated_recoveries: std::sync::atomic::AtomicUsize::new(0),
+                master_auto_retry: std::sync::atomic::AtomicBool::new(true),
             }),
         }
+    }
+
+    /// 开关「节点客观失败后的主控自动重试 / 说明卡回路」（默认开启；单轮手动续跑测试可按需关闭）。
+    pub fn set_master_auto_retry(&self, enabled: bool) {
+        self.shared
+            .master_auto_retry
+            .store(enabled, Ordering::Relaxed);
     }
 
     /// 人在房间里发一条消息。消息落库后立刻返回，回复在后台进行。

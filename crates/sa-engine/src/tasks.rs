@@ -699,7 +699,7 @@ impl Engine {
     }
 }
 
-fn save_task(tx: &Transaction<'_>, task: &mut Task, now: i64) -> sa_store::Result<i64> {
+pub(crate) fn save_task(tx: &Transaction<'_>, task: &mut Task, now: i64) -> sa_store::Result<i64> {
     task.rev += 1;
     task.updated_at = now;
     tasks::update(tx, task)?;
