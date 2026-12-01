@@ -193,6 +193,20 @@ impl PluginHost {
     pub async fn install_dir(&self, source_dir: &Path) -> Result<PluginManifest> {
         let _guard = self.inner.lifecycle_lock.lock().await;
         let manifest = load_manifest(source_dir)?;
+        // 正在运行的插件版本目录保持不可变，防止同版本覆盖安装破坏正在服务及回滚依赖的文件。
+        if self
+            .inner
+            .running
+            .lock()
+            .unwrap()
+            .get(&manifest.plugin.name)
+            .is_some_and(|r| r.version == manifest.plugin.version)
+        {
+            return Err(PluginError::InvalidManifest(format!(
+                "插件「{}@{}」正在运行，不允许原地覆盖运行中的版本目录；请先停用或安装新版本号",
+                manifest.plugin.name, manifest.plugin.version
+            )));
+        }
         let sha256 = hash_directory(source_dir)?;
         let plugin_root = self.inner.plugins_dir.join(&manifest.plugin.name);
         let version_dir = plugin_root.join(&manifest.plugin.version);

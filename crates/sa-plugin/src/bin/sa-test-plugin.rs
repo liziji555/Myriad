@@ -232,8 +232,14 @@ async fn handle_request(rt: Arc<PluginRuntime>, req: JsonRpcRequest) {
                     }
                 }
             }
-            let protocol =
-                std::env::var("SA_TEST_PLUGIN_PROTOCOL").unwrap_or_else(|_| "1.0".into());
+            let protocol = std::env::var("SA_TEST_PLUGIN_PROTOCOL")
+                .ok()
+                .or_else(|| {
+                    std::fs::read_to_string("protocol.txt")
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                })
+                .unwrap_or_else(|| "1.0".into());
             let mut caps = json!({
                 "hook": { "events": ["pre_tool_use", "post_tool_use", "task_end"] },
                 "observer": { "kinds": ["test"] }

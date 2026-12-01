@@ -975,3 +975,107 @@ async fn symlink_destination_install_is_rejected_without_touching_target() {
         "do-not-delete"
     );
 }
+
+#[tokio::test]
+async fn incompatible_candidate_releases_exclusive_lock_so_previous_version_rolls_back() {
+    let tmp = TempDir::new().unwrap();
+    let src_v1 = tmp.path().join("src-rb-v1");
+    let src_v2 = tmp.path().join("src-rb-v2");
+    let plugins_dir = tmp.path().join("plugins");
+
+    // V1 正常协议 1.0 + 独占数据目录锁；V2 也声明独占数据目录锁，但在 initialize 返回不兼容协议 2.0
+    write_plugin_source(&src_v1, "rb-plugin", "1.0.0", false, &[]);
+    std::fs::create_dir_all(&src_v2).unwrap();
+    let bin_escaped = test_plugin_bin().replace('\\', "\\\\");
+    std::fs::write(
+        src_v2.join("myriad-plugin.toml"),
+        format!(
+            r#"[plugin]
+name = "rb-plugin"
+version = "2.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides.hooks]
+command = ["{bin_escaped}"]
+events = ["pre_tool_use"]
+"#
+        ),
+    )
+    .unwrap();
+
+    // 使用 marker 文件让 V2（仅有无 skills 的目录特征）返回协议 2.0：改为用命令行参数不合适，
+    // 直接通过 V1 与 V2 的 extra_env 不好区分，改为在 sa-test-plugin 读取同目录 protocol.txt！
+    std::fs::write(src_v2.join("protocol.txt"), "2.0").unwrap();
+
+    let mut cfg = fast_host_config();
+    cfg.extra_env
+        .insert("SA_TEST_PLUGIN_LOCK_DATA_DIR".into(), "1".into());
+    let host = PluginHost::new(&plugins_dir, cfg);
+    host.install_dir(&src_v1).await.unwrap();
+    host.install_dir(&src_v2).await.unwrap();
+
+    host.enable("rb-plugin", Some("1.0.0")).await.unwrap();
+
+    // 尝试升级到 2.0.0：V2 拿到 exclusive.lock 后返回协议 2.0 被拒，宿主必须优雅关闭 V2 释放锁并回滚重启 V1！
+    let err = host.enable("rb-plugin", Some("2.0.0")).await.unwrap_err();
+    assert!(matches!(err, PluginError::Incompatible(_)));
+
+    // V1 必须成功回滚在线并能正常响应钩子
+    let live = host
+        .status()
+        .into_iter()
+        .find(|s| s.name == "rb-plugin")
+        .unwrap();
+    assert_eq!(live.version, "1.0.0");
+    assert_eq!(live.state, PluginState::Running);
+    let ok = host
+        .run_hooks(
+            hook_params(
+                HookEvent::PreToolUse,
+                "r-rb",
+                json!({ "action": "annotate" }),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.decision, HookDecision::Annotate);
+
+    // 同时验证：正在运行的同版本 1.0.0 禁止被 install_dir 覆盖破坏
+    let broken_v1 = tmp.path().join("src-broken-v1");
+    std::fs::create_dir_all(&broken_v1).unwrap();
+    std::fs::write(
+        broken_v1.join("myriad-plugin.toml"),
+        r#"[plugin]
+name = "rb-plugin"
+version = "1.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides.hooks]
+command = ["./missing-binary"]
+events = ["pre_tool_use"]
+"#,
+    )
+    .unwrap();
+    let overwrite_err = host.install_dir(&broken_v1).await.unwrap_err();
+    assert!(matches!(overwrite_err, PluginError::InvalidManifest(_)));
+
+    // 原运行中的 1.0.0 钩子仍正常工作
+    let still_ok = host
+        .run_hooks(
+            hook_params(
+                HookEvent::PreToolUse,
+                "r-rb",
+                json!({ "action": "annotate" }),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(still_ok.decision, HookDecision::Annotate);
+    host.shutdown_all().await;
+}

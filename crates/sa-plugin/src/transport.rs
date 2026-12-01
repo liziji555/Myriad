@@ -481,7 +481,21 @@ impl PluginProcess {
         };
 
         // 4. 检查插件声明的协议主版本兼容性（02 第 3.1 节：主版本不同回 -32003 并标为不兼容）
+        // 在强制回收前给已完成 initialize 的候选进程有界优雅关停窗口（shutdown -> exit -> wait），
+        // 避免其在共享 data_dir 留存未释放的文件锁阻碍旧版本回滚。
         if !is_protocol_major_supported(&init_result.protocol) {
+            shared.shutting_down.store(true, Ordering::SeqCst);
+            let _ = send_call_raw(
+                &shared,
+                methods::SHUTDOWN,
+                json!({}),
+                Duration::from_secs(1),
+                CancellationToken::new(),
+                None,
+            )
+            .await;
+            let _ = enqueue_notification_best_effort(&shared, methods::EXIT, None);
+            let _ = tokio::time::timeout(Duration::from_millis(500), tree.wait()).await;
             cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
             return Err(PluginError::Incompatible(format!(
                 "插件协议版本「{}」与宿主主版本 {}.x 不兼容",
@@ -498,6 +512,18 @@ impl PluginProcess {
         )
         .await
         {
+            shared.shutting_down.store(true, Ordering::SeqCst);
+            let _ = send_call_raw(
+                &shared,
+                methods::SHUTDOWN,
+                json!({}),
+                Duration::from_millis(500),
+                CancellationToken::new(),
+                None,
+            )
+            .await;
+            let _ = enqueue_notification_best_effort(&shared, methods::EXIT, None);
+            let _ = tokio::time::timeout(Duration::from_millis(300), tree.wait()).await;
             cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
             return Err(err);
         }
