@@ -724,6 +724,7 @@ fn is_auth_failure(node: &Node) -> bool {
             || low.contains("invalid_api_key")
             || low.contains("authentication failed")
             || low.contains("http 401")
+            || low.contains("401 unauthorized")
             || low.contains("没有配置强档模型")
             || low.contains("没有配置均衡档模型")
             || low.contains("没有配置轻量档模型")
@@ -1507,11 +1508,27 @@ mod tests {
             ModelTier::Strong,
             &[ModelTier::Mid],
             &bots,
-            &[initial_key],
+            std::slice::from_ref(&initial_key),
             &["初始尝试".into()],
             1,
             DEFAULT_MAX_STEP_RETRIES,
         );
         assert!(matches!(key_action, PlannedMasterAction::GiveUp { .. }));
+
+        // Codex 等外部 harness 返回 `unexpected status 401 Unauthorized`（不带 HTTP 前缀）：同样识别为鉴权失败并直接放弃。
+        let mut codex_fail = sample_failed_node("bot_master", FailureCode::Other);
+        codex_fail.signatures[0].detail = "unexpected status 401 Unauthorized".into();
+        let codex_action = pick_next_action(
+            &brief,
+            &codex_fail,
+            ModelTier::Strong,
+            &[],
+            &bots,
+            &[initial_key],
+            &["初始尝试".into()],
+            1,
+            DEFAULT_MAX_STEP_RETRIES,
+        );
+        assert!(matches!(codex_action, PlannedMasterAction::GiveUp { .. }));
     }
 }
