@@ -19,6 +19,7 @@ struct PluginRuntime {
     next_id: AtomicI64,
     pending_host: Mutex<HashMap<JsonRpcId, oneshot::Sender<Value>>>,
     inflight: Mutex<HashMap<JsonRpcId, CancellationToken>>,
+    lock_file: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl PluginRuntime {
@@ -92,6 +93,7 @@ async fn main() {
         next_id: AtomicI64::new(1000),
         pending_host: Mutex::new(HashMap::new()),
         inflight: Mutex::new(HashMap::new()),
+        lock_file: Mutex::new(None),
     });
 
     let stdin = tokio::io::stdin();
@@ -147,6 +149,11 @@ async fn main() {
                             tokio::time::sleep(Duration::from_secs(60)).await;
                         }
                     }
+                    if let Ok(ms_s) = std::env::var("SA_TEST_PLUGIN_PAUSE_READ_MS") {
+                        if let Ok(ms) = ms_s.parse::<u64>() {
+                            tokio::time::sleep(Duration::from_millis(ms)).await;
+                        }
+                    }
                     if std::env::var("SA_TEST_PLUGIN_EMIT_ON_INIT").ok().as_deref() == Some("1") {
                         let rt_bg = rt.clone();
                         tokio::spawn(async move {
@@ -181,6 +188,9 @@ async fn main() {
                     }
                 }
                 methods::EXIT => {
+                    if let Some(p) = rt.lock_file.lock().unwrap().take() {
+                        let _ = std::fs::remove_file(p);
+                    }
                     std::process::exit(0);
                 }
                 _ => {}
@@ -195,6 +205,33 @@ async fn handle_request(rt: Arc<PluginRuntime>, req: JsonRpcRequest) {
 
     match req.method.as_str() {
         methods::INITIALIZE => {
+            if std::env::var("SA_TEST_PLUGIN_LOCK_DATA_DIR")
+                .ok()
+                .as_deref()
+                == Some("1")
+            {
+                if let Some(data_dir) = params.get("data_dir").and_then(Value::as_str) {
+                    let lock_path = std::path::PathBuf::from(data_dir).join("exclusive.lock");
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&lock_path)
+                    {
+                        Ok(_) => {
+                            *rt.lock_file.lock().unwrap() = Some(lock_path);
+                        }
+                        Err(e) => {
+                            rt.reply_err(
+                                id,
+                                error_code::INTERNAL_ERROR,
+                                format!("exclusive data_dir lock busy: {e}"),
+                            )
+                            .await;
+                            return;
+                        }
+                    }
+                }
+            }
             let protocol =
                 std::env::var("SA_TEST_PLUGIN_PROTOCOL").unwrap_or_else(|_| "1.0".into());
             let mut caps = json!({
@@ -223,6 +260,9 @@ async fn handle_request(rt: Arc<PluginRuntime>, req: JsonRpcRequest) {
             rt.reply_ok(id, json!({})).await;
         }
         methods::SHUTDOWN => {
+            if let Some(p) = rt.lock_file.lock().unwrap().take() {
+                let _ = std::fs::remove_file(p);
+            }
             rt.reply_ok(id, Value::Null).await;
         }
         methods::HOOK_RUN => {

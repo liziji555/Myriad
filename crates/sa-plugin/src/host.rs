@@ -93,6 +93,8 @@ struct RunningPlugin {
     instance_id: u64,
     active: Arc<AtomicBool>,
     version: String,
+    plugin_dir: PathBuf,
+    plugin_config: BTreeMap<String, Value>,
     manifest: PluginManifest,
     /// 按能力名映射到实际运行的进程（同 `command` 共享同一 `Arc<PluginProcess>`，符合 02 §6）。
     processes: BTreeMap<String, Arc<PluginProcess>>,
@@ -284,21 +286,19 @@ impl PluginHost {
             {
                 Ok(st) => results.push(st),
                 Err(err) => {
-                    let st = self
-                        .inner
-                        .statuses
-                        .lock()
-                        .unwrap()
-                        .get(&item.name)
-                        .cloned()
-                        .unwrap_or(PluginStatus {
-                            name: item.name.clone(),
-                            version: item.version.clone(),
-                            state: PluginState::Failed,
-                            capabilities: vec![],
-                            detail: err.to_string(),
-                        });
-                    results.push(st);
+                    // 快照应用失败时必须如实汇报被请求版本的失败详情，
+                    // 不得复用仍在运行的旧版本 Running 状态把快照失败隐藏掉。
+                    let state = match &err {
+                        PluginError::Incompatible(_) => PluginState::Incompatible,
+                        _ => PluginState::Failed,
+                    };
+                    results.push(PluginStatus {
+                        name: item.name.clone(),
+                        version: item.version.clone(),
+                        state,
+                        capabilities: vec![],
+                        detail: err.to_string(),
+                    });
                 }
             }
         }
@@ -446,13 +446,103 @@ impl PluginHost {
             .map(|p| p.config.clone())
             .or_else(|| disk_entry.map(|p| p.config.clone()))
             .unwrap_or_default();
+
+        // 全部前置校验已通过：若存在旧运行实例，先保留其回滚快照并优雅停机释放共享 data/ 目录（支持独占存储锁），
+        // 若新版本启动/握手失败再自动重启旧实例回滚。
+        let rollback = {
+            let previous = {
+                let mut running = self.inner.running.lock().unwrap();
+                running.remove(name).inspect(|old| {
+                    old.active.store(false, Ordering::SeqCst);
+                })
+            };
+            if let Some(old) = previous {
+                old.undo.lock().unwrap().unwind(&self.inner.registry);
+                for proc in &old.unique_processes {
+                    proc.shutdown().await;
+                }
+                Some((old.version, old.plugin_dir, old.manifest, old.plugin_config))
+            } else {
+                None
+            }
+        };
+
+        let st = match self
+            .spawn_and_register_plugin(name, &ver, &plugin_dir, &data_dir, &manifest, &plugin_cfg)
+            .await
+        {
+            Ok(st) => st,
+            Err(err) => {
+                if let Some((old_ver, old_dir, old_manifest, old_cfg)) = rollback {
+                    if let Ok(restored) = self
+                        .spawn_and_register_plugin(
+                            name,
+                            &old_ver,
+                            &old_dir,
+                            &data_dir,
+                            &old_manifest,
+                            &old_cfg,
+                        )
+                        .await
+                    {
+                        self.set_status(restored);
+                        return Err(err);
+                    }
+                }
+                let state = match &err {
+                    PluginError::Incompatible(_) => PluginState::Incompatible,
+                    _ => PluginState::Failed,
+                };
+                self.set_status(PluginStatus {
+                    name: name.to_string(),
+                    version: ver,
+                    state,
+                    capabilities: vec![],
+                    detail: err.to_string(),
+                });
+                return Err(err);
+            }
+        };
+
+        if persist_lock {
+            let mut lock = load_lock(&self.inner.plugins_dir)?;
+            if let Some(entry) = lock.plugin.iter_mut().find(|p| p.name == name) {
+                entry.version = ver.clone();
+                entry.source = resolved_source;
+                entry.sha256 = resolved_sha256;
+                entry.enabled = true;
+            } else {
+                lock.plugin.push(LockedPlugin {
+                    name: name.to_string(),
+                    version: ver.clone(),
+                    source: resolved_source,
+                    sha256: resolved_sha256,
+                    enabled: true,
+                    config: plugin_cfg,
+                });
+            }
+            save_lock(&self.inner.plugins_dir, &lock)?;
+        }
+
+        self.set_status(st.clone());
+        Ok(st)
+    }
+
+    /// 启动并握手单个插件的全部进程型能力，随后登记纯数据资产、协商能力与运行表项。
+    async fn spawn_and_register_plugin(
+        &self,
+        name: &str,
+        ver: &str,
+        plugin_dir: &Path,
+        data_dir: &Path,
+        manifest: &PluginManifest,
+        plugin_cfg: &BTreeMap<String, Value>,
+    ) -> Result<PluginStatus> {
         let instance_id = self.inner.next_instance_id.fetch_add(1, Ordering::Relaxed);
         let active = Arc::new(AtomicBool::new(true));
         let undo = Arc::new(Mutex::new(UndoTable::default()));
 
         // 1. 收集进程型能力入口并按相同 command 去重（02 第 6 节：同 command 共享同一子进程）
-        // 在全部新进程握手成功之前，不停止正在运行的旧版本，也不写入全局注册表的钩子/观察器/资产，
-        // 确保版本切换失败时旧实例完整保留。
         let mut cap_commands: Vec<(&'static str, Vec<String>)> = Vec::new();
         if let Some(ep) = &manifest.provides.hooks {
             if let Some(cmd) = &ep.command {
@@ -493,7 +583,7 @@ impl PluginHost {
             instance_id,
             active: active.clone(),
             plugin_name: name.to_string(),
-            plugin_version: ver.clone(),
+            plugin_version: ver.to_string(),
             plugin_config: plugin_cfg.clone(),
             undo: undo.clone(),
         });
@@ -520,10 +610,10 @@ impl PluginHost {
                     extra_env: self.inner.config.extra_env.clone(),
                 };
                 match PluginProcess::spawn_and_handshake(
-                    &plugin_dir,
-                    &data_dir,
+                    plugin_dir,
+                    data_dir,
                     &cmd,
-                    &manifest,
+                    manifest,
                     plugin_cfg.clone(),
                     proc_cfg,
                     callbacks.clone(),
@@ -536,7 +626,6 @@ impl PluginHost {
                         p
                     }
                     Err(err) => {
-                        // 启动或握手失败：只回滚本次新实例，不影响仍在运行的旧实例。
                         {
                             let mut u = undo.lock().unwrap();
                             active.store(false, Ordering::SeqCst);
@@ -545,25 +634,11 @@ impl PluginHost {
                         for p in &unique_processes {
                             p.shutdown().await;
                         }
-                        if !already_running {
-                            let state = match &err {
-                                PluginError::Incompatible(_) => PluginState::Incompatible,
-                                _ => PluginState::Failed,
-                            };
-                            self.set_status(PluginStatus {
-                                name: name.to_string(),
-                                version: ver,
-                                state,
-                                capabilities: vec![],
-                                detail: err.to_string(),
-                            });
-                        }
                         return Err(err);
                     }
                 }
             };
 
-            // 合并协商后的能力（仅认双方都声明的能力）
             let caps = &proc.initialize_result().capabilities;
             if cap_name == "hook" {
                 if let Some(h) = &caps.hook {
@@ -581,17 +656,7 @@ impl PluginHost {
             processes.insert(cap_name.to_string(), proc);
         }
 
-        // 2. 提交切换：先卸载旧运行实例的注册项（若有），再登记新实例的纯数据资产与协商能力
-        let previous = {
-            let mut running = self.inner.running.lock().unwrap();
-            running.remove(name).inspect(|old| {
-                old.active.store(false, Ordering::SeqCst);
-            })
-        };
-        if let Some(old) = &previous {
-            old.undo.lock().unwrap().unwind(&self.inner.registry);
-        }
-
+        // 2. 登记纯数据资产与协商通过的能力
         let mut cap_labels = Vec::new();
         {
             let mut u = undo.lock().unwrap();
@@ -668,8 +733,10 @@ impl PluginHost {
                 RunningPlugin {
                     instance_id,
                     active,
-                    version: ver.clone(),
-                    manifest,
+                    version: ver.to_string(),
+                    plugin_dir: plugin_dir.to_path_buf(),
+                    plugin_config: plugin_cfg.clone(),
+                    manifest: manifest.clone(),
                     processes,
                     unique_processes,
                     negotiated,
@@ -678,41 +745,13 @@ impl PluginHost {
             );
         }
 
-        if let Some(old) = previous {
-            for proc in &old.unique_processes {
-                proc.shutdown().await;
-            }
-        }
-
-        if persist_lock {
-            let mut lock = load_lock(&self.inner.plugins_dir)?;
-            if let Some(entry) = lock.plugin.iter_mut().find(|p| p.name == name) {
-                entry.version = ver.clone();
-                entry.source = resolved_source;
-                entry.sha256 = resolved_sha256;
-                entry.enabled = true;
-            } else {
-                lock.plugin.push(LockedPlugin {
-                    name: name.to_string(),
-                    version: ver.clone(),
-                    source: resolved_source,
-                    sha256: resolved_sha256,
-                    enabled: true,
-                    config: plugin_cfg,
-                });
-            }
-            save_lock(&self.inner.plugins_dir, &lock)?;
-        }
-
-        let st = PluginStatus {
+        Ok(PluginStatus {
             name: name.to_string(),
-            version: ver,
+            version: ver.to_string(),
             state: PluginState::Running,
             capabilities: cap_labels,
             detail: "运行中".into(),
-        };
-        self.set_status(st.clone());
-        Ok(st)
+        })
     }
 
     /// 停用插件：按 LIFO 倒序执行撤销表（彻底撤销该插件注册的钩子、观察器、工具、卡片和数据资产），

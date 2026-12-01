@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
+use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -37,12 +37,11 @@ use tokio_util::sync::CancellationToken;
 /// 每个插件在内存中保留的 stderr 日志最大行数。
 pub const MAX_STDERR_LOG_LINES: usize = 500;
 const MAX_STDERR_LINE_BYTES: usize = 4096;
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const GRACEFUL_EXIT_WAIT: Duration = Duration::from_secs(2);
-const CANCEL_NOTICE_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
-const EXIT_NOTICE_WRITE_TIMEOUT: Duration = Duration::from_millis(200);
-const HOST_REPLY_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const HARD_STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const CANCEL_REPLY_GRACE: Duration = Duration::from_millis(200);
+const WRITER_QUEUE_CAPACITY: usize = 256;
 
 /// 插件主动调用宿主服务的回调接口（02 第 4.6、4.7 节）。
 #[async_trait]
@@ -169,6 +168,15 @@ pub fn default_host_capabilities(trace_read: bool) -> HostCapabilities {
     }
 }
 
+struct WriteJob {
+    bytes: Vec<u8>,
+    /// 若调用方在 writer 开始发送前已取消或超时，跳过本帧不发送。
+    skip_if_unstarted: Arc<AtomicBool>,
+    /// writer 开始实际写本帧时置为 true；调用方据此决定是否追加 `$/cancel`。
+    started: Arc<AtomicBool>,
+    done_tx: Option<oneshot::Sender<Result<()>>>,
+}
+
 struct PendingCall {
     reply_tx: oneshot::Sender<Result<Value>>,
     progress_tx: Option<mpsc::UnboundedSender<Value>>,
@@ -176,8 +184,8 @@ struct PendingCall {
 
 struct SharedState {
     plugin_name: String,
-    stdin: AsyncMutex<ChildStdin>,
-    /// 若某次 stdin 写入因超时或取消被中途打断，标记为已损坏，禁止后续消息拼接到半截 JSON 帧上。
+    writer_tx: mpsc::Sender<WriteJob>,
+    /// 仅当独立写入任务触发硬超时或底层管道写错时置 true（调用方取消不会破坏整帧边界）。
     stdin_broken: AtomicBool,
     pending: Mutex<HashMap<JsonRpcId, PendingCall>>,
     next_id: AtomicI64,
@@ -194,6 +202,7 @@ pub struct PluginProcess {
     initialize_result: InitializeResult,
     tree: AsyncMutex<Tree>,
     stop_token: CancellationToken,
+    writer_task: Mutex<Option<JoinHandle<()>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
     stderr_task: Mutex<Option<JoinHandle<()>>>,
     heartbeat_task: Mutex<Option<JoinHandle<()>>>,
@@ -275,9 +284,11 @@ impl PluginProcess {
             tc.read = trace_read;
         }
 
+        let (writer_tx, mut write_rx) = mpsc::channel::<WriteJob>(WRITER_QUEUE_CAPACITY);
+
         let shared = Arc::new(SharedState {
             plugin_name: manifest.plugin.name.clone(),
-            stdin: AsyncMutex::new(stdin),
+            writer_tx,
             stdin_broken: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
@@ -289,6 +300,60 @@ impl PluginProcess {
         });
 
         let stop_token = CancellationToken::new();
+
+        // 0. 独立 stdin 写入任务：一旦开始写一帧便独立于调用方取消令牌，在硬超时内保证整帧完整发出；
+        //    未开始写的已取消请求直接跳过；仅当底层写错或超过硬超时时关闭通道并上报不健康。
+        let shared_writer = shared.clone();
+        let cb_writer = callbacks.clone();
+        let writer_stop = stop_token.clone();
+        let writer_task = tokio::spawn(async move {
+            let mut stdin = stdin;
+            loop {
+                let maybe_job = tokio::select! {
+                    _ = writer_stop.cancelled() => None,
+                    j = write_rx.recv() => j,
+                };
+                let Some(mut job) = maybe_job else {
+                    break;
+                };
+                if job.skip_if_unstarted.load(Ordering::SeqCst) {
+                    continue;
+                }
+                job.started.store(true, Ordering::SeqCst);
+                let write_res = tokio::select! {
+                    _ = writer_stop.cancelled() => {
+                        Err(PluginError::Process("插件写入任务已关闭".into()))
+                    }
+                    res = tokio::time::timeout(HARD_STDIN_WRITE_TIMEOUT, async {
+                        stdin.write_all(&job.bytes).await?;
+                        stdin.flush().await
+                    }) => {
+                        match res {
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(e)) => Err(PluginError::Process(format!("写入插件 stdin 失败：{e}"))),
+                            Err(_) => Err(PluginError::Timeout("插件 stdin 持续阻塞超过硬超时上限".into())),
+                        }
+                    }
+                };
+                let fatal = write_res.is_err();
+                if let Some(tx) = job.done_tx.take() {
+                    let _ = tx.send(write_res);
+                }
+                if fatal {
+                    shared_writer.stdin_broken.store(true, Ordering::SeqCst);
+                    drop(stdin);
+                    if !shared_writer.shutting_down.load(Ordering::SeqCst) {
+                        cb_writer
+                            .on_unhealthy(
+                                &shared_writer.plugin_name,
+                                "插件 stdin 写入通道阻塞或中断".into(),
+                            )
+                            .await;
+                    }
+                    break;
+                }
+            }
+        });
 
         // 1. stderr 日志收集任务
         let stderr_task = stderr.map(|err_pipe| {
@@ -361,16 +426,19 @@ impl PluginProcess {
             }
         });
 
-        let cleanup_spawn =
-            |tree: &mut Tree, reader: &JoinHandle<()>, stderr: &Option<JoinHandle<()>>| {
-                shared.shutting_down.store(true, Ordering::SeqCst);
-                stop_token.cancel();
-                reader.abort();
-                if let Some(h) = stderr {
-                    h.abort();
-                }
-                tree.kill();
-            };
+        let cleanup_spawn = |tree: &mut Tree,
+                             writer: &JoinHandle<()>,
+                             reader: &JoinHandle<()>,
+                             stderr: &Option<JoinHandle<()>>| {
+            shared.shutting_down.store(true, Ordering::SeqCst);
+            stop_token.cancel();
+            writer.abort();
+            reader.abort();
+            if let Some(h) = stderr {
+                h.abort();
+            }
+            tree.kill();
+        };
 
         // 3. 发送 initialize 并等待握手响应（10 秒超时）
         let init_params = InitializeParams {
@@ -393,11 +461,11 @@ impl PluginProcess {
         {
             Ok(v) => v,
             Err(PluginError::Timeout(msg)) => {
-                cleanup_spawn(&mut tree, &reader_task, &stderr_task);
+                cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
                 return Err(PluginError::HandshakeTimeout(msg));
             }
             Err(err) => {
-                cleanup_spawn(&mut tree, &reader_task, &stderr_task);
+                cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
                 return Err(err);
             }
         };
@@ -405,7 +473,7 @@ impl PluginProcess {
         let init_result: InitializeResult = match serde_json::from_value(init_val) {
             Ok(r) => r,
             Err(e) => {
-                cleanup_spawn(&mut tree, &reader_task, &stderr_task);
+                cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
                 return Err(PluginError::Incompatible(format!(
                     "插件 initialize 返回格式不合法：{e}"
                 )));
@@ -414,7 +482,7 @@ impl PluginProcess {
 
         // 4. 检查插件声明的协议主版本兼容性（02 第 3.1 节：主版本不同回 -32003 并标为不兼容）
         if !is_protocol_major_supported(&init_result.protocol) {
-            cleanup_spawn(&mut tree, &reader_task, &stderr_task);
+            cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
             return Err(PluginError::Incompatible(format!(
                 "插件协议版本「{}」与宿主主版本 {}.x 不兼容",
                 init_result.protocol, PLUGIN_PROTOCOL_MAJOR
@@ -430,7 +498,7 @@ impl PluginProcess {
         )
         .await
         {
-            cleanup_spawn(&mut tree, &reader_task, &stderr_task);
+            cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
             return Err(err);
         }
 
@@ -439,6 +507,7 @@ impl PluginProcess {
             initialize_result: init_result,
             tree: AsyncMutex::new(tree),
             stop_token,
+            writer_task: Mutex::new(Some(writer_task)),
             reader_task: Mutex::new(Some(reader_task)),
             stderr_task: Mutex::new(stderr_task),
             heartbeat_task: Mutex::new(None),
@@ -556,6 +625,7 @@ impl PluginProcess {
         if let Some(hb) = self.heartbeat_task.lock().unwrap().take() {
             hb.abort();
         }
+        let mut graceful_exit_sent = false;
         if !self.shared.stdin_broken.load(Ordering::SeqCst) {
             let shutdown_ok = send_call_raw(
                 &self.shared,
@@ -568,25 +638,21 @@ impl PluginProcess {
             .await
             .is_ok();
             if shutdown_ok && !self.shared.stdin_broken.load(Ordering::SeqCst) {
-                let _ = send_notification_raw(
-                    &self.shared,
-                    methods::EXIT,
-                    None,
-                    EXIT_NOTICE_WRITE_TIMEOUT,
-                )
-                .await;
+                graceful_exit_sent =
+                    enqueue_notification_best_effort(&self.shared, methods::EXIT, None).is_ok();
             }
         }
 
         let mut tree = self.tree.lock().await;
-        if self.shared.stdin_broken.load(Ordering::SeqCst) {
-            tree.kill();
-        } else {
+        if graceful_exit_sent && !self.shared.stdin_broken.load(Ordering::SeqCst) {
             let _ = tokio::time::timeout(GRACEFUL_EXIT_WAIT, tree.wait()).await;
-            // 即便主进程已退出，也顺手清理残留子进程（Unix 进程组 / Windows JobObject）。
-            tree.kill();
         }
+        // 即便主进程已退出，也顺手清理残留子进程（Unix 进程组 / Windows JobObject）。
+        tree.kill();
         self.stop_token.cancel();
+        if let Some(writer) = self.writer_task.lock().unwrap().take() {
+            writer.abort();
+        }
         if let Some(reader) = self.reader_task.lock().unwrap().take() {
             reader.abort();
         }
@@ -650,42 +716,7 @@ fn fail_all_pending(shared: &SharedState, reason: &str) {
     }
 }
 
-struct PartialWriteGuard<'a> {
-    broken: &'a AtomicBool,
-    armed: bool,
-}
-
-impl<'a> PartialWriteGuard<'a> {
-    fn arm(broken: &'a AtomicBool) -> Self {
-        Self {
-            broken,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for PartialWriteGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.broken.store(true, Ordering::SeqCst);
-        }
-    }
-}
-
-async fn write_json_line_deadline(
-    shared: &SharedState,
-    value: &Value,
-    deadline: Instant,
-) -> Result<()> {
-    if shared.stdin_broken.load(Ordering::SeqCst) {
-        return Err(PluginError::Process(
-            "插件 stdin 写入通道已损坏或超时中断".into(),
-        ));
-    }
+fn encode_json_line(shared: &SharedState, value: &Value) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(value)
         .map_err(|e| PluginError::Process(format!("序列化 JSON-RPC 消息失败：{e}")))?;
     if bytes.len() > shared.max_message_bytes {
@@ -696,39 +727,32 @@ async fn write_json_line_deadline(
         )));
     }
     bytes.push(b'\n');
-
-    let write_fut = async {
-        let mut stdin = shared.stdin.lock().await;
-        if shared.stdin_broken.load(Ordering::SeqCst) {
-            return Err(PluginError::Process(
-                "插件 stdin 写入通道已损坏或超时中断".into(),
-            ));
-        }
-        // 进入 write_all 后若因超时/取消被 drop，PartialWriteGuard 会将 stdin_broken 置 true，
-        // 避免后续请求拼接在半截 JSON 帧之后。
-        let mut guard = PartialWriteGuard::arm(&shared.stdin_broken);
-        stdin
-            .write_all(&bytes)
-            .await
-            .map_err(|e| PluginError::Process(format!("写入插件 stdin 失败：{e}")))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|e| PluginError::Process(format!("刷新插件 stdin 失败：{e}")))?;
-        guard.disarm();
-        Ok(())
-    };
-
-    tokio::time::timeout_at(deadline, write_fut)
-        .await
-        .map_err(|_| PluginError::Timeout("写入插件 stdin 超时（管道可能已阻塞）".into()))?
+    Ok(bytes)
 }
 
-async fn send_notification_raw(
+fn enqueue_frame_best_effort(shared: &SharedState, value: &Value) -> Result<()> {
+    if shared.stdin_broken.load(Ordering::SeqCst) {
+        return Err(PluginError::Process(
+            "插件 stdin 写入通道已损坏或已关闭".into(),
+        ));
+    }
+    let bytes = encode_json_line(shared, value)?;
+    let job = WriteJob {
+        bytes,
+        skip_if_unstarted: Arc::new(AtomicBool::new(false)),
+        started: Arc::new(AtomicBool::new(false)),
+        done_tx: None,
+    };
+    shared
+        .writer_tx
+        .try_send(job)
+        .map_err(|_| PluginError::Process("插件 stdin 发送队列已满或已关闭".into()))
+}
+
+fn enqueue_notification_best_effort(
     shared: &SharedState,
     method: &str,
     params: Option<Value>,
-    timeout: Duration,
 ) -> Result<()> {
     let notif = JsonRpcNotification {
         jsonrpc: JSONRPC_VERSION.into(),
@@ -737,7 +761,51 @@ async fn send_notification_raw(
     };
     let val = serde_json::to_value(&notif)
         .map_err(|e| PluginError::Process(format!("序列化通知失败：{e}")))?;
-    write_json_line_deadline(shared, &val, Instant::now() + timeout).await
+    enqueue_frame_best_effort(shared, &val)
+}
+
+async fn send_notification_raw(
+    shared: &SharedState,
+    method: &str,
+    params: Option<Value>,
+    timeout: Duration,
+) -> Result<()> {
+    if shared.stdin_broken.load(Ordering::SeqCst) {
+        return Err(PluginError::Process(
+            "插件 stdin 写入通道已损坏或已关闭".into(),
+        ));
+    }
+    let notif = JsonRpcNotification {
+        jsonrpc: JSONRPC_VERSION.into(),
+        method: method.into(),
+        params,
+    };
+    let val = serde_json::to_value(&notif)
+        .map_err(|e| PluginError::Process(format!("序列化通知失败：{e}")))?;
+    let bytes = encode_json_line(shared, &val)?;
+    let deadline = Instant::now() + timeout;
+    let skip = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let (done_tx, done_rx) = oneshot::channel();
+    let job = WriteJob {
+        bytes,
+        skip_if_unstarted: skip.clone(),
+        started,
+        done_tx: Some(done_tx),
+    };
+    tokio::time::timeout_at(deadline, shared.writer_tx.send(job))
+        .await
+        .map_err(|_| PluginError::Timeout(format!("发送通知 {method} 入队超时")))?
+        .map_err(|_| PluginError::Process("插件写入任务已关闭".into()))?;
+
+    match tokio::time::timeout_at(deadline, done_rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => Err(PluginError::Process("插件写入任务已关闭".into())),
+        Err(_) => {
+            skip.store(true, Ordering::SeqCst);
+            Err(PluginError::Timeout(format!("发送通知 {method} 超时")))
+        }
+    }
 }
 
 async fn send_call_raw(
@@ -782,17 +850,82 @@ async fn send_call_raw(
     };
     let req_val = serde_json::to_value(&req)
         .map_err(|e| PluginError::Process(format!("序列化请求失败：{e}")))?;
-
-    // 将写入与等待回复统一纳入同一 deadline，并响应取消，避免插件管道写满时永久阻塞。
-    let write_outcome = tokio::select! {
-        res = write_json_line_deadline(shared, &req_val, deadline) => res,
-        _ = cancel.cancelled() => Err(PluginError::Cancelled(format!("请求 {method} 在发送前已取消"))),
+    let bytes = match encode_json_line(shared, &req_val) {
+        Ok(b) => b,
+        Err(err) => {
+            shared.pending.lock().unwrap().remove(&req_id);
+            return Err(err);
+        }
     };
-    if let Err(err) = write_outcome {
+
+    let skip = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let (done_tx, done_rx) = oneshot::channel();
+    let job = WriteJob {
+        bytes,
+        skip_if_unstarted: skip.clone(),
+        started: started.clone(),
+        done_tx: Some(done_tx),
+    };
+
+    // 1. 将帧投递给独立写入任务（受同一 deadline 与 cancel 约束；未发出前取消不会产生半截帧）
+    let enqueue_res = tokio::select! {
+        res = tokio::time::timeout_at(deadline, shared.writer_tx.send(job)) => {
+            match res {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(_)) => Err(PluginError::Process("插件写入任务已关闭".into())),
+                Err(_) => Err(PluginError::Timeout(format!("请求 {method} 写入队列超时"))),
+            }
+        }
+        _ = cancel.cancelled() => {
+            Err(PluginError::Cancelled(format!("请求 {method} 已取消")))
+        }
+    };
+    if let Err(err) = enqueue_res {
         shared.pending.lock().unwrap().remove(&req_id);
         return Err(err);
     }
 
+    // 2. 等待写入任务写完本帧；若等待期间取消/超时：
+    //    - 尚未开始写 -> skip 生效，帧被直接跳过；
+    //    - 已经开始写 -> 写入任务会完整写完本帧不破坏 JSON 边界，此处追加 $/cancel 排在其后。
+    let write_done = tokio::select! {
+        res = tokio::time::timeout_at(deadline, done_rx) => {
+            match res {
+                Ok(Ok(Ok(()))) => Ok(()),
+                Ok(Ok(Err(e))) => Err(e),
+                Ok(Err(_)) => Err(PluginError::Process("插件写入任务已关闭".into())),
+                Err(_) => {
+                    skip.store(true, Ordering::SeqCst);
+                    if started.load(Ordering::SeqCst) {
+                        let _ = enqueue_notification_best_effort(
+                            shared,
+                            methods::CANCEL,
+                            Some(serde_json::to_value(CancelNotification { id: req_id.clone() }).unwrap()),
+                        );
+                    }
+                    Err(PluginError::Timeout(format!("请求 {method} 超过 {:?} 未响应", timeout)))
+                }
+            }
+        }
+        _ = cancel.cancelled() => {
+            skip.store(true, Ordering::SeqCst);
+            if started.load(Ordering::SeqCst) {
+                let _ = enqueue_notification_best_effort(
+                    shared,
+                    methods::CANCEL,
+                    Some(serde_json::to_value(CancelNotification { id: req_id.clone() }).unwrap()),
+                );
+            }
+            Err(PluginError::Cancelled(format!("请求 {method} 已取消")))
+        }
+    };
+    if let Err(err) = write_done {
+        shared.pending.lock().unwrap().remove(&req_id);
+        return Err(err);
+    }
+
+    // 3. 等待插件响应（复用同一 deadline）
     let timer = tokio::time::sleep_until(deadline);
     tokio::pin!(timer);
 
@@ -801,24 +934,22 @@ async fn send_call_raw(
             res.unwrap_or_else(|_| Err(PluginError::Process("插件未返回响应".into())))
         }
         _ = cancel.cancelled() => {
-            let _ = send_notification_raw(
+            let _ = enqueue_notification_best_effort(
                 shared,
                 methods::CANCEL,
                 Some(serde_json::to_value(CancelNotification { id: req_id.clone() }).unwrap()),
-                CANCEL_NOTICE_WRITE_TIMEOUT,
-            ).await;
+            );
             // 给插件短暂宽限发回 -32800，随后无论是否收到均按 Cancelled 返回。
             let _ = tokio::time::timeout(CANCEL_REPLY_GRACE, &mut reply_rx).await;
             shared.pending.lock().unwrap().remove(&req_id);
             Err(PluginError::Cancelled(format!("请求 {method} 已取消")))
         }
         _ = &mut timer => {
-            let _ = send_notification_raw(
+            let _ = enqueue_notification_best_effort(
                 shared,
                 methods::CANCEL,
                 Some(serde_json::to_value(CancelNotification { id: req_id.clone() }).unwrap()),
-                CANCEL_NOTICE_WRITE_TIMEOUT,
-            ).await;
+            );
             shared.pending.lock().unwrap().remove(&req_id);
             Err(PluginError::Timeout(format!("请求 {method} 超过 {:?} 未响应", timeout)))
         }
@@ -886,12 +1017,7 @@ async fn handle_incoming_line(
                 tokio::spawn(async move {
                     let resp = dispatch_incoming_request(&shared_bg, &cb_bg, req).await;
                     if let Ok(resp_val) = serde_json::to_value(&resp) {
-                        let _ = write_json_line_deadline(
-                            &shared_bg,
-                            &resp_val,
-                            Instant::now() + HOST_REPLY_WRITE_TIMEOUT,
-                        )
-                        .await;
+                        let _ = enqueue_frame_best_effort(&shared_bg, &resp_val);
                     }
                 });
             }

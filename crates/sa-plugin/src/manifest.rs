@@ -166,12 +166,30 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 /// 将源插件目录安全复制到目标目录：
-/// - 拒绝符号链接与路径穿越；
+/// - 拒绝符号链接（源目录内部文件及目标目录本身均不得为符号链接，防删改插件仓外目录）；
 /// - 拒绝源目录与目标目录相同或互相包含（防止原地重装误删源码包）；
 /// - 先拷贝至同级临时暂存目录，再原子替换目标目录，失败时不破坏原有版本目录。
 pub fn copy_plugin_dir(src: &Path, dst: &Path) -> Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(dst) {
+        if meta.file_type().is_symlink() {
+            return Err(PluginError::InvalidManifest(format!(
+                "安装目标路径不允许是符号链接：{}",
+                dst.display()
+            )));
+        }
+    }
+
     let src_abs = resolve_absolute_path(src)?;
-    let dst_abs = resolve_absolute_path(dst)?;
+    // 仅规范化目标父目录并保留最终路径分量，避免跟随末尾符号链接。
+    let dst_file_name = dst.file_name().ok_or_else(|| {
+        PluginError::InvalidManifest(format!("非法安装目标目录：{}", dst.display()))
+    })?;
+    let dst_parent_raw = dst.parent().ok_or_else(|| {
+        PluginError::InvalidManifest(format!("非法安装目标目录：{}", dst.display()))
+    })?;
+    let dst_parent_abs = resolve_absolute_path(dst_parent_raw)?;
+    let dst_abs = dst_parent_abs.join(dst_file_name);
+
     if src_abs == dst_abs || dst_abs.starts_with(&src_abs) || src_abs.starts_with(&dst_abs) {
         return Err(PluginError::InvalidManifest(format!(
             "安装源目录「{}」与目标目录「{}」不能相同或互相包含",
@@ -179,13 +197,23 @@ pub fn copy_plugin_dir(src: &Path, dst: &Path) -> Result<()> {
             dst_abs.display()
         )));
     }
+    if let Ok(dst_canon) = std::fs::canonicalize(dst) {
+        if src_abs == dst_canon
+            || dst_canon.starts_with(&src_abs)
+            || src_abs.starts_with(&dst_canon)
+        {
+            return Err(PluginError::InvalidManifest(format!(
+                "安装源目录「{}」与目标目录「{}」不能相同或互相包含",
+                src_abs.display(),
+                dst_canon.display()
+            )));
+        }
+    }
 
     let mut files = Vec::new();
     collect_regular_files(&src_abs, &src_abs, &mut files)?;
 
-    let parent = dst_abs.parent().ok_or_else(|| {
-        PluginError::InvalidManifest(format!("非法安装目标目录：{}", dst_abs.display()))
-    })?;
+    let parent = &dst_parent_abs;
     std::fs::create_dir_all(parent)?;
 
     let seq = LOCK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);

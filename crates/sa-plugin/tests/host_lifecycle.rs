@@ -838,3 +838,140 @@ async fn blocked_stdin_pipe_times_out_and_allows_prompt_shutdown() {
         .unwrap();
     assert!(!host.registry().has_any_for_plugin("blocked-plugin"));
 }
+
+#[tokio::test]
+async fn mid_write_cancellation_preserves_transport_when_plugin_resumes_reading() {
+    let tmp = TempDir::new().unwrap();
+    let src_dir = tmp.path().join("src-pause");
+    let plugins_dir = tmp.path().join("plugins");
+    write_plugin_source(&src_dir, "pause-plugin", "0.1.0", false, &[]);
+
+    let mut cfg = fast_host_config();
+    cfg.extra_env
+        .insert("SA_TEST_PLUGIN_PAUSE_READ_MS".into(), "350".into());
+    let host = PluginHost::new(&plugins_dir, cfg);
+    host.install_dir(&src_dir).await.unwrap();
+    host.enable("pause-plugin", None).await.unwrap();
+
+    // 在插件短暂暂停读取 stdin 期间发大载荷并中途取消
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        trigger.cancel();
+    });
+
+    let big_payload = "y".repeat(512 * 1024);
+    let err = host
+        .call_plugin(
+            "pause-plugin",
+            "hook",
+            methods::HOOK_RUN,
+            json!({
+                "event": "pre_tool_use",
+                "room": "r-pause",
+                "input": { "blob": big_payload }
+            }),
+            Duration::from_secs(5),
+            cancel,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::Cancelled(_)),
+        "expected Cancelled, got {err:?}"
+    );
+
+    // 插件恢复读取后，独立写入任务应把在途帧完整写完，后续正常调用必须继续成功！
+    let ok = host
+        .run_hooks(
+            hook_params(
+                HookEvent::PreToolUse,
+                "r-pause",
+                json!({ "action": "annotate" }),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.decision, HookDecision::Annotate);
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn exclusive_data_dir_upgrade_succeeds_and_snapshot_failure_is_reported() {
+    let tmp = TempDir::new().unwrap();
+    let src_v1 = tmp.path().join("src-ex-v1");
+    let src_v2 = tmp.path().join("src-ex-v2");
+    let plugins_dir = tmp.path().join("plugins");
+    write_plugin_source(&src_v1, "ex-plugin", "1.0.0", false, &[]);
+    write_plugin_source(&src_v2, "ex-plugin", "2.0.0", false, &[]);
+
+    let mut cfg = fast_host_config();
+    cfg.extra_env
+        .insert("SA_TEST_PLUGIN_LOCK_DATA_DIR".into(), "1".into());
+    let host = PluginHost::new(&plugins_dir, cfg);
+    host.install_dir(&src_v1).await.unwrap();
+    host.install_dir(&src_v2).await.unwrap();
+
+    // 1. 启用 1.0.0（持有 data/exclusive.lock）
+    let st1 = host.enable("ex-plugin", Some("1.0.0")).await.unwrap();
+    assert_eq!(st1.version, "1.0.0");
+
+    // 2. 在线升级到 2.0.0：宿主必须先停 1.0.0 释放锁再启 2.0.0，升级应直接成功
+    let st2 = host.enable("ex-plugin", Some("2.0.0")).await.unwrap();
+    assert_eq!(st2.version, "2.0.0");
+    assert_eq!(st2.state, PluginState::Running);
+
+    // 3. load_lock 传入请求缺失版本 3.0.0 的快照：返回结果必须如实报告 3.0.0 Failed，同时运行中的 2.0.0 保持在线
+    let snap = PluginsLock {
+        plugin: vec![LockedPlugin {
+            name: "ex-plugin".into(),
+            version: "3.0.0".into(),
+            source: "local".into(),
+            sha256: String::new(),
+            enabled: true,
+            config: BTreeMap::new(),
+        }],
+    };
+    let batch = host.load_lock(&snap).await;
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].version, "3.0.0");
+    assert_eq!(batch[0].state, PluginState::Failed);
+    let live = host
+        .status()
+        .into_iter()
+        .find(|s| s.name == "ex-plugin")
+        .unwrap();
+    assert_eq!(live.version, "2.0.0");
+    assert_eq!(live.state, PluginState::Running);
+
+    host.shutdown_all().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn symlink_destination_install_is_rejected_without_touching_target() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let external_checkout = tmp.path().join("external-checkout");
+    let src_dir = tmp.path().join("src-release");
+    let plugins_dir = tmp.path().join("plugins");
+
+    std::fs::create_dir_all(&external_checkout).unwrap();
+    std::fs::write(external_checkout.join("precious.txt"), "do-not-delete").unwrap();
+    write_plugin_source(&src_dir, "sym-plugin", "1.0.0", false, &[]);
+
+    let link_parent = plugins_dir.join("sym-plugin");
+    std::fs::create_dir_all(&link_parent).unwrap();
+    symlink(&external_checkout, link_parent.join("1.0.0")).unwrap();
+
+    let host = PluginHost::new(&plugins_dir, fast_host_config());
+    let err = host.install_dir(&src_dir).await.unwrap_err();
+    assert!(matches!(err, PluginError::InvalidManifest(_)));
+    assert_eq!(
+        std::fs::read_to_string(external_checkout.join("precious.txt")).unwrap(),
+        "do-not-delete"
+    );
+}
