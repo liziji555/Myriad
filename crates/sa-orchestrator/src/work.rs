@@ -1132,9 +1132,9 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         }
     };
 
-    let stopped = shared.works.stopped.lock().unwrap().contains(&task.id);
-    let halted = shared.works.halted.lock().unwrap().get(&task.id).cloned();
-    let (message_state, error, error_source) = match &end {
+    let mut stopped = shared.works.stopped.lock().unwrap().contains(&task.id);
+    let mut halted = shared.works.halted.lock().unwrap().get(&task.id).cloned();
+    let (mut message_state, mut error, error_source) = match &end {
         TurnEnd::Completed => (
             MessageState::Complete,
             None,
@@ -1289,6 +1289,18 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     } else {
         (None, vec![])
     };
+    // 若在验收命令审批或槽位准入等待期间收到停止/看门狗/关闭信号，必须按取消或中断收尾，
+    // 绝不允许绕过未执行的验收命令直接进入 Review。
+    if matches!(acceptance_run, Some(AcceptanceRun::Cancelled)) {
+        stopped = stopped || shared.works.stopped.lock().unwrap().contains(&task.id);
+        halted = halted.or_else(|| shared.works.halted.lock().unwrap().get(&task.id).cloned());
+        message_state = if stopped || halted.is_some() || !shared.shutdown.is_cancelled() {
+            MessageState::Cancelled
+        } else {
+            MessageState::Interrupted
+        };
+        error = None;
+    }
 
     let (engine, id, failure) = (shared.engine.clone(), draft.id.clone(), error.clone());
     let said = match db(move || engine.finish_message(&id, message_state, failure)).await {
@@ -1369,7 +1381,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     made_progress: false,
                 });
             }
-            None => {}
+            Some(AcceptanceRun::Cancelled) | None => {}
         }
         let check_failed = check_outcome
             .as_ref()
@@ -1589,6 +1601,7 @@ fn resolve_run_step_scope_and_checks(
 enum AcceptanceRun {
     Outcome(crate::observer::CheckOutcome),
     Denied { command: String },
+    Cancelled,
 }
 
 /// 从即将执行的验收命令所属步骤快照构造调度槽位，确保 `External` 或冲突范围的验收命令
@@ -1649,15 +1662,33 @@ async fn run_acceptance_checks(
         if check_slot.is_some() {
             release_slot(shared, task_id);
         }
-        let approved = observer
-            .request_approval(sa_kernel::ApprovalRequest {
-                call_id: &call_id,
-                tool: "shell",
-                title: &title,
-                input: &args,
-                reason: &format!("要执行步骤验收命令：{cmd}"),
-            })
-            .await;
+        let reason = format!("要执行步骤验收命令：{cmd}");
+        let asked = observer.request_approval(sa_kernel::ApprovalRequest {
+            call_id: &call_id,
+            tool: "shell",
+            title: &title,
+            input: &args,
+            reason: &reason,
+        });
+        let approved = tokio::select! {
+            ok = asked => ok,
+            _ = cancel.cancelled() => false,
+        };
+        if cancel.is_cancelled() || shared.shutdown.is_cancelled() {
+            observer
+                .tool_finished(&call_id, sa_kernel::StepEnd::Stopped, "验收命令被取消")
+                .await;
+            for rem_group in &groups[idx..] {
+                for sid in &rem_group.step_ids {
+                    statuses.push((
+                        sid.clone(),
+                        "pending".to_string(),
+                        rem_group.command.clone(),
+                    ));
+                }
+            }
+            return (Some(AcceptanceRun::Cancelled), statuses);
+        }
         if !approved {
             observer
                 .tool_finished(
@@ -1693,7 +1724,16 @@ async fn run_acceptance_checks(
                 observer
                     .tool_finished(&call_id, sa_kernel::StepEnd::Stopped, "验收命令准入被取消")
                     .await;
-                return (last_outcome.map(AcceptanceRun::Outcome), statuses);
+                for rem_group in &groups[idx..] {
+                    for sid in &rem_group.step_ids {
+                        statuses.push((
+                            sid.clone(),
+                            "pending".to_string(),
+                            rem_group.command.clone(),
+                        ));
+                    }
+                }
+                return (Some(AcceptanceRun::Cancelled), statuses);
             }
         }
         let mut check_ctx = ToolCtx::new(fence.clone());
