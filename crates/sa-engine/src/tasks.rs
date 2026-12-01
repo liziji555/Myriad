@@ -247,6 +247,7 @@ impl Engine {
                     ));
                 }
             } else {
+                let was_review = task.state == TaskState::Review;
                 check_move(task, TaskState::Open)?;
                 if let Some(owner) = owner {
                     let room = rooms::get(tx, &task.room_id)?
@@ -261,6 +262,19 @@ impl Engine {
                 }
                 task.state = TaskState::Open;
                 task.note = note.to_string();
+                // 验收被打回：把退回原因记进失败签名表（F-USER-REJECT）。
+                if was_review {
+                    let detail = if note.is_empty() {
+                        "用户退回验收"
+                    } else {
+                        note
+                    };
+                    let sig = crate::nodes::make_failure_signature(
+                        sa_protocol::FailureCode::UserReject,
+                        detail,
+                    );
+                    sa_store::nodes::record_signature(tx, &sig, now_ms())?;
+                }
                 // 人让它继续，就是同意它再花一份任务的额度。
                 let spent = sa_store::usage::task_cost(tx, &task.id)?;
                 tasks::set_spend_floor(tx, &task.id, spent)?;
@@ -409,6 +423,18 @@ impl Engine {
     ///
     /// 记录过程的那条消息由调用方另外用 [`Engine::finish_message`] 定稿。
     pub fn finish_run(&self, run_id: &RunId, outcome: RunOutcome) -> Result<Task> {
+        self.finish_run_with_node(run_id, outcome, None, &[])
+    }
+
+    /// 一次运行结束，并在同一事务内原子写入节点观察结论、失败签名、步骤验收状态与 `node.updated` 事件，
+    /// 避免运行已落盘而节点或步骤验收状态停留在半写状态。
+    pub fn finish_run_with_node(
+        &self,
+        run_id: &RunId,
+        outcome: RunOutcome,
+        node_finish: Option<(sa_protocol::NodeId, crate::NodeFinish)>,
+        step_checks: &[(String, String, String)],
+    ) -> Result<Task> {
         debug_assert!(outcome.state != RunState::Running);
         let now = now_ms();
         let (task, seq) = self.store.write(|tx| {
@@ -467,6 +493,16 @@ impl Engine {
                 }
             }
             let mut seq = save_task(tx, &mut task, now)?;
+            if !step_checks.is_empty() {
+                sa_store::nodes::upsert_step_checks(tx, &task.id, step_checks, now)?;
+            }
+            if let Some((node_id, finish)) = &node_finish {
+                if let Ok((_, node_seq)) =
+                    crate::nodes::finish_node_in_tx(tx, node_id, finish, now)?
+                {
+                    seq = node_seq;
+                }
+            }
             if let Some(report) = &outcome.report {
                 // 运行期间 Bot 被删了：交付卡照样要有，只是不再指向它。
                 let bot_id = match bots::get(tx, &run.bot_id)? {
@@ -525,6 +561,26 @@ impl Engine {
                     &to_json(&run),
                     now,
                 )?;
+                if let Some(mut node) = sa_store::nodes::by_source(
+                    tx,
+                    sa_protocol::NodeSourceKind::TaskRun,
+                    run.id.as_str(),
+                )? {
+                    if !node.state.is_finished() {
+                        node.state = sa_protocol::NodeState::Interrupted;
+                        node.verdict = Some(sa_protocol::NodeVerdict::Partial);
+                        node.verdict_note = "服务重启打断".into();
+                        node.ended_at = Some(now);
+                        sa_store::nodes::update(tx, &node)?;
+                        last = Some(events::append(
+                            tx,
+                            Some(&node.room_id),
+                            EventKind::NodeUpdated,
+                            &to_json(&node),
+                            now,
+                        )?);
+                    }
+                }
                 if let Some(mut task) = tasks::get(tx, &run.task_id)? {
                     if task.state == TaskState::Working {
                         task.state = TaskState::Open;
@@ -554,6 +610,62 @@ impl Engine {
                         last = Some(save_task(tx, &mut task, now)?);
                     }
                 }
+            }
+            // 兜底巡检：若有任务运行已经进入终态（或记录缺失），但对应的 task_run 节点还停留在活跃态，
+            // 启动恢复时一并补录为结束态，避免出现永远挂在 running 的孤儿节点。
+            for mut node in
+                sa_store::nodes::list_active_by_source_kind(tx, sa_protocol::NodeSourceKind::TaskRun)?
+            {
+                let run_id = RunId::from(node.source_id.clone());
+                let (state, verdict, note, ended_at) = match tasks::get_run(tx, &run_id)? {
+                    Some(run) if run.state == RunState::Running => continue,
+                    Some(run) => match run.state {
+                        RunState::Succeeded => (
+                            sa_protocol::NodeState::Succeeded,
+                            sa_protocol::NodeVerdict::Partial,
+                            "服务重启补录：运行已成功结束，但节点结论未落盘".to_string(),
+                            run.ended_at.unwrap_or(now),
+                        ),
+                        RunState::Failed => (
+                            sa_protocol::NodeState::Failed,
+                            sa_protocol::NodeVerdict::Failure,
+                            run.error
+                                .filter(|e| !e.trim().is_empty())
+                                .unwrap_or_else(|| "服务重启补录：运行失败".to_string()),
+                            run.ended_at.unwrap_or(now),
+                        ),
+                        RunState::Cancelled => (
+                            sa_protocol::NodeState::Cancelled,
+                            sa_protocol::NodeVerdict::Partial,
+                            "服务重启补录：运行已取消".to_string(),
+                            run.ended_at.unwrap_or(now),
+                        ),
+                        RunState::Interrupted | RunState::Running => (
+                            sa_protocol::NodeState::Interrupted,
+                            sa_protocol::NodeVerdict::Partial,
+                            "服务重启打断".to_string(),
+                            run.ended_at.unwrap_or(now),
+                        ),
+                    },
+                    None => (
+                        sa_protocol::NodeState::Interrupted,
+                        sa_protocol::NodeVerdict::Partial,
+                        "服务重启补录：未找到关联运行记录".to_string(),
+                        now,
+                    ),
+                };
+                node.state = state;
+                node.verdict = Some(verdict);
+                node.verdict_note = note;
+                node.ended_at = Some(ended_at);
+                sa_store::nodes::update(tx, &node)?;
+                last = Some(events::append(
+                    tx,
+                    Some(&node.room_id),
+                    EventKind::NodeUpdated,
+                    &to_json(&node),
+                    now,
+                )?);
             }
             Ok((running.len(), last))
         })?;

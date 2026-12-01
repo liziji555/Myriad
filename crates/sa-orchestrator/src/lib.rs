@@ -20,6 +20,7 @@ mod github;
 mod handoff;
 pub mod harness;
 mod manage_bots;
+pub mod observer;
 mod plan;
 mod project_docs;
 mod room;

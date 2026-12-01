@@ -10,6 +10,7 @@ mod desks;
 mod external;
 mod handoffs;
 mod messages;
+mod nodes;
 mod plans;
 mod queue;
 mod routines;
@@ -39,6 +40,7 @@ pub use handoffs::{
     MAX_HANDOFF_SUMMARY_CHARS,
 };
 pub use messages::UsageRecord;
+pub use nodes::{make_failure_signature, normalize_signature_detail, NewNode, NodeFinish};
 pub use plans::{
     format_plan_brief, next_plan_steps, step_status_label, PlanStepPatch, MAX_PLAN_REASON_CHARS,
     MAX_PLAN_STEPS, MAX_STEP_ID_CHARS, MAX_STEP_TEXT_CHARS,

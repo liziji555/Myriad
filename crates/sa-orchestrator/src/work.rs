@@ -251,6 +251,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         Ok(workdir) => workdir,
         Err(reason) => return block(shared, &task.id, reason).await,
     };
+    let run_base_ref = workdir::head_ref(&workdir).await.ok();
     let fence = match shared.settings.fence.within(Path::new(&workdir.path)) {
         Ok(fence) => fence,
         Err(error) => {
@@ -267,6 +268,96 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             return;
         }
     };
+    // 登记统一节点（01 第 1.2 节）：指回本次 task_run，并挂接计划中的当前步骤、重做链 retry_of 与运行起始快照。
+    let (engine, task_id, room_id, run_id_str, bot_id) = (
+        shared.engine.clone(),
+        task.id.clone(),
+        task.room_id.clone(),
+        run.id.to_string(),
+        bot.id.clone(),
+    );
+    let node_meta = db(move || {
+        let plan = engine.latest_plan(&task_id)?;
+        let initial_step_statuses: HashMap<String, sa_protocol::StepStatus> = plan
+            .as_ref()
+            .map(|p| p.steps.iter().map(|s| (s.id.clone(), s.status)).collect())
+            .unwrap_or_default();
+        let prior_nodes = engine.list_task_nodes(&task_id)?;
+        let last_unresolved_failure = prior_nodes
+            .iter()
+            .rev()
+            .filter(|n| n.state.is_finished())
+            .take_while(|n| n.verdict != Some(sa_protocol::NodeVerdict::Success))
+            .find(|n| {
+                matches!(n.verdict, Some(sa_protocol::NodeVerdict::Failure))
+                    || matches!(
+                        n.state,
+                        sa_protocol::NodeState::Failed | sa_protocol::NodeState::TimedOut
+                    )
+            });
+        let prior_unresolved_failure = last_unresolved_failure.is_some();
+        let saved_checks = engine.list_step_checks(&task_id)?;
+        let first_outstanding_check_step = plan.as_ref().and_then(|p| {
+            p.steps
+                .iter()
+                .find(|s| {
+                    let current_cmd = crate::observer::extract_executable_check(&s.check);
+                    match saved_checks.get(&s.id) {
+                        Some((status, saved_cmd)) => {
+                            matches!(status.as_str(), "failed" | "pending")
+                                || (status == "passed"
+                                    && current_cmd.as_deref().is_some_and(|c| c != saved_cmd))
+                        }
+                        None => false,
+                    }
+                })
+                .map(|s| s.id.clone())
+        });
+        let step_id = plan
+            .as_ref()
+            .and_then(|p| {
+                p.steps
+                    .iter()
+                    .find(|s| s.status == sa_protocol::StepStatus::Running)
+                    .or_else(|| sa_engine::next_plan_steps(p).into_iter().next())
+                    .map(|s| s.id.clone())
+            })
+            .or(first_outstanding_check_step)
+            .or_else(|| {
+                // 若此前有失败节点且尚未经后续成功节点消解（含中间夹杂取消/中断的续跑），承接该失败节点的 step_id。
+                last_unresolved_failure.and_then(|n| n.step_id.clone())
+            });
+        let retry_of = prior_nodes
+            .iter()
+            .rev()
+            .find(|n| n.step_id == step_id && n.state.is_finished())
+            .or(last_unresolved_failure)
+            .map(|n| n.id.clone());
+        let start_cost = engine
+            .task_spend(&task_id)
+            .map(|s| sa_engine::micros_to_cost(s.total))
+            .unwrap_or(0.0);
+        let node = engine.create_node(sa_engine::NewNode {
+            source_kind: sa_protocol::NodeSourceKind::TaskRun,
+            source_id: run_id_str,
+            room_id,
+            task_id: Some(task_id),
+            step_id: step_id.clone(),
+            bot_id,
+            version_id: String::new(),
+            retry_of,
+            state: sa_protocol::NodeState::Running,
+        })?;
+        Ok((
+            node.id,
+            step_id,
+            start_cost,
+            initial_step_statuses,
+            prior_unresolved_failure,
+        ))
+    })
+    .await
+    .ok();
 
     let pulse = Arc::new(AtomicI64::new(sa_engine::now_ms()));
     shared
@@ -285,6 +376,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         share: None,
         rule_scope: Some(task.id.to_string()),
         steps: Mutex::new(vec![]),
+        call_meta: Mutex::new(vec![]),
         saving: tokio::sync::Mutex::new(()),
         // 工作会话里没有「不说话」这回事，字直接显示。
         held: Mutex::new(None),
@@ -616,6 +708,97 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         ),
         TurnEnd::Failed(reason) => (MessageState::Failed, Some(reason.clone())),
     };
+    // 不管怎么结束的，目录里的改动都记下来：下一次运行、验收都从这里接着。
+    let (artifacts, full_cumulative_files) =
+        match workdir::commit_and_diff(&workdir, &task.title).await {
+            Ok(files) => {
+                let all_paths: Vec<String> = files.iter().map(|(path, _)| path.clone()).collect();
+                let mut artifacts = vec![];
+                if let Some(branch) = &workdir.branch {
+                    artifacts.push((ArtifactKind::Branch, branch.clone(), "任务分支".to_string()));
+                }
+                let extra = files.len().saturating_sub(MAX_FILE_ARTIFACTS);
+                artifacts.extend(
+                    files
+                        .into_iter()
+                        .take(MAX_FILE_ARTIFACTS)
+                        .map(|(path, label)| (ArtifactKind::File, path, label)),
+                );
+                if extra > 0 {
+                    tracing::info!(task = %task.id, "还有 {extra} 个改动的文件没有列进交付物");
+                }
+                (Some(artifacts), all_paths)
+            }
+            Err(error) => {
+                tracing::warn!(task = %task.id, "改动没能记下来：{error}");
+                (None, vec![])
+            }
+        };
+    // 观察器范围检查只看本次运行相对起点的完整改动列表（不截断、不继承前序运行的旧改动）。
+    let run_changed_files = match run_base_ref.as_deref() {
+        Some(base) => workdir::changed_files_since(&workdir, base)
+            .await
+            .unwrap_or(full_cumulative_files),
+        None => full_cumulative_files,
+    };
+
+    // 拉取本轮实际执行步骤的范围（touches）与可执行验收命令（check），用于客观检查与范围检查。
+    let (obs_touches, acceptance_checks, end_cost) =
+        if let Some((_, ref node_step_id, _, ref initial_statuses, prior_unresolved_failure)) =
+            node_meta
+        {
+            let (engine, task_id, step_id, init) = (
+                shared.engine.clone(),
+                task.id.clone(),
+                node_step_id.clone(),
+                initial_statuses.clone(),
+            );
+            db(move || {
+                let plan = engine.latest_plan(&task_id)?;
+                let saved_checks = engine.list_step_checks(&task_id)?;
+                let (touches, checks) = plan
+                    .map(|p| {
+                        resolve_run_step_scope_and_checks(
+                            &p,
+                            step_id.as_deref(),
+                            &init,
+                            &saved_checks,
+                            prior_unresolved_failure,
+                        )
+                    })
+                    .unwrap_or_default();
+                let spend = engine
+                    .task_spend(&task_id)
+                    .map(|s| sa_engine::micros_to_cost(s.total))
+                    .unwrap_or(0.0);
+                Ok((touches, checks, spend))
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            (vec![], vec![], 0.0)
+        };
+
+    // 决定是否应当执行步骤的客观验收命令：仅在正常完结（或已交 Done 结果）且未被停止时执行。
+    let reported_snapshot = reported.lock().unwrap().clone();
+    let should_run_checks = !stopped
+        && !shared.shutdown.is_cancelled()
+        && !acceptance_checks.is_empty()
+        && match message_state {
+            MessageState::Complete => reported_snapshot
+                .as_ref()
+                .is_none_or(|r| r.status == ReportStatus::Done),
+            MessageState::Interrupted | MessageState::Cancelled => false,
+            _ => reported_snapshot
+                .as_ref()
+                .is_some_and(|r| r.status == ReportStatus::Done),
+        };
+    let (acceptance_run, step_check_updates) = if should_run_checks {
+        run_acceptance_checks(&observer, &fence, cancel.clone(), &acceptance_checks).await
+    } else {
+        (None, vec![])
+    };
+
     let (engine, id, failure) = (shared.engine.clone(), draft.id.clone(), error.clone());
     let said = match db(move || engine.finish_message(&id, message_state, failure)).await {
         Ok(message) => message.content,
@@ -625,32 +808,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         }
     };
 
-    // 不管怎么结束的，目录里的改动都记下来：下一次运行、验收都从这里接着。
-    let artifacts = match workdir::commit_and_diff(&workdir, &task.title).await {
-        Ok(files) => {
-            let mut artifacts = vec![];
-            if let Some(branch) = &workdir.branch {
-                artifacts.push((ArtifactKind::Branch, branch.clone(), "任务分支".to_string()));
-            }
-            let extra = files.len().saturating_sub(MAX_FILE_ARTIFACTS);
-            artifacts.extend(
-                files
-                    .into_iter()
-                    .take(MAX_FILE_ARTIFACTS)
-                    .map(|(path, label)| (ArtifactKind::File, path, label)),
-            );
-            if extra > 0 {
-                tracing::info!(task = %task.id, "还有 {extra} 个改动的文件没有列进交付物");
-            }
-            Some(artifacts)
-        }
-        Err(error) => {
-            tracing::warn!(task = %task.id, "改动没能记下来：{error}");
-            None
-        }
-    };
-
-    let outcome = match message_state {
+    let mut outcome = match message_state {
         MessageState::Complete => {
             // 没有调用 report 就结束了：把它最后说的话当结果，交给人验收。
             let report = reported.lock().unwrap().take().unwrap_or_else(|| Report {
@@ -678,7 +836,9 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             task_state: Some(TaskState::Blocked),
             // 人点的停止优先：看门狗和人同时停它时，按人停的算。
             note: halted
+                .as_ref()
                 .filter(|_| !stopped)
+                .cloned()
                 .unwrap_or_else(|| STOPPED_NOTE.into()),
             artifacts,
         },
@@ -695,10 +855,331 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             },
         },
     };
+
+    // 在提交 finish_run 之前先算完观察器结论，并在同一数据库事务里原子提交 run + node + 签名。
+    let node_finish = if let Some((node_id, _, start_cost, _, _)) = node_meta {
+        let node_cost = (end_cost - start_cost).max(0.0);
+        let mut tool_calls = observer.observed_tool_calls();
+        let mut check_outcome = None;
+        let mut acceptance_denied = false;
+        match acceptance_run {
+            Some(AcceptanceRun::Outcome(c)) => check_outcome = Some(c),
+            Some(AcceptanceRun::Denied { command }) => {
+                acceptance_denied = true;
+                tool_calls.push(crate::observer::ObservedToolCall {
+                    tool: "shell".into(),
+                    input_key: crate::observer::canonical_arg_fingerprint(&format!(
+                        r#"{{"command":{}}}"#,
+                        serde_json::to_string(&command).unwrap_or_default()
+                    )),
+                    command,
+                    state: sa_protocol::StepState::Denied,
+                    output: "未获批准执行步骤验收命令".into(),
+                    made_progress: false,
+                });
+            }
+            None => {}
+        }
+        let check_failed = check_outcome
+            .as_ref()
+            .is_some_and(|c| c.timed_out || c.exit_code.is_some_and(|code| code != 0));
+        let obs = crate::observer::observe(&crate::observer::ObservationInput {
+            run_state: Some(outcome.state),
+            report_status: outcome.report.as_ref().map(|r| r.status),
+            error: outcome.error.clone(),
+            halt_reason: halted.filter(|_| !stopped),
+            user_reject_note: None,
+            check: check_outcome,
+            touches: obs_touches,
+            changed_files: run_changed_files,
+            tool_calls,
+            plugin_judgements: vec![],
+        });
+        // 客观验收命令失败或被拒时，不允许任务以成功态混进验收，统一按失败落盘。
+        if (check_failed || acceptance_denied) && outcome.state == RunState::Succeeded {
+            outcome.state = RunState::Failed;
+            outcome.report = None;
+            outcome.error = Some(obs.note.clone());
+            outcome.task_state = Some(TaskState::Blocked);
+            outcome.note = obs.note.clone();
+        }
+        let node_state = match outcome.state {
+            RunState::Succeeded => sa_protocol::NodeState::Succeeded,
+            RunState::Failed => {
+                if obs
+                    .signatures
+                    .iter()
+                    .any(|s| s.code == sa_protocol::FailureCode::Timeout)
+                {
+                    sa_protocol::NodeState::TimedOut
+                } else {
+                    sa_protocol::NodeState::Failed
+                }
+            }
+            RunState::Cancelled => sa_protocol::NodeState::Cancelled,
+            RunState::Interrupted => sa_protocol::NodeState::Interrupted,
+            RunState::Running => sa_protocol::NodeState::Failed,
+        };
+        let final_verdict = if acceptance_denied {
+            sa_protocol::NodeVerdict::Failure
+        } else {
+            obs.verdict
+        };
+        Some((
+            node_id,
+            sa_engine::NodeFinish {
+                state: node_state,
+                verdict: final_verdict,
+                verdict_note: obs.note,
+                signatures: obs.signatures,
+                cost: node_cost,
+                trajectory_path: String::new(),
+            },
+        ))
+    } else {
+        None
+    };
+
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
-    if let Err(error) = db(move || engine.finish_run(&run_id, outcome)).await {
+    if let Err(error) =
+        db(move || engine.finish_run_with_node(&run_id, outcome, node_finish, &step_check_updates))
+            .await
+    {
         tracing::error!(task = %task.id, "运行结果没记上：{error}");
     }
+}
+
+/// 同一轮内共用相同可执行验收命令的步骤分组：每条命令只审批并执行一次，结果回填给同组所有步骤。
+struct CheckGroup {
+    command: String,
+    timeout_secs: u64,
+    step_ids: Vec<String>,
+}
+
+/// 推算本次运行所涉及计划步骤的范围（touches）与去重分组后的可执行验收命令。
+/// - 验收命令选择：包含本轮新推进的步骤、先前持久化为 `failed`/`pending` 的步骤、验收命令被 `plan_update` 改写过的 `Done` 步骤，
+///   以及上次失败后从未跑过检查的 `Done` 步骤；仅当「上次已 `passed` 且命令原文一致且本轮未推进」时跳过重放。
+/// - 范围检查合并「本轮执行步骤 ∪ 本轮待修复/复验步骤」的 `touches`；只要其中任一步未限制 `touches`，就不强行报超范围。
+fn resolve_run_step_scope_and_checks(
+    plan: &sa_protocol::PlanRevision,
+    initial_step_id: Option<&str>,
+    initial_statuses: &HashMap<String, sa_protocol::StepStatus>,
+    saved_checks: &HashMap<String, (String, String)>,
+    prior_unresolved_failure: bool,
+) -> (Vec<String>, Vec<CheckGroup>) {
+    let mut executed: Vec<&sa_protocol::PlanStep> = vec![];
+    let mut progressed_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for step in &plan.steps {
+        let is_initial = initial_step_id == Some(step.id.as_str());
+        let prev_status = initial_statuses.get(&step.id).copied();
+        let progressed_this_run = match prev_status {
+            Some(prev) => prev != step.status,
+            None => matches!(
+                step.status,
+                sa_protocol::StepStatus::Running | sa_protocol::StepStatus::Done
+            ),
+        };
+        if progressed_this_run {
+            progressed_ids.insert(step.id.as_str());
+        }
+        if is_initial || progressed_this_run {
+            executed.push(step);
+        }
+    }
+    let mut check_steps: Vec<&sa_protocol::PlanStep> = vec![];
+    for step in &plan.steps {
+        let current_cmd = crate::observer::extract_executable_check(&step.check);
+        let saved = saved_checks.get(&step.id);
+        let command_changed = match (saved, current_cmd.as_deref()) {
+            (Some((_, saved_cmd)), Some(cmd)) => saved_cmd != cmd,
+            _ => false,
+        };
+        let in_executed = executed.iter().any(|s| s.id == step.id);
+        let progressed = progressed_ids.contains(step.id.as_str());
+        let already_passed_and_untouched =
+            matches!(saved, Some((s, _)) if s == "passed") && !progressed && !command_changed;
+        let outstanding = matches!(saved, Some((s, _)) if matches!(s.as_str(), "failed" | "pending"))
+            || (step.status == sa_protocol::StepStatus::Done && command_changed);
+        let unchecked_done_after_failure = prior_unresolved_failure
+            && step.status == sa_protocol::StepStatus::Done
+            && saved.is_none();
+        if (in_executed && !already_passed_and_untouched)
+            || outstanding
+            || unchecked_done_after_failure
+        {
+            check_steps.push(step);
+        }
+    }
+    // 多步重试修复时，本轮允许改动的范围应涵盖所有参与执行或待复验修复的步骤。
+    let mut scope_steps: Vec<&sa_protocol::PlanStep> = executed;
+    for step in &check_steps {
+        if !scope_steps.iter().any(|s| s.id == step.id) {
+            scope_steps.push(step);
+        }
+    }
+    let touches = if scope_steps.is_empty() || scope_steps.iter().any(|s| s.touches.is_empty()) {
+        vec![]
+    } else {
+        let mut union = vec![];
+        for step in &scope_steps {
+            for item in &step.touches {
+                if !union.contains(item) {
+                    union.push(item.clone());
+                }
+            }
+        }
+        union
+    };
+    let mut groups: Vec<CheckGroup> = vec![];
+    for step in &check_steps {
+        if let Some(cmd) = crate::observer::extract_executable_check(&step.check) {
+            if let Some(existing) = groups.iter_mut().find(|g| g.command == cmd) {
+                if !existing.step_ids.contains(&step.id) {
+                    existing.step_ids.push(step.id.clone());
+                }
+            } else {
+                let timeout_secs = step
+                    .budget
+                    .as_ref()
+                    .and_then(|b| b.minutes)
+                    .map(|m| u64::from(m).saturating_mul(60).clamp(10, 600))
+                    .unwrap_or(120);
+                groups.push(CheckGroup {
+                    command: cmd,
+                    timeout_secs,
+                    step_ids: vec![step.id.clone()],
+                });
+            }
+        }
+    }
+    (touches, groups)
+}
+
+enum AcceptanceRun {
+    Outcome(crate::observer::CheckOutcome),
+    Denied { command: String },
+}
+
+async fn run_acceptance_checks(
+    observer: &RoomObserver,
+    fence: &sa_tools::Fence,
+    cancel: CancellationToken,
+    groups: &[CheckGroup],
+) -> (Option<AcceptanceRun>, Vec<(String, String, String)>) {
+    use sa_kernel::Observer as _;
+    let mut last_outcome = None;
+    let mut statuses: Vec<(String, String, String)> = vec![];
+    for (idx, group) in groups.iter().enumerate() {
+        let cmd = &group.command;
+        let call_id = format!("observer_check:{idx}");
+        let args = serde_json::json!({
+            "command": cmd,
+            "timeout_secs": group.timeout_secs,
+        });
+        let args_json = args.to_string();
+        let title = format!("验收 {cmd}");
+        observer
+            .tool_started(&call_id, "shell", &title, &args_json)
+            .await;
+        let approved = observer
+            .request_approval(sa_kernel::ApprovalRequest {
+                call_id: &call_id,
+                tool: "shell",
+                title: &title,
+                input: &args,
+                reason: &format!("要执行步骤验收命令：{cmd}"),
+            })
+            .await;
+        if !approved {
+            observer
+                .tool_finished(
+                    &call_id,
+                    sa_kernel::StepEnd::Stopped,
+                    "未获批准执行验收命令",
+                )
+                .await;
+            for sid in &group.step_ids {
+                statuses.push((sid.clone(), "failed".to_string(), cmd.clone()));
+            }
+            for rem_group in &groups[idx + 1..] {
+                for sid in &rem_group.step_ids {
+                    statuses.push((
+                        sid.clone(),
+                        "pending".to_string(),
+                        rem_group.command.clone(),
+                    ));
+                }
+            }
+            return (
+                Some(AcceptanceRun::Denied {
+                    command: cmd.clone(),
+                }),
+                statuses,
+            );
+        }
+        let mut check_ctx = ToolCtx::new(fence.clone());
+        check_ctx.cancel = cancel.clone();
+        match sa_tools::ShellTool.call(args, &check_ctx).await {
+            Ok(out) => {
+                observer
+                    .tool_finished(&call_id, sa_kernel::StepEnd::Ok, &out)
+                    .await;
+                for sid in &group.step_ids {
+                    statuses.push((sid.clone(), "passed".to_string(), cmd.clone()));
+                }
+                last_outcome = Some(crate::observer::CheckOutcome {
+                    command: cmd.clone(),
+                    exit_code: Some(0),
+                    output: out,
+                    timed_out: false,
+                });
+            }
+            Err(err) => {
+                observer
+                    .tool_finished(&call_id, sa_kernel::StepEnd::Failed, &err.0)
+                    .await;
+                let timed_out = err.0.contains("还没结束，已经连同它启动的进程一起结束掉")
+                    || err.0.to_lowercase().contains("timed out");
+                let exit_code = if timed_out {
+                    None
+                } else {
+                    parse_shell_exit_code(&err.0).or(Some(1))
+                };
+                for sid in &group.step_ids {
+                    statuses.push((sid.clone(), "failed".to_string(), cmd.clone()));
+                }
+                for rem_group in &groups[idx + 1..] {
+                    for sid in &rem_group.step_ids {
+                        statuses.push((
+                            sid.clone(),
+                            "pending".to_string(),
+                            rem_group.command.clone(),
+                        ));
+                    }
+                }
+                return (
+                    Some(AcceptanceRun::Outcome(crate::observer::CheckOutcome {
+                        command: cmd.clone(),
+                        exit_code,
+                        output: err.0,
+                        timed_out,
+                    })),
+                    statuses,
+                );
+            }
+        }
+    }
+    (last_outcome.map(AcceptanceRun::Outcome), statuses)
+}
+
+fn parse_shell_exit_code(output: &str) -> Option<i32> {
+    let first = output.lines().next()?.trim();
+    let rest = first.strip_prefix("退出码 ")?;
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse::<i32>().ok()
 }
 
 /// 运行交了结果：任务按结果里说的往下走。

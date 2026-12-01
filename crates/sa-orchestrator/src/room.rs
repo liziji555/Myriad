@@ -867,6 +867,7 @@ async fn turn(
         share: share.clone(),
         rule_scope: None,
         steps: Mutex::new(vec![]),
+        call_meta: Mutex::new(vec![]),
         saving: tokio::sync::Mutex::new(()),
         held: Mutex::new(Some(String::new())),
         pulse: None,
@@ -2417,6 +2418,8 @@ pub(crate) struct RoomObserver {
     /// 不能让同一条命令在对话里（在人的工作目录里跑）也跟着免问，反过来也一样。
     pub rule_scope: Option<String>,
     pub steps: Mutex<Vec<ToolStep>>,
+    /// 与 `steps` 一一对应的内存调用指纹与命令标识（不落盘原始入参），供观察器判重与归类。
+    pub call_meta: Mutex<Vec<crate::observer::ObservedCallMeta>>,
     /// 一次只有一个在往库里写步骤。几个工具同时结束时，各自的快照要按先后落库，
     /// 不然旧的会盖掉新的，回复里就少了一步的结果。
     pub saving: tokio::sync::Mutex<()>,
@@ -2497,6 +2500,28 @@ impl RoomObserver {
             self.save_steps().await;
         }
     }
+
+    /// 导出供观察器分析的工具调用列表（自动排除观察器自身执行的验收命令，并携带原始参数规范化指纹）。
+    pub(crate) fn observed_tool_calls(&self) -> Vec<crate::observer::ObservedToolCall> {
+        let steps = self.steps.lock().unwrap();
+        let meta = self.call_meta.lock().unwrap();
+        steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| !step.id.starts_with("observer_check:"))
+            .map(|(idx, step)| {
+                let matched = meta
+                    .get(idx)
+                    .filter(|m| m.call_id == step.id && m.tool == step.tool)
+                    .or_else(|| {
+                        meta.iter()
+                            .rev()
+                            .find(|m| m.call_id == step.id && m.tool == step.tool)
+                    });
+                crate::observer::ObservedToolCall::from_tool_step_with_meta(step, matched)
+            })
+            .collect()
+    }
 }
 
 #[async_trait]
@@ -2536,6 +2561,15 @@ impl Observer for RoomObserver {
             approval: None,
             output: None,
         });
+        self.call_meta
+            .lock()
+            .unwrap()
+            .push(crate::observer::ObservedCallMeta {
+                call_id: call_id.to_string(),
+                tool: tool.to_string(),
+                input_key: crate::observer::canonical_arg_fingerprint(arguments),
+                command: crate::observer::extract_call_identity(tool, title, arguments),
+            });
         self.save_steps().await;
     }
 
