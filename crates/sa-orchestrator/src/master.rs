@@ -1297,7 +1297,7 @@ impl Tool for DeliverTool {
         true
     }
 
-    async fn call(&self, args: Value, ctx: &ToolCtx) -> Result<String, ToolError> {
+    async fn call(&self, args: Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         let task_id_raw = args
             .get("task_id")
             .and_then(|v| v.as_str())
@@ -1398,33 +1398,6 @@ impl Tool for DeliverTool {
         })
         .await
         .map_err(|e| ToolError(format!("交付失败：{e}")))?;
-
-        if !self
-            .shared
-            .plugins
-            .registry()
-            .hooks_for_event(sa_protocol::plugin::HookEvent::TaskEnd)
-            .is_empty()
-        {
-            let params = sa_protocol::plugin::HookRunParams {
-                event: sa_protocol::plugin::HookEvent::TaskEnd,
-                room: Some(self.room_id.to_string()),
-                bot: Some(self.bot_id.to_string()),
-                task: Some(task.id.to_string()),
-                node: None,
-                tool: None,
-                input: None,
-                output: Some(serde_json::json!({
-                    "state": task.state,
-                    "conclusion": conclusion,
-                })),
-            };
-            let _ = self
-                .shared
-                .plugins
-                .run_hooks(params, ctx.cancel.clone())
-                .await;
-        }
 
         let card_summary = msg
             .result_card

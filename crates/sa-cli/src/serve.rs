@@ -91,17 +91,8 @@ pub fn serve_until(
             let workdir = format!("工作目录：{}", app.workdir);
             app.engine
                 .audit(Audit::system("server.started", summary).detail(workdir));
-            // 上次退出时没做完的任务接着排队。
-            app.orchestrator.resume_tasks();
-            // 上次退出时还没有 Bot 接的话，现在接着回应。
-            match app.orchestrator.resume_rooms() {
-                Ok(0) => {}
-                Ok(rooms) => println!("上次退出时有 {rooms} 个房间里的话还没人接，现在接着回应。"),
-                Err(error) => tracing::warn!("检查上次没接的话时出错：{error}"),
-            }
-            app.orchestrator.start_watchdog();
-            app.orchestrator.start_routines();
-            // 启动已安装且启用的插件（plugins.lock，单个插件失败不影响核心启动）。
+            // 先加载并完成已启用插件的握手，再恢复房间/任务与后台调度器，
+            // 确保重启恢复的第一轮就会经过已安装的钩子等插件（单个插件失败不影响核心启动）。
             match app.orchestrator.plugin_host().load().await {
                 Ok(statuses) if !statuses.is_empty() => {
                     let running = statuses
@@ -113,6 +104,16 @@ pub fn serve_until(
                 Ok(_) => {}
                 Err(error) => tracing::warn!("加载 plugins.lock 失败（忽略继续启动）：{error}"),
             }
+            // 上次退出时没做完的任务接着排队。
+            app.orchestrator.resume_tasks();
+            // 上次退出时还没有 Bot 接的话，现在接着回应。
+            match app.orchestrator.resume_rooms() {
+                Ok(0) => {}
+                Ok(rooms) => println!("上次退出时有 {rooms} 个房间里的话还没人接，现在接着回应。"),
+                Err(error) => tracing::warn!("检查上次没接的话时出错：{error}"),
+            }
+            app.orchestrator.start_watchdog();
+            app.orchestrator.start_routines();
             // 外部 MCP 服务在后台连：连上了工具才出现，没连上不耽误别的。
             let mcp = app.mcp_specs();
             if !mcp.is_empty() {

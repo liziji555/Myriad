@@ -1,0 +1,583 @@
+//! P2-4 编排层插件钩子端到端回归测试：
+//! 1. `TaskEnd` 在真正进入终态（`accept_task` 验收通过、`cancel_task` 取消）时准确触发一次，
+//!    不在交付进入 Review 或重复交付时提前误触发，且 `annotate` 意见落盘到任务动态。
+//! 2. `NodeEnd` 返回 `block` 时不进入 Review，节点标失败并带反馈进入有界主控重试；
+//!    返回 `annotate` 时附注写入节点结论并正常进入 Review。
+//! 3. `NodeEnd` 钩子执行期间用户点击 `stop_task`，提交前对账取消态，绝不误交付进 Review。
+//! 4. `PlanUpdated` 返回 `block` 时保留已落盘计划，同时将钩子反馈回传给模型；
+//!    重启恢复时先完成 `plugin_host().load().await` 再 `resume_rooms()`，延迟握手的 `pre_tool_use` 钩子必生效。
+
+use sa_engine::Engine;
+use sa_llm::{MockProvider, MockReply};
+use sa_orchestrator::{ModelRouter, Orchestrator, ResolvedModel, Settings};
+use sa_protocol::{
+    CreateTaskRequest, MessageKind, MessageState, ModelTier, NodeState, NodeVerdict, RoomId,
+    Sender, TaskState,
+};
+use sa_store::Store;
+use sa_tools::Fence;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+struct FixedModels(Arc<MockProvider>);
+
+impl ModelRouter for FixedModels {
+    fn resolve(&self, tier: ModelTier) -> Result<ResolvedModel, String> {
+        Ok(ResolvedModel {
+            provider: self.0.clone(),
+            model: format!("mock-{}", tier.as_str()),
+            thinking: None,
+            context_window: None,
+        })
+    }
+}
+
+fn fake_hook_plugin_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_sa-fake-hook-plugin")
+}
+
+fn boot(
+    dir: &Path,
+    replies: Vec<MockReply>,
+) -> (Arc<Engine>, Arc<Orchestrator>, Arc<MockProvider>, RoomId) {
+    let data = dir.join("data");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let engine = Arc::new(Engine::new(Store::open(&data.join("state.db")).unwrap()).unwrap());
+    engine.ensure_defaults().unwrap();
+    engine.recover_interrupted().unwrap();
+    engine.recover_runs().unwrap();
+    let room = engine.list_rooms().unwrap().pop().unwrap();
+    let mock = Arc::new(MockProvider::scripted(replies));
+    let settings = Settings {
+        sessions_dir: data.join("sessions"),
+        fence: Fence::new(&work, std::slice::from_ref(&data)).unwrap(),
+        prompt: None,
+        max_steps: 6,
+        max_parallel_bots: 3,
+        max_parallel_harness: sa_orchestrator::DEFAULT_MAX_PARALLEL_HARNESS,
+        allow_private_network: false,
+        approval_timeout: Duration::from_secs(600),
+        work_dir: data.join("tasks"),
+        github: None,
+        budget: Default::default(),
+        watchdog: Default::default(),
+        routines: Default::default(),
+    };
+    let orchestrator = Arc::new(Orchestrator::new(
+        engine.clone(),
+        Arc::new(FixedModels(mock.clone())),
+        settings,
+    ));
+    (engine, orchestrator, mock, room.id)
+}
+
+fn write_hook_plugin_dir(
+    root: &Path,
+    name: &str,
+    events: &[&str],
+    extra_args: &[String],
+) -> PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cmd_parts = vec![fake_hook_plugin_bin().to_string()];
+    cmd_parts.push("--events".into());
+    cmd_parts.push(events.join(","));
+    cmd_parts.extend(extra_args.iter().cloned());
+    let cmd_toml = cmd_parts
+        .iter()
+        .map(|s| serde_json::to_string(s).unwrap())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let events_toml = events
+        .iter()
+        .map(|e| format!("\"{e}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let manifest = format!(
+        r#"[plugin]
+name = "{name}"
+version = "1.0.0"
+description = "测试用钩子插件"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+hooks = {{ command = [{cmd_toml}], events = [{events_toml}], priority = 50 }}
+"#
+    );
+    std::fs::write(dir.join("myriad-plugin.toml"), manifest).unwrap();
+    dir
+}
+
+fn read_hook_log(path: &Path) -> Vec<Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return vec![];
+    };
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect()
+}
+
+async fn wait_task_state(engine: &Engine, task_id: &sa_protocol::TaskId, expected: TaskState) {
+    for _ in 0..400 {
+        if engine.get_task(task_id).unwrap().state == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!(
+        "等待任务进入 {:?} 超时，当前状态 {:?}",
+        expected,
+        engine.get_task(task_id).unwrap().state
+    );
+}
+
+#[tokio::test]
+async fn task_end_fires_once_on_acceptance_and_cancel_not_on_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_file = dir.path().join("task_end.log");
+    let report = json!({ "status": "done", "summary": "实现完成" }).to_string();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("已提交验收。"),
+        ],
+    );
+
+    let plugin_src = write_hook_plugin_dir(
+        dir.path(),
+        "task-end-watcher",
+        &["task_end"],
+        &[
+            "--log".into(),
+            log_file.display().to_string(),
+            "--decision".into(),
+            "annotate".into(),
+            "--message".into(),
+            "已记录终态审计".into(),
+        ],
+    );
+    orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+    orch.plugin_host()
+        .enable("task-end-watcher", Some("1.0.0"))
+        .await
+        .unwrap();
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "验收钩子测试".into(),
+                scope: "验证 task_end 仅在终态触发".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Review).await;
+
+    // 仅进入待验收（Review）时不得提前触发 task_end。
+    assert!(
+        read_hook_log(&log_file).is_empty(),
+        "进入 Review 前不应触发 task_end"
+    );
+
+    // 验收通过（Review -> Done）后准确触发一次 task_end，且 annotate 意见写进时间线。
+    let accepted = orch.accept_task(&task.id).await.unwrap();
+    assert_eq!(accepted.state, TaskState::Done);
+    let entries = read_hook_log(&log_file);
+    assert_eq!(entries.len(), 1, "验收通过后应准确触发 1 次 task_end");
+    assert_eq!(entries[0]["event"], "task_end");
+    assert_eq!(entries[0]["output"]["state"], "done");
+    let messages = engine.list_messages(&room_id, None, 100).unwrap().messages;
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.content.contains("已记录终态审计")),
+        "task_end 的 annotate 意见应落盘到任务动态"
+    );
+
+    // 取消另一个任务（Open -> Cancelled）也应准确触发一次 task_end。
+    let task2 = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "取消钩子测试".into(),
+                scope: "验证 cancel_task 触发 task_end".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+    let cancelled = orch
+        .cancel_task(&task2.id, "不再需要".into())
+        .await
+        .unwrap();
+    assert_eq!(cancelled.state, TaskState::Cancelled);
+    let entries = read_hook_log(&log_file);
+    assert_eq!(entries.len(), 2, "取消任务后应累计触发 2 次 task_end");
+    assert_eq!(entries[1]["output"]["state"], "cancelled");
+
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn node_end_block_prevents_review_and_annotate_is_persisted() {
+    // 场景 1：node_end 返回 block → 禁止误入 Review，节点落盘为 Failed 并保留反馈文本。
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let report = json!({ "status": "done", "summary": "初版完成" }).to_string();
+        let (engine, orch, _mock, room_id) = boot(
+            dir.path(),
+            vec![
+                MockReply::tool_calls("", &[("call_report", "report", &report)]),
+                MockReply::text("完成初版。"),
+            ],
+        );
+        // 禁用自动重试以便精确断言单节点状态（否则主控会继续发起有界重试）。
+        orch.set_master_auto_retry(false);
+
+        let plugin_src = write_hook_plugin_dir(
+            dir.path(),
+            "node-end-blocker",
+            &["node_end"],
+            &[
+                "--decision".into(),
+                "block".into(),
+                "--message".into(),
+                "请先验证生成的产物哈希".into(),
+            ],
+        );
+        orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+        orch.plugin_host()
+            .enable("node-end-blocker", Some("1.0.0"))
+            .await
+            .unwrap();
+
+        let bot = engine.list_bots().unwrap().remove(0);
+        let task = orch
+            .create_task(
+                &room_id,
+                CreateTaskRequest {
+                    title: "node_end block 测试".into(),
+                    scope: "测试 node_end 要求继续".into(),
+                    acceptance: None,
+                    owner_bot_id: Some(bot.id),
+                },
+            )
+            .await
+            .unwrap();
+
+        wait_task_state(&engine, &task.id, TaskState::Blocked).await;
+        let nodes = engine.list_task_nodes(&task.id).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].state, NodeState::Failed);
+        assert_eq!(nodes[0].verdict, Some(NodeVerdict::Failure));
+        assert!(
+            nodes[0].verdict_note.contains("请先验证生成的产物哈希"),
+            "节点结论必须保留 node_end block 反馈：{}",
+            nodes[0].verdict_note
+        );
+        let messages = engine.list_messages(&room_id, None, 100).unwrap().messages;
+        assert!(
+            !messages.iter().any(|m| m.kind == MessageKind::Delivery),
+            "被 node_end block 拦截的节点不得发出交付卡"
+        );
+        orch.shutdown().await;
+    }
+
+    // 场景 2：node_end 返回 annotate → 附注写入节点结论，任务照常进入 Review。
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let report = json!({ "status": "done", "summary": "实现完成" }).to_string();
+        let (engine, orch, _mock, room_id) = boot(
+            dir.path(),
+            vec![
+                MockReply::tool_calls("", &[("call_report", "report", &report)]),
+                MockReply::text("完成。"),
+            ],
+        );
+        let plugin_src = write_hook_plugin_dir(
+            dir.path(),
+            "node-end-annotator",
+            &["node_end"],
+            &[
+                "--decision".into(),
+                "annotate".into(),
+                "--message".into(),
+                "静态检查通过".into(),
+            ],
+        );
+        orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+        orch.plugin_host()
+            .enable("node-end-annotator", Some("1.0.0"))
+            .await
+            .unwrap();
+
+        let bot = engine.list_bots().unwrap().remove(0);
+        let task = orch
+            .create_task(
+                &room_id,
+                CreateTaskRequest {
+                    title: "node_end annotate 测试".into(),
+                    scope: "测试 node_end 附注".into(),
+                    acceptance: None,
+                    owner_bot_id: Some(bot.id),
+                },
+            )
+            .await
+            .unwrap();
+        wait_task_state(&engine, &task.id, TaskState::Review).await;
+        let nodes = engine.list_task_nodes(&task.id).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert!(
+            nodes[0].verdict_note.contains("静态检查通过"),
+            "节点结论应保留 annotate 附注：{}",
+            nodes[0].verdict_note
+        );
+        orch.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn stop_task_during_slow_node_end_cancels_instead_of_delivering_to_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let signal_file = dir.path().join("node_end_entered.sig");
+    let report = json!({ "status": "done", "summary": "即将交付" }).to_string();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("做完了。"),
+        ],
+    );
+
+    let plugin_src = write_hook_plugin_dir(
+        dir.path(),
+        "slow-node-end",
+        &["node_end"],
+        &[
+            "--delay-hook-ms".into(),
+            "5000".into(),
+            "--signal".into(),
+            signal_file.display().to_string(),
+        ],
+    );
+    orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+    orch.plugin_host()
+        .enable("slow-node-end", Some("1.0.0"))
+        .await
+        .unwrap();
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "停止与慢 node_end 竞态测试".into(),
+                scope: "node_end 期间停止任务".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    // 等到插件真正进入 node_end 钩子执行。
+    let mut entered = false;
+    for _ in 0..400 {
+        if signal_file.exists() {
+            entered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(entered, "未等到 slow-node-end 插件收到 node_end");
+
+    // 此时任务仍在活跃运行表中：点击停止必须返回 true，并取消 node_end 与提交。
+    assert!(
+        orch.stop_task(&task.id),
+        "node_end 执行期间 stop_task 应返回 true"
+    );
+
+    wait_task_state(&engine, &task.id, TaskState::Blocked).await;
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(
+        nodes[0].state,
+        NodeState::Cancelled,
+        "被停止的任务节点必须记为 Cancelled，不能误交付"
+    );
+    let messages = engine.list_messages(&room_id, None, 100).unwrap().messages;
+    assert!(
+        !messages.iter().any(|m| m.kind == MessageKind::Delivery),
+        "已停止的任务绝不能发出交付卡或进入 Review"
+    );
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn plan_updated_hook_feedback_is_returned_and_resumed_turn_enforces_delayed_plugin_hook() {
+    // 场景 A：plan_updated 返回 block 时，已落盘计划保留，反馈通过工具结果传给模型。
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let plan_args = json!({
+            "reason": "新建计划",
+            "steps": [{
+                "id": "s1",
+                "goal": "修改配置",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["a.txt"],
+                "check": "检查通过",
+                "status": "running"
+            }]
+        })
+        .to_string();
+        let report = json!({ "status": "done", "summary": "已按反馈调整" }).to_string();
+        let (engine, orch, mock, room_id) = boot(
+            dir.path(),
+            vec![
+                MockReply::tool_calls("", &[("call_plan", "plan_update", &plan_args)]),
+                MockReply::tool_calls("", &[("call_report", "report", &report)]),
+                MockReply::text("收到计划钩子反馈。"),
+            ],
+        );
+
+        let plugin_src = write_hook_plugin_dir(
+            dir.path(),
+            "plan-reviewer",
+            &["plan_updated"],
+            &[
+                "--decision".into(),
+                "block".into(),
+                "--message".into(),
+                "缺少回滚检查步骤".into(),
+            ],
+        );
+        orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+        orch.plugin_host()
+            .enable("plan-reviewer", Some("1.0.0"))
+            .await
+            .unwrap();
+
+        let bot = engine.list_bots().unwrap().remove(0);
+        let task = orch
+            .create_task(
+                &room_id,
+                CreateTaskRequest {
+                    title: "plan_updated 反馈测试".into(),
+                    scope: "测试计划钩子反馈透传".into(),
+                    acceptance: None,
+                    owner_bot_id: Some(bot.id),
+                },
+            )
+            .await
+            .unwrap();
+        wait_task_state(&engine, &task.id, TaskState::Review).await;
+
+        // 计划仍落盘保留（不被回滚），且第二次请求模型时工具结果包含钩子反馈。
+        assert!(engine.latest_plan(&task.id).unwrap().is_some());
+        let seen = mock.requests();
+        assert!(seen.len() >= 2);
+        let second_req_json = format!("{:?}", seen[1]);
+        assert!(
+            second_req_json.contains("缺少回滚检查步骤"),
+            "plan_updated 钩子反馈应回传给模型：{second_req_json}"
+        );
+        orch.shutdown().await;
+    }
+
+    // 场景 B：重启恢复时先 load().await（含 300ms 延迟握手），再 resume_rooms()，
+    // 恢复轮次必须执行 pre_tool_use 插件钩子并拦截工具。
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let log_file = dir.path().join("resumed_pre_tool.log");
+        // 先安装并启用带 300ms 延迟握手的 pre_tool_use 插件，写入 plugins.lock，再关机模拟重启。
+        let room_id = {
+            let (engine, orch, _mock, room_id) = boot(dir.path(), vec![]);
+            let plugin_src = write_hook_plugin_dir(
+                dir.path(),
+                "delayed-guard",
+                &["pre_tool_use"],
+                &[
+                    "--delay-init-ms".into(),
+                    "300".into(),
+                    "--log".into(),
+                    log_file.display().to_string(),
+                    "--decision".into(),
+                    "block".into(),
+                    "--message".into(),
+                    "重启恢复轮次拦截了 list_dir".into(),
+                ],
+            );
+            orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+            orch.plugin_host()
+                .enable("delayed-guard", Some("1.0.0"))
+                .await
+                .unwrap();
+            // 留下一条尚未被 Bot 回复的用户消息（模拟进程崩溃前刚写入）。
+            engine
+                .post_user_message(&room_id, "重启后帮我看看目录")
+                .unwrap();
+            orch.shutdown().await;
+            room_id
+        };
+
+        // 模拟 `sa serve` 启动顺序：先等 plugin_host().load().await 完成，再 resume_rooms()。
+        let (engine2, orch2, mock2, _) = boot(
+            dir.path(),
+            vec![
+                MockReply::tool_calls("", &[("call_list", "list_dir", r#"{"path":"."}"#)]),
+                MockReply::text("目录检查被钩子拦下了。"),
+            ],
+        );
+        let statuses = orch2.plugin_host().load().await.unwrap();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].state, sa_plugin::PluginState::Running);
+        let resumed = orch2.resume_rooms().unwrap();
+        assert_eq!(resumed, 1);
+
+        // 等待 Bot 回复完成。
+        let mut replied = false;
+        for _ in 0..400 {
+            let msgs = engine2.list_messages(&room_id, None, 50).unwrap().messages;
+            if msgs.iter().any(|m| {
+                matches!(m.sender, Sender::Bot { .. })
+                    && m.state == MessageState::Complete
+                    && m.content.contains("目录检查被钩子拦下了")
+            }) {
+                replied = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(replied, "恢复后的房间轮次未完成回复");
+
+        let logged = read_hook_log(&log_file);
+        assert_eq!(
+            logged.len(),
+            1,
+            "延迟握手的 pre_tool_use 插件必须拦截重启恢复后的第一轮工具调用"
+        );
+        assert_eq!(logged[0]["event"], "pre_tool_use");
+        let seen = mock2.requests();
+        let second_req = format!("{:?}", seen[1]);
+        assert!(
+            second_req.contains("重启恢复轮次拦截了 list_dir"),
+            "拦截原因应传回给模型：{second_req}"
+        );
+        orch2.shutdown().await;
+    }
+}
