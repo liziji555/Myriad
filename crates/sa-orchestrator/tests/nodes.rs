@@ -331,3 +331,115 @@ async fn resumed_run_only_checks_its_own_changed_files_against_current_step_scop
     );
     orch.shutdown().await;
 }
+
+#[tokio::test]
+async fn failed_acceptance_check_is_rerun_on_resume_even_when_step_is_marked_done() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(not(windows))]
+    let check_cmd = "test -f passed.flag";
+    #[cfg(windows)]
+    let check_cmd = "cmd /c \"if not exist passed.flag exit /b 1\"";
+    let plan = json!({
+        "reason": "单步带验收命令",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "生成 passed.flag 并完成",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["passed.flag", "notes.txt"],
+                "check": check_cmd,
+                "status": "running"
+            }
+        ]
+    })
+    .to_string();
+    let mark_done = json!({
+        "reason": "Bot 自行标 Done",
+        "step_updates": [
+            { "id": "s1", "status": "done", "outcome": "声称已完成" }
+        ]
+    })
+    .to_string();
+    let write_notes = json!({ "path": "notes.txt", "content": "not ready yet\n" }).to_string();
+    let write_flag = json!({ "path": "passed.flag", "content": "ok\n" }).to_string();
+    let report_done = json!({ "status": "done", "summary": "已完成" }).to_string();
+
+    let replies = vec![
+        // Run 1：Bot 把 s1 标 Done 但没写 passed.flag -> 验收失败 -> Blocked
+        MockReply::tool_calls("", &[("r1_p1", "plan_update", &plan)]),
+        MockReply::tool_calls("", &[("r1_w1", "write", &write_notes)]),
+        MockReply::tool_calls("", &[("r1_p2", "plan_update", &mark_done)]),
+        MockReply::tool_calls("", &[("r1_rep", "report", &report_done)]),
+        MockReply::text("第一轮做完了。"),
+        // Run 2（续跑）：Bot 不改计划直接再报 Done，仍然没写 passed.flag -> 必须重跑验收并再次拦截
+        MockReply::tool_calls("", &[("r2_rep", "report", &report_done)]),
+        MockReply::text("第二轮做完了。"),
+        // Run 3（续跑）：补写 passed.flag 再报 Done -> 验收通过 -> Review
+        MockReply::tool_calls("", &[("r3_w1", "write", &write_flag)]),
+        MockReply::tool_calls("", &[("r3_rep", "report", &report_done)]),
+        MockReply::text("第三轮补齐了。"),
+    ];
+
+    let (engine, orch, _mock) = boot(dir.path(), replies);
+    let room = engine.list_rooms().unwrap().remove(0);
+    engine
+        .edit_room(
+            &room.id,
+            &UpdateRoomRequest {
+                permission: Some(PermissionMode::Full),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let bot = engine.list_bots().unwrap().remove(0);
+
+    let task = orch
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "续跑复验失败检查测试".into(),
+                scope: "验证步骤已标 Done 但验收失败后，续跑不可跳过检查直接进 Review".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Run 1 必须失败并进入 Blocked
+    wait_for_task_state(&engine, &task.id, TaskState::Blocked).await;
+    let nodes1 = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes1.len(), 1);
+    assert_eq!(nodes1[0].state, NodeState::Failed);
+
+    // Run 2 续跑：依然没满足验收条件，必须再次 Blocked（绝不能混进 Review）
+    orch.resume_task(&task.id, "再试一次".to_string(), None)
+        .await
+        .unwrap();
+    for _ in 0..300 {
+        let nodes = engine.list_task_nodes(&task.id).unwrap();
+        if nodes.len() >= 2 && nodes[1].state.is_finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    wait_for_task_state(&engine, &task.id, TaskState::Blocked).await;
+    let nodes2 = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes2.len(), 2);
+    assert_eq!(nodes2[1].state, NodeState::Failed);
+    assert_eq!(nodes2[1].verdict, Some(NodeVerdict::Failure));
+    assert_eq!(nodes2[1].retry_of.as_ref(), Some(&nodes2[0].id));
+
+    // Run 3 续跑：补齐 passed.flag，验收通过，进入 Review
+    orch.resume_task(&task.id, "补齐 passed.flag".to_string(), None)
+        .await
+        .unwrap();
+    wait_for_task_state(&engine, &task.id, TaskState::Review).await;
+    let nodes3 = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes3.len(), 3);
+    assert_eq!(nodes3[2].state, NodeState::Succeeded);
+    assert_eq!(nodes3[2].verdict, Some(NodeVerdict::Success));
+    orch.shutdown().await;
+}

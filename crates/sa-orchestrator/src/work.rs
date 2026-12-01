@@ -282,14 +282,33 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             .as_ref()
             .map(|p| p.steps.iter().map(|s| (s.id.clone(), s.status)).collect())
             .unwrap_or_default();
-        let step_id = plan.as_ref().and_then(|p| {
-            p.steps
-                .iter()
-                .find(|s| s.status == sa_protocol::StepStatus::Running)
-                .or_else(|| sa_engine::next_plan_steps(p).into_iter().next())
-                .map(|s| s.id.clone())
-        });
         let prior_nodes = engine.list_task_nodes(&task_id)?;
+        let last_unresolved_failure = prior_nodes
+            .iter()
+            .rev()
+            .filter(|n| n.state.is_finished())
+            .take_while(|n| n.verdict != Some(sa_protocol::NodeVerdict::Success))
+            .find(|n| {
+                matches!(n.verdict, Some(sa_protocol::NodeVerdict::Failure))
+                    || matches!(
+                        n.state,
+                        sa_protocol::NodeState::Failed | sa_protocol::NodeState::TimedOut
+                    )
+            });
+        let prior_unresolved_failure = last_unresolved_failure.is_some();
+        let step_id = plan
+            .as_ref()
+            .and_then(|p| {
+                p.steps
+                    .iter()
+                    .find(|s| s.status == sa_protocol::StepStatus::Running)
+                    .or_else(|| sa_engine::next_plan_steps(p).into_iter().next())
+                    .map(|s| s.id.clone())
+            })
+            .or_else(|| {
+                // 若此前有失败节点且尚未经后续成功节点消解（含中间夹杂取消/中断的续跑），承接该失败节点的 step_id。
+                last_unresolved_failure.and_then(|n| n.step_id.clone())
+            });
         let retry_of = prior_nodes
             .iter()
             .rev()
@@ -310,7 +329,13 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             retry_of,
             state: sa_protocol::NodeState::Running,
         })?;
-        Ok((node.id, step_id, start_cost, initial_step_statuses))
+        Ok((
+            node.id,
+            step_id,
+            start_cost,
+            initial_step_statuses,
+            prior_unresolved_failure,
+        ))
     })
     .await
     .ok();
@@ -700,7 +725,9 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
 
     // 拉取本轮实际执行步骤的范围（touches）与可执行验收命令（check），用于客观检查与范围检查。
     let (obs_touches, acceptance_checks, end_cost) =
-        if let Some((_, ref node_step_id, _, ref initial_statuses)) = node_meta {
+        if let Some((_, ref node_step_id, _, ref initial_statuses, prior_unresolved_failure)) =
+            node_meta
+        {
             let (engine, task_id, step_id, init) = (
                 shared.engine.clone(),
                 task.id.clone(),
@@ -710,7 +737,14 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             db(move || {
                 let plan = engine.latest_plan(&task_id)?;
                 let (touches, checks) = plan
-                    .map(|p| resolve_run_step_scope_and_checks(&p, step_id.as_deref(), &init))
+                    .map(|p| {
+                        resolve_run_step_scope_and_checks(
+                            &p,
+                            step_id.as_deref(),
+                            &init,
+                            prior_unresolved_failure,
+                        )
+                    })
                     .unwrap_or_default();
                 let spend = engine
                     .task_spend(&task_id)
@@ -802,7 +836,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     };
 
     // 在提交 finish_run 之前先算完观察器结论，并在同一数据库事务里原子提交 run + node + 签名。
-    let node_finish = if let Some((node_id, _, start_cost, _)) = node_meta {
+    let node_finish = if let Some((node_id, _, start_cost, _, _)) = node_meta {
         let node_cost = (end_cost - start_cost).max(0.0);
         let mut tool_calls = observer.observed_tool_calls();
         let mut check_outcome = None;
@@ -893,11 +927,14 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
 }
 
 /// 推算本次运行所涉及计划步骤的范围（touches）与可执行验收命令。
-/// 若一次运行跨越多个步骤，则合并这些步骤的 touches；只要其中任一步未限制 touches，就不强行报超范围。
+/// - 若一次运行跨越多个步骤，则合并这些步骤的 touches；只要其中任一步未限制 touches，就不强行报超范围。
+/// - 若上一次结束节点失败且尚未有后续成功节点消解（例如 Bot 把步骤标成 Done 后客观验收命令失败），
+///   则必须把计划里所有已标 Done 且带可执行验收命令的步骤纳入本次验收检查，防止续跑跳过失败检查直接进 Review。
 fn resolve_run_step_scope_and_checks(
     plan: &sa_protocol::PlanRevision,
     initial_step_id: Option<&str>,
     initial_statuses: &HashMap<String, sa_protocol::StepStatus>,
+    prior_unresolved_failure: bool,
 ) -> (Vec<String>, Vec<(String, u64)>) {
     let mut executed: Vec<&sa_protocol::PlanStep> = vec![];
     for step in &plan.steps {
@@ -914,10 +951,7 @@ fn resolve_run_step_scope_and_checks(
             executed.push(step);
         }
     }
-    if executed.is_empty() {
-        return (vec![], vec![]);
-    }
-    let touches = if executed.iter().any(|s| s.touches.is_empty()) {
+    let touches = if executed.is_empty() || executed.iter().any(|s| s.touches.is_empty()) {
         vec![]
     } else {
         let mut union = vec![];
@@ -930,8 +964,18 @@ fn resolve_run_step_scope_and_checks(
         }
         union
     };
+    let mut check_steps: Vec<&sa_protocol::PlanStep> = executed;
+    if prior_unresolved_failure {
+        for step in &plan.steps {
+            if step.status == sa_protocol::StepStatus::Done
+                && !check_steps.iter().any(|s| s.id == step.id)
+            {
+                check_steps.push(step);
+            }
+        }
+    }
     let mut checks: Vec<(String, u64)> = vec![];
-    for step in &executed {
+    for step in &check_steps {
         if let Some(cmd) = crate::observer::extract_executable_check(&step.check) {
             if !checks.iter().any(|(existing, _)| existing == &cmd) {
                 let timeout_secs = step
