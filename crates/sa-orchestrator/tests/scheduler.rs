@@ -894,3 +894,196 @@ async fn exchanging_write_scopes_with_rejected_plan_update_never_overlaps() {
     );
     orch.shutdown().await;
 }
+
+const FAKE_HARNESS: &str = env!("CARGO_BIN_EXE_sa-fake-harness");
+
+struct GateProvider {
+    gate: Arc<tokio::sync::Notify>,
+    entered: Arc<tokio::sync::Notify>,
+    calls: Arc<AtomicUsize>,
+    release_first_only: bool,
+}
+
+#[async_trait]
+impl Provider for GateProvider {
+    async fn stream(
+        &self,
+        request: ChatRequest,
+        cancel: CancellationToken,
+    ) -> Result<EventStream, LlmError> {
+        let idx = self.calls.fetch_add(1, Ordering::SeqCst);
+        if idx == 0 || !self.release_first_only {
+            self.entered.notify_waiters();
+            tokio::select! {
+                _ = self.gate.notified() => {}
+                _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+            }
+        }
+        MockProvider::scripted(vec![MockReply::text("内置任务完成")])
+            .stream(request, cancel)
+            .await
+    }
+
+    fn capabilities(&self, model: &str) -> ModelCaps {
+        MockProvider::scripted(vec![]).capabilities(model)
+    }
+}
+
+#[tokio::test]
+async fn harness_plan_edited_during_approval_acquires_external_slot_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(GateProvider {
+        gate: gate.clone(),
+        entered: entered.clone(),
+        calls: calls.clone(),
+        release_first_only: true,
+    });
+    let (engine, orch, work) = boot(dir.path(), provider, 3);
+    let room = engine.list_rooms().unwrap().remove(0);
+    let builtin_bot = engine.list_bots().unwrap().remove(0);
+    let harness_bot = engine
+        .create_harness_bot(
+            "外部工具",
+            ModelTier::Mid,
+            "",
+            sa_protocol::Harness::Command,
+            &format!("\"{FAKE_HARNESS}\""),
+        )
+        .unwrap();
+    engine.add_room_member(&room.id, &harness_bot.id).unwrap();
+
+    // 任务 A（harness）：初始计划为 Write crates/alpha；标题带「慢」让 sa-fake-harness 启动后保持运行。
+    let task_a = engine
+        .create_task(NewTask {
+            room_id: room.id.clone(),
+            title: "慢速发布任务 A".into(),
+            scope: "慢：等待审批后执行".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(harness_bot.id.clone()),
+            created_by: Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    engine
+        .update_plan(
+            &task_a.id,
+            vec![step("wa", StepEffect::Write, &["crates/alpha"], &[])],
+            "初始写 alpha 计划",
+        )
+        .unwrap();
+
+    // 任务 B（内置）：初始计划为 Write crates/beta，与任务 A 互不相交，可并行启动。
+    let task_b = engine
+        .create_task(NewTask {
+            room_id: room.id.clone(),
+            title: "并行写任务 B".into(),
+            scope: "写 beta".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(builtin_bot.id.clone()),
+            created_by: Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    engine
+        .update_plan(
+            &task_b.id,
+            vec![step("wb", StepEffect::Write, &["crates/beta"], &[])],
+            "初始写 beta 计划",
+        )
+        .unwrap();
+
+    let entered_wait = entered.notified();
+    tokio::pin!(entered_wait);
+    entered_wait.as_mut().enable();
+    orch.resume_tasks();
+
+    // 等待任务 B 进入运行，且任务 A 发出 harness 启动审批卡。
+    tokio::time::timeout(Duration::from_secs(5), entered_wait)
+        .await
+        .expect("任务 B 应已并行启动");
+    let mut approval_id = None;
+    for _ in 0..300 {
+        let msgs = engine.list_messages(&room.id, None, 100).unwrap().messages;
+        if let Some(id) = msgs.iter().find_map(|m| {
+            m.steps
+                .iter()
+                .find_map(|s| s.approval.as_ref().map(|a| a.id.clone()))
+        }) {
+            approval_id = Some(id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let approval_id = approval_id.expect("任务 A 应产生 harness 启动审批");
+
+    // 审批等待期间且任务 B 正在运行时，将任务 A 的计划修订为 External（此时刷新会因与 B 冲突而暂不覆写）。
+    engine
+        .update_plan(
+            &task_a.id,
+            vec![step("ext_pub", StepEffect::External, &[], &[])],
+            "审批期间改为外部发布步骤",
+        )
+        .unwrap();
+
+    // 放行任务 B 并等其完成进入 Review。
+    gate.notify_waiters();
+    wait_for_review(&engine, std::slice::from_ref(&task_b.id)).await;
+
+    // 批准任务 A 启动 harness，等待 sa-fake-harness 真正启动并输出步骤（说明已通过 sync_plan_slot_for_launch）。
+    assert!(orch.decide(&approval_id, sa_protocol::ApprovalDecision::Once));
+    let mut harness_running = false;
+    for _ in 0..300 {
+        let msgs = engine.list_messages(&room.id, None, 100).unwrap().messages;
+        if msgs.iter().any(|m| {
+            m.task_id.as_ref() == Some(&task_a.id)
+                && m.steps.iter().any(|s| s.title.contains("等一下"))
+        }) {
+            harness_running = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(harness_running, "审批后任务 A 的 harness 应已启动运行");
+
+    // 此时任务 A 必须已持有修订后的 External 实时槽位：新排队的只读任务 C 不得被并发放行！
+    let task_c = engine
+        .create_task(NewTask {
+            room_id: room.id.clone(),
+            title: "后续只读任务 C".into(),
+            scope: "只读 beta".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(builtin_bot.id.clone()),
+            created_by: Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    engine
+        .update_plan(
+            &task_c.id,
+            vec![step("rc", StepEffect::Read, &["crates/beta"], &[])],
+            "只读任务 C",
+        )
+        .unwrap();
+    orch.resume_tasks();
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        engine.get_task(&task_c.id).unwrap().state,
+        TaskState::Open,
+        "任务 A 审批后已按修订后的 External 槽位运行，后续只读任务 C 必须排队等待"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "任务 C 不得在任务 A 运行期间发起模型调用"
+    );
+
+    // 停下任务 A 后，任务 C 应立刻被调度并完成。
+    assert!(orch.stop_task(&task_a.id));
+    wait_for_review(&engine, std::slice::from_ref(&task_c.id)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    orch.shutdown().await;
+}

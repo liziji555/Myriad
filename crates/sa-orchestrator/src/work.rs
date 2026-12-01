@@ -261,6 +261,46 @@ pub(crate) async fn ensure_live_slot(
     Ok(())
 }
 
+/// 在启动 harness 或内置任务会话前，从数据库读取最新计划并通过冲突准入同步实时槽位，
+/// 返回与已获准槽位严格一致的 `PlanRevision` 快照供构造启动提示词使用；
+/// 若准入等待期间又出现更新的计划修订，则循环重同步，绝不让启动提示词与实时槽位脱节。
+async fn sync_plan_slot_for_launch(
+    shared: &Arc<Shared>,
+    task: &Task,
+    cancel: &CancellationToken,
+) -> Result<Option<sa_protocol::PlanRevision>, String> {
+    let _guard = begin_slot_transition(shared, &task.id);
+    loop {
+        let engine = shared.engine.clone();
+        let tid = task.id.clone();
+        let default_ws = shared.settings.fence.root().display().to_string();
+        let (plan, ws) = db(move || {
+            let plan = engine.latest_plan(&tid)?;
+            let ws = engine
+                .task_source(&tid)?
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(default_ws);
+            Ok((plan, ws))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let target_slot =
+            crate::scheduler::task_slot_from_plan(&task.room_id, &ws, &task.id, plan.as_ref());
+        let target_rev = plan.as_ref().map_or(0, |p| p.revision);
+        ensure_live_slot(shared, &task.id, target_slot, target_rev, cancel).await?;
+
+        let engine = shared.engine.clone();
+        let tid = task.id.clone();
+        let latest_rev = db(move || Ok(engine.latest_plan(&tid)?.map_or(0, |p| p.revision)))
+            .await
+            .map_err(|e| e.to_string())?;
+        if latest_rev == target_rev {
+            return Ok(plan);
+        }
+    }
+}
+
 /// 计划变更后同步刷新正在运行任务的调度槽位（供房间主控代改计划使用）：
 /// - 若工作会话自身正处于阶段切换事务，或新修订号落后于当前槽位修订号，绝不覆写其活跃槽位；
 /// - 若刷新后的槽位与其他活跃运行任务冲突，也不直接覆写（由工作会话在下一阶段准入时串行等待）。
@@ -818,71 +858,87 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             match Transcript::open(&path) {
                 Err(error) => TurnEnd::Failed(format!("任务的会话记录打不开：{error}")),
                 Ok(mut transcript) => {
-                    let prior_exists = !transcript.entries().is_empty();
-                    let mut inbox = WorkInbox {
-                        shared: shared.clone(),
-                        task: task.clone(),
-                        fresh: !prior_exists,
-                        first: true,
-                    };
-                    let inputs = inbox.drain().await;
-                    let latest = inputs
-                        .iter()
-                        .map(|i| i.content.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    // 任务续跑时新启动的 CLI 没有上次内存上下文：附带完整任务说明与前轮摘录，避免丢失上下文。
-                    let prompt = if prior_exists {
-                        let brief = inbox.brief().await;
-                        let prior_summary = recent_transcript_excerpt(&transcript);
-                        if prior_summary.is_empty() {
-                            format!("{brief}\n\n【本轮继续/新指示】\n{latest}")
-                        } else {
-                            format!(
-                                "{brief}\n\n【此前执行摘要】\n{prior_summary}\n\n【本轮继续/新指示】\n{latest}"
-                            )
-                        }
-                    } else {
-                        latest
-                    };
-                    for input in inputs {
-                        let _ = transcript.append(sa_kernel::EntryBody::User {
-                            content: input.content,
-                            message_id: input.message_id,
-                            message_seq: input.message_seq,
-                        });
-                    }
                     let slots = shared.harness_slots.clone();
                     let slot = tokio::select! {
                         _ = cancel.cancelled() => None,
                         permit = slots.acquire_owned() => permit.ok(),
                     };
                     if let Some(_permit) = slot {
-                        let mcp_servers = shared.mcp_specs.lock().unwrap().clone();
-                        let launch = crate::harness::Launch {
-                            harness: bot.harness,
-                            command: &bot.harness_command,
-                            dir: Path::new(&workdir.path),
-                            prompt: &prompt,
-                            session: None,
-                            permission,
-                            mcp_servers: &mcp_servers,
-                            acp_pool: None,
-                            codex_pool: None,
-                            claude_pool: None,
-                            acp_scope: None,
-                            interactive_approvals: true,
-                        };
-                        let finished = crate::harness::run(&launch, &observer, cancel).await;
-                        if !finished.text.is_empty() {
-                            let _ = transcript.append(sa_kernel::EntryBody::Assistant {
-                                content: finished.text,
-                                reasoning: finished.reasoning,
-                                tool_calls: vec![],
-                            });
+                        // 在审批之后、真正启动 harness 之前，按最新计划同步并经冲突准入获取实时槽位，
+                        // 并把同一份计划快照固定给本轮启动提示词，防止审批期间的计划变更绕过串行/写锁。
+                        match sync_plan_slot_for_launch(shared, &task, cancel).await {
+                            Err(_) if cancel.is_cancelled() || shared.shutdown.is_cancelled() => {
+                                observer.settle_steps().await;
+                                TurnEnd::Cancelled
+                            }
+                            Err(reason) => {
+                                observer.settle_steps().await;
+                                TurnEnd::Failed(reason)
+                            }
+                            Ok(launch_plan) => {
+                                let prior_exists = !transcript.entries().is_empty();
+                                let mut inbox = WorkInbox {
+                                    shared: shared.clone(),
+                                    task: task.clone(),
+                                    fresh: !prior_exists,
+                                    first: true,
+                                    pinned_plan: Some(launch_plan),
+                                };
+                                let inputs = inbox.drain().await;
+                                let latest = inputs
+                                    .iter()
+                                    .map(|i| i.content.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n");
+                                // 任务续跑时新启动的 CLI 没有上次内存上下文：附带完整任务说明与前轮摘录，避免丢失上下文。
+                                let prompt = if prior_exists {
+                                    let brief = inbox.brief().await;
+                                    let prior_summary = recent_transcript_excerpt(&transcript);
+                                    if prior_summary.is_empty() {
+                                        format!("{brief}\n\n【本轮继续/新指示】\n{latest}")
+                                    } else {
+                                        format!(
+                                            "{brief}\n\n【此前执行摘要】\n{prior_summary}\n\n【本轮继续/新指示】\n{latest}"
+                                        )
+                                    }
+                                } else {
+                                    latest
+                                };
+                                for input in inputs {
+                                    let _ = transcript.append(sa_kernel::EntryBody::User {
+                                        content: input.content,
+                                        message_id: input.message_id,
+                                        message_seq: input.message_seq,
+                                    });
+                                }
+                                let mcp_servers = shared.mcp_specs.lock().unwrap().clone();
+                                let launch = crate::harness::Launch {
+                                    harness: bot.harness,
+                                    command: &bot.harness_command,
+                                    dir: Path::new(&workdir.path),
+                                    prompt: &prompt,
+                                    session: None,
+                                    permission,
+                                    mcp_servers: &mcp_servers,
+                                    acp_pool: None,
+                                    codex_pool: None,
+                                    claude_pool: None,
+                                    acp_scope: None,
+                                    interactive_approvals: true,
+                                };
+                                let finished =
+                                    crate::harness::run(&launch, &observer, cancel).await;
+                                if !finished.text.is_empty() {
+                                    let _ = transcript.append(sa_kernel::EntryBody::Assistant {
+                                        content: finished.text,
+                                        reasoning: finished.reasoning,
+                                        tool_calls: vec![],
+                                    });
+                                }
+                                observer.settle_steps().await;
+                                finished.end
+                            }
                         }
-                        observer.settle_steps().await;
-                        finished.end
                     } else {
                         TurnEnd::Cancelled
                     }
@@ -1020,27 +1076,43 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                         tools.register(OpenPrTool(delivery));
                     }
                 }
-                let mut inbox = WorkInbox {
-                    shared: shared.clone(),
-                    task: task.clone(),
-                    fresh: transcript.entries().is_empty(),
-                    first: true,
-                };
-                let provider =
-                    crate::budget::guard(shared, model.provider.clone(), Some(task.id.clone()));
-                let outcome = run_turn(
-                    &mut transcript,
-                    provider.as_ref(),
-                    &tools,
-                    &ctx,
-                    &config,
-                    &mut inbox,
-                    &observer,
-                    cancel,
-                )
-                .await;
-                observer.settle_steps().await;
-                outcome.end
+                match sync_plan_slot_for_launch(shared, &task, cancel).await {
+                    Ok(launch_plan) => {
+                        let mut inbox = WorkInbox {
+                            shared: shared.clone(),
+                            task: task.clone(),
+                            fresh: transcript.entries().is_empty(),
+                            first: true,
+                            pinned_plan: Some(launch_plan),
+                        };
+                        let provider = crate::budget::guard(
+                            shared,
+                            model.provider.clone(),
+                            Some(task.id.clone()),
+                        );
+                        let outcome = run_turn(
+                            &mut transcript,
+                            provider.as_ref(),
+                            &tools,
+                            &ctx,
+                            &config,
+                            &mut inbox,
+                            &observer,
+                            cancel,
+                        )
+                        .await;
+                        observer.settle_steps().await;
+                        outcome.end
+                    }
+                    Err(_) if cancel.is_cancelled() || shared.shutdown.is_cancelled() => {
+                        observer.settle_steps().await;
+                        TurnEnd::Cancelled
+                    }
+                    Err(reason) => {
+                        observer.settle_steps().await;
+                        TurnEnd::Failed(reason)
+                    }
+                }
             }
         }
     };
@@ -1663,6 +1735,8 @@ struct WorkInbox {
     /// 会话记录是空的：这是任务的第一次运行。
     fresh: bool,
     first: bool,
+    /// 启动准入时固定的计划快照，保证本轮启动提示词与实时调度槽位完全一致。
+    pinned_plan: Option<Option<sa_protocol::PlanRevision>>,
 }
 
 #[async_trait]
@@ -1682,11 +1756,16 @@ impl Inbox for WorkInbox {
         } else if first {
             // 无论有没有新补充说明（回答、打回意见、重启恢复），每轮首次取输入都带上最新落盘计划，
             // 确保主控中途修订过的步骤也能被干活的 Bot 看到；用户指示放在最后保持最高优先级。
-            let (engine, task_id) = (self.shared.engine.clone(), self.task.id.clone());
-            let plan = db(move || engine.latest_plan(&task_id))
-                .await
-                .ok()
-                .flatten();
+            let plan = match &self.pinned_plan {
+                Some(pinned) => pinned.clone(),
+                None => {
+                    let (engine, task_id) = (self.shared.engine.clone(), self.task.id.clone());
+                    db(move || engine.latest_plan(&task_id))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+            };
             if !extra.is_empty() {
                 match plan {
                     Some(plan) => {
@@ -1729,8 +1808,17 @@ impl WorkInbox {
         if !task.acceptance.is_empty() {
             brief.push_str(&format!("\n\n验收标准：\n{}", task.acceptance));
         }
-        let (engine, task_id) = (self.shared.engine.clone(), task.id.clone());
-        if let Ok(Some(plan)) = db(move || engine.latest_plan(&task_id)).await {
+        let plan = match &self.pinned_plan {
+            Some(pinned) => pinned.clone(),
+            None => {
+                let (engine, task_id) = (self.shared.engine.clone(), task.id.clone());
+                db(move || engine.latest_plan(&task_id))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        };
+        if let Some(plan) = plan {
             brief.push_str(&format!("\n\n{}", sa_engine::format_plan_brief(&plan)));
         }
         let (engine, room_id) = (self.shared.engine.clone(), task.room_id.clone());
