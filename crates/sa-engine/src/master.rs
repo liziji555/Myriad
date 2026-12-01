@@ -164,9 +164,15 @@ impl Engine {
                     if &task.room_id != room_id {
                         return Ok(Err(EngineError::Invalid("任务不属于当前房间".into())));
                     }
+                    if task.state == TaskState::Working {
+                        return Ok(Err(EngineError::Invalid(
+                            "任务正在执行中，无法直接置为等待；请先停止该任务，或不传 task_id 直接提问"
+                                .into(),
+                        )));
+                    }
                     if matches!(
                         task.state,
-                        TaskState::Working | TaskState::Open | TaskState::Blocked
+                        TaskState::Draft | TaskState::Open | TaskState::Blocked
                     ) {
                         task.state = TaskState::Waiting;
                         if !note.trim().is_empty() {
@@ -263,6 +269,35 @@ impl Engine {
         self.publish(seq);
         Ok(msg)
     }
+}
+
+/// 在已有写事务内写入主控决策记录（供自动重试与主控动作原子提交）。
+pub(crate) fn insert_decision_in_tx(
+    tx: &sa_store::Transaction<'_>,
+    new: NewMasterDecision,
+    now: i64,
+) -> sa_store::Result<MasterDecision> {
+    let decision = MasterDecision {
+        id: format!("md_{}", uuid::Uuid::new_v4().simple()),
+        room_id: new.room_id,
+        task_id: new.task_id,
+        step_id: new.step_id,
+        node_id: new.node_id,
+        action: new.action,
+        reason: new.reason.trim().to_string(),
+        approach_kind: new.approach_kind,
+        approach_key: new.approach_key.trim().to_string(),
+        approach_note: new.approach_note.trim().to_string(),
+        model_tier: new.model_tier,
+        created_at: now,
+    };
+    let situation_json = if new.situation_json.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        new.situation_json
+    };
+    master::insert(tx, &decision, &situation_json)?;
+    Ok(decision)
 }
 
 pub fn action_label(action: MasterActionKind) -> &'static str {

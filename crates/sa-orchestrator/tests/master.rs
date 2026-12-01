@@ -303,3 +303,61 @@ async fn master_ask_user_tool_posts_question_card_and_pauses_task_in_waiting() {
 
     orch.shutdown().await;
 }
+
+#[tokio::test]
+async fn reported_blocked_with_long_brief_retries_without_resetting_spend_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let report_blocked = json!({ "status": "blocked", "summary": "依赖环境暂不可用" }).to_string();
+    let replies = vec![
+        // 3 次均主动回报 blocked -> 必须触发 2 次换做法重试后给说明卡
+        MockReply::tool_calls("", &[("b1", "report", &report_blocked)]),
+        MockReply::text("卡住了 1"),
+        MockReply::tool_calls("", &[("b2", "report", &report_blocked)]),
+        MockReply::text("卡住了 2"),
+        MockReply::tool_calls("", &[("b3", "report", &report_blocked)]),
+        MockReply::text("卡住了 3"),
+    ];
+    let (engine, orch, _mock) = boot_with_budget(dir.path(), replies, Budget::default());
+    let room = engine.list_rooms().unwrap().remove(0);
+    let master_bot = engine.list_bots().unwrap().remove(0);
+
+    // 构造超过 8000 字合并长度的长任务简介（scope 4800 + acceptance 4000），验证不会阻塞自动重试。
+    let long_scope = "背景说明".repeat(1200);
+    let long_acceptance = "验收要求".repeat(1000);
+    let task = orch
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "长简介与汇报阻塞自动重试".into(),
+                scope: long_scope,
+                acceptance: Some(long_acceptance),
+                owner_bot_id: Some(master_bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut explanation = None;
+    for _ in 0..400 {
+        let page = engine.list_messages(&room.id, None, 100).unwrap();
+        if let Some(msg) = page
+            .messages
+            .into_iter()
+            .find(|m| m.kind == MessageKind::Explanation && m.task_id.as_ref() == Some(&task.id))
+        {
+            explanation = Some(msg);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        explanation.is_some(),
+        "汇报 blocked 也应经过 2 次换做法重试后输出说明卡"
+    );
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 3);
+    // 自动重试绝不重置 spend_floor（保持初始 0）。
+    assert_eq!(engine.task_spend(&task.id).unwrap().floor, 0);
+
+    orch.shutdown().await;
+}

@@ -294,6 +294,81 @@ impl Engine {
         Ok(task)
     }
 
+    /// 主控自动换做法重试：在同一个事务里标记失败节点已回报、写入 `MasterDecision::Retry`、
+    /// 将仍处于 `Blocked` 的任务重新排队（`Open`）并注入有界重试指令。
+    /// 与人工 `resume_task` 的关键区别：**绝不重置 `spend_floor`**（不未经用户同意扩大任务花费额度）。
+    pub fn queue_auto_retry(
+        &self,
+        id: &TaskId,
+        task_note: &str,
+        retry_input: &str,
+        owner: Option<&BotId>,
+        report_node: Option<&sa_protocol::NodeId>,
+        decision: crate::NewMasterDecision,
+    ) -> Result<(Task, sa_protocol::MasterDecision)> {
+        let bounded_note: String = task_note.trim().chars().take(500).collect();
+        let bounded_input: String = retry_input.trim().chars().take(4000).collect();
+        let now = now_ms();
+        let (task, recorded, seq) = self.store.write(|tx| {
+            let Some(mut task) = tasks::get(tx, id)? else {
+                return Ok(Err(EngineError::NotFound("没有这个任务".into())));
+            };
+            if task.state != TaskState::Blocked {
+                return Ok(Err(EngineError::Invalid(
+                    "任务已不在卡住状态，跳过自动重试".into(),
+                )));
+            }
+            if let Some(owner) = owner {
+                let Some(room) = rooms::get(tx, &task.room_id)? else {
+                    return Ok(Err(EngineError::NotFound("没有这个房间".into())));
+                };
+                if let Err(err) = check_owner(tx, &room.member_bot_ids, owner) {
+                    return Ok(Err(err));
+                }
+                task.owner_bot_id = Some(owner.clone());
+            }
+            if task.owner_bot_id.is_none() {
+                return Ok(Err(EngineError::Invalid(
+                    "这个任务还没有负责人，不能自动重试".into(),
+                )));
+            }
+            if let Some(nid) = report_node {
+                if let Some(mut node) = sa_store::nodes::get(tx, nid)? {
+                    if node.state.is_finished() && node.state != sa_protocol::NodeState::Reported {
+                        node.state = sa_protocol::NodeState::Reported;
+                        sa_store::nodes::update(tx, &node)?;
+                        events::append(
+                            tx,
+                            Some(&node.room_id),
+                            EventKind::NodeUpdated,
+                            &to_json(&node),
+                            now,
+                        )?;
+                    }
+                }
+            }
+            let recorded = crate::master::insert_decision_in_tx(tx, decision, now)?;
+            task.state = TaskState::Open;
+            task.note = bounded_note.clone();
+            if !bounded_input.is_empty() {
+                tasks::push_input(tx, &task.id, &bounded_input)?;
+            }
+            let seq = save_task(tx, &mut task, now)?;
+            Ok(Ok((task, recorded, seq)))
+        })??;
+        self.publish(seq);
+        self.audit(
+            crate::Audit::system(
+                "master.decision",
+                format!("主控动作「重试」：{}", recorded.approach_note),
+            )
+            .room(&task.room_id)
+            .task(Some(&task.id))
+            .detail(&recorded.reason),
+        );
+        Ok((task, recorded))
+    }
+
     /// 取走人给这个任务的、工作会话还没读到的话。没有时是空字符串。
     pub fn take_task_input(&self, id: &TaskId) -> Result<String> {
         Ok(self.store.write(|tx| tasks::take_input(tx, id))?)

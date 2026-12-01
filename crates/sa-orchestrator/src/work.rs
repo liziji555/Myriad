@@ -327,17 +327,22 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 // 若此前有失败节点且尚未经后续成功节点消解（含中间夹杂取消/中断的续跑），承接该失败节点的 step_id。
                 last_unresolved_failure.and_then(|n| n.step_id.clone())
             });
+        // 仅回链到同一步骤的历史节点，或首轮尚未建计划（step_id == None）时的直接前驱失败节点；
+        // 绝不把步骤 B 挂到前序步骤 A 的节点上，避免步骤 A 吃掉步骤 B 的重试名额。
         let retry_of = prior_nodes
             .iter()
             .rev()
             .find(|n| n.step_id == step_id && n.state.is_finished())
-            .or(last_unresolved_failure)
+            .or_else(|| {
+                last_unresolved_failure.filter(|n| n.step_id == step_id || n.step_id.is_none())
+            })
             .map(|n| n.id.clone());
         let start_cost = engine
             .task_spend(&task_id)
             .map(|s| sa_engine::micros_to_cost(s.total))
             .unwrap_or(0.0);
-        // 若主控在上次失败后通过「换模型」发起重试，本轮沿用该持久化的目标模型档位（跨重启生效）。
+        // 仅当本轮正在执行主控刚排队的自动重试（或其被重启打断后的续跑）时，才沿用该次重试的 model_tier；
+        // 一旦该次重试已成功交付或主控已放弃，模型覆写立即失效，后续退回重做不再沿用旧档位。
         let decisions = engine.list_master_decisions(&task_id)?;
         let last_give_up_idx = decisions
             .iter()
@@ -346,11 +351,50 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             Some(i) => &decisions[i + 1..],
             None => &decisions[..],
         };
-        let used_tier = recent_decisions
-            .iter()
-            .rev()
-            .find(|d| d.action == sa_protocol::MasterActionKind::Retry)
-            .and_then(|d| d.model_tier)
+        let anchor_failed_node_id = {
+            let mut cursor = prior_nodes.iter().rev().find(|n| n.state.is_finished());
+            let mut found = None;
+            let mut hops = 0usize;
+            while let Some(cur) = cursor {
+                if hops > 8 {
+                    break;
+                }
+                hops += 1;
+                if cur.verdict == Some(sa_protocol::NodeVerdict::Success) {
+                    break;
+                }
+                if cur.verdict == Some(sa_protocol::NodeVerdict::Failure)
+                    || matches!(
+                        cur.state,
+                        sa_protocol::NodeState::Failed | sa_protocol::NodeState::TimedOut
+                    )
+                {
+                    found = Some(cur.id.clone());
+                    break;
+                }
+                if cur.state == sa_protocol::NodeState::Interrupted {
+                    cursor = cur
+                        .retry_of
+                        .as_ref()
+                        .and_then(|rid| prior_nodes.iter().find(|n| &n.id == rid));
+                } else {
+                    break;
+                }
+            }
+            found
+        };
+        let used_tier = anchor_failed_node_id
+            .as_ref()
+            .and_then(|failed_id| {
+                recent_decisions
+                    .iter()
+                    .rev()
+                    .find(|d| {
+                        d.action == sa_protocol::MasterActionKind::Retry
+                            && d.node_id.as_ref() == Some(failed_id)
+                    })
+                    .and_then(|d| d.model_tier)
+            })
             .unwrap_or(ModelTier::Strong);
         let node = engine.create_node(sa_engine::NewNode {
             source_kind: sa_protocol::NodeSourceKind::TaskRun,
@@ -923,7 +967,13 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             outcome.task_state = Some(TaskState::Blocked);
             outcome.note = obs.note.clone();
         }
+        let reported_blocked = outcome
+            .report
+            .as_ref()
+            .is_some_and(|r| r.status == ReportStatus::Blocked);
         let node_state = match outcome.state {
+            // Bot 主动汇报 blocked 时，虽然消息本身发出来了，但该节点客观执行失败，应按 Failed 落盘并进入主控恢复回路。
+            RunState::Succeeded if reported_blocked => sa_protocol::NodeState::Failed,
             RunState::Succeeded => sa_protocol::NodeState::Succeeded,
             RunState::Failed => {
                 if obs

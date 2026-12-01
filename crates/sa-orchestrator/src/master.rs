@@ -147,12 +147,13 @@ pub fn build_situation_brief(
     let plan = engine.latest_plan(task_id)?;
     let nodes = engine.list_task_nodes(task_id)?;
     let decisions = engine.list_master_decisions(task_id)?;
-    let spent = engine
+    let spend = engine
         .task_spend(task_id)
-        .map(|s| micros_to_cost(s.total))
-        .unwrap_or(0.0);
+        .unwrap_or(sa_engine::TaskSpend { total: 0, floor: 0 });
+    let spent = micros_to_cost(spend.total);
+    let spent_since_resumed = micros_to_cost(spend.since_resumed());
     let remaining = if task_limit_usd > 0.0 {
-        (task_limit_usd - spent).max(0.0)
+        (task_limit_usd - spent_since_resumed).max(0.0)
     } else {
         f64::INFINITY
     };
@@ -360,6 +361,7 @@ pub fn pick_next_action(
     brief: &SituationBrief,
     failed_node: &Node,
     current_tier: ModelTier,
+    available_switch_tiers: &[ModelTier],
     room_bots: &[Bot],
     tried_keys: &[String],
     tried_notes: &[String],
@@ -495,8 +497,8 @@ pub fn pick_next_action(
         }
     }
 
-    // 4c. 换模型档位（优先升档或切换到尚未尝试的档位）
-    for tier in [ModelTier::Strong, ModelTier::Mid, ModelTier::Cheap] {
+    // 4c. 换模型档位（仅对支持切换且能解析出不同模型配置的内置 Bot 生成候选；外部 CLI harness 忽略档位故不生成）
+    for &tier in available_switch_tiers {
         if tier != current_tier {
             let key = canonical_approach_key(&failed_node.bot_id, tier, "");
             candidates.push(RetryPlan {
@@ -723,10 +725,45 @@ fn is_auth_failure(node: &Node) -> bool {
             || low.contains("unauthorized")
             || low.contains("authentication failed")
             || low.contains("http 401")
-            || low.contains("没有配置模型")
+            || low.contains("没有配置")
+            || low.contains("未配置")
             || low.contains("还没有配置")
     };
     check_text(&node.verdict_note) || node.signatures.iter().any(|s| check_text(&s.detail))
+}
+
+/// 计算当前 Bot 可真实切换且解析到不同底层模型配置的候选档位列表：
+/// - 外部 CLI harness（Codex / ClaudeCode 等）不消费 `ModelTier`，直接返回空；
+/// - 内置 Bot 仅保留可成功解析且 `model` 名称不同于当前模型与先前候选的档位。
+fn compute_distinct_switch_tiers(
+    models: &dyn crate::ModelRouter,
+    bot: Option<&Bot>,
+    current_tier: ModelTier,
+) -> Vec<ModelTier> {
+    if bot.is_some_and(|b| b.harness != sa_protocol::Harness::Builtin) {
+        return vec![];
+    }
+    let current_model = models
+        .resolve(current_tier)
+        .ok()
+        .map(|m| m.model)
+        .unwrap_or_default();
+    let mut seen_models: HashSet<String> = HashSet::new();
+    if !current_model.is_empty() {
+        seen_models.insert(current_model);
+    }
+    let mut out = vec![];
+    for tier in [ModelTier::Strong, ModelTier::Mid, ModelTier::Cheap] {
+        if tier == current_tier {
+            continue;
+        }
+        if let Ok(resolved) = models.resolve(tier) {
+            if !resolved.model.trim().is_empty() && seen_models.insert(resolved.model) {
+                out.push(tier);
+            }
+        }
+    }
+    out
 }
 
 fn tier_label(tier: ModelTier) -> &'static str {
@@ -754,7 +791,12 @@ pub(crate) async fn handle_failed_task_node(
         return;
     }
 
-    let (engine, tid, node) = (shared.engine.clone(), task_id.clone(), failed_node.clone());
+    let (engine, models, tid, node) = (
+        shared.engine.clone(),
+        shared.models.clone(),
+        task_id.clone(),
+        failed_node.clone(),
+    );
     let task_limit = shared.settings.budget.task_limit;
     let outcome = db(move || {
         let task = engine.get_task(&tid)?;
@@ -810,7 +852,47 @@ pub(crate) async fn handle_failed_task_node(
         let wave_nodes = &all_nodes[wave_node_start.min(all_nodes.len())..];
         let wave_node_ids: HashSet<_> = wave_nodes.iter().map(|n| n.id.clone()).collect();
 
-        // 收集当前波次里已试过的做法与尝试次数（同时按 retry_of 链与 step_id 统计，防止首轮未建计划时漏计）。
+        // 沿 retry_of 链仅统计「当前失败步骤」的尝试次数，遇到不同命名步骤立即截断；
+        // 若首轮运行时尚未建立计划（step_id == None）且它正是当前步骤重试链的直接前驱根，则显式归入本步骤。
+        let by_id: HashMap<_, _> = wave_nodes.iter().map(|n| (n.id.clone(), n)).collect();
+        let target_step = node.step_id.as_deref();
+        let mut chain_len = 0usize;
+        let mut pre_plan_root_id: Option<sa_protocol::NodeId> = None;
+        let mut cursor = Some(&node);
+        let mut visited: HashSet<_> = HashSet::new();
+        while let Some(cur) = cursor {
+            if !visited.insert(cur.id.clone()) || !wave_node_ids.contains(&cur.id) {
+                break;
+            }
+            let cur_step = cur.step_id.as_deref();
+            if cur_step == target_step {
+                chain_len += 1;
+            } else if target_step.is_some() && cur_step.is_none() {
+                pre_plan_root_id = Some(cur.id.clone());
+                chain_len += 1;
+                break;
+            } else {
+                // 遇到不同命名步骤（如前序步骤 s1），绝不消耗当前步骤（如 s2）的重试名额。
+                break;
+            }
+            cursor = cur
+                .retry_of
+                .as_ref()
+                .and_then(|rid| by_id.get(rid).copied());
+        }
+
+        let matches_target_step =
+            |step_opt: Option<&str>, nid_opt: Option<&sa_protocol::NodeId>| {
+                if step_opt == target_step {
+                    return true;
+                }
+                target_step.is_some()
+                    && step_opt.is_none()
+                    && pre_plan_root_id.is_some()
+                    && nid_opt == pre_plan_root_id.as_ref()
+            };
+
+        // 收集当前失败步骤已试过的做法（严格按本步骤隔离）。
         let mut tried_keys: Vec<String> = vec![];
         let mut tried_notes: Vec<String> = vec![];
         let mut seen_keys: HashSet<String> = HashSet::new();
@@ -822,7 +904,7 @@ pub(crate) async fn handle_failed_task_node(
                 && d.node_id
                     .as_ref()
                     .is_none_or(|nid| wave_node_ids.contains(nid))
-                && (d.step_id == node.step_id || d.step_id.is_none() || node.step_id.is_none())
+                && matches_target_step(d.step_id.as_deref(), d.node_id.as_ref())
         }) {
             if seen_keys.insert(d.approach_key.clone()) {
                 tried_keys.push(d.approach_key.clone());
@@ -859,38 +941,26 @@ pub(crate) async fn handle_failed_task_node(
             tried_notes.push(initial_note);
         }
 
-        // 统计当前失败波次的尝试次数：取波次内 retry_of 链长与波次内失败节点数的较大值。
-        let by_id: HashMap<_, _> = wave_nodes.iter().map(|n| (n.id.clone(), n)).collect();
-        let mut chain_len = 0usize;
-        let mut cursor = Some(&node);
-        let mut visited: HashSet<_> = HashSet::new();
-        while let Some(cur) = cursor {
-            if !visited.insert(cur.id.clone()) {
-                break;
-            }
-            if wave_node_ids.contains(&cur.id) {
-                chain_len += 1;
-            }
-            cursor = cur
-                .retry_of
-                .as_ref()
-                .and_then(|rid| by_id.get(rid).copied());
-        }
         let wave_failed_nodes = wave_nodes
             .iter()
             .filter(|n| {
                 n.state.is_finished()
                     && (n.verdict == Some(NodeVerdict::Failure)
                         || matches!(n.state, NodeState::Failed | NodeState::TimedOut))
-                    && (n.step_id == node.step_id || n.step_id.is_none() || node.step_id.is_none())
+                    && matches_target_step(n.step_id.as_deref(), Some(&n.id))
             })
             .count();
         let attempt_count = chain_len.max(wave_failed_nodes).max(tried_keys.len());
+
+        let current_bot = room_bots.iter().find(|b| b.id == node.bot_id);
+        let available_switch_tiers =
+            compute_distinct_switch_tiers(models.as_ref(), current_bot, used_tier);
 
         let planned = pick_next_action(
             &brief,
             &node,
             used_tier,
+            &available_switch_tiers,
             &room_bots,
             &tried_keys,
             &tried_notes,
@@ -900,22 +970,11 @@ pub(crate) async fn handle_failed_task_node(
 
         match planned {
             PlannedMasterAction::Retry(plan) => {
-                // 确认主控已读到失败节点结论。
-                let _ = engine.mark_node_reported(&node.id);
-                engine.record_master_decision(NewMasterDecision {
-                    room_id: task.room_id.clone(),
-                    task_id: Some(tid.clone()),
-                    step_id: node.step_id.clone(),
-                    node_id: Some(node.id.clone()),
-                    action: MasterActionKind::Retry,
-                    reason: plan.reason.clone(),
-                    approach_kind: plan.kind,
-                    approach_key: plan.approach_key.clone(),
-                    approach_note: plan.what_changed.clone(),
-                    model_tier: Some(plan.model_tier),
-                    situation_json,
-                })?;
-                let retry_note = format!(
+                let short_note = format!(
+                    "主控换做法重试（第 {}/{} 次）：{}",
+                    attempt_count, DEFAULT_MAX_STEP_RETRIES, plan.what_changed
+                );
+                let retry_input = format!(
                     "【主控换做法重试（第 {}/{} 次重试）】\n- 本次调整：{}\n- 原因：{}\n\n{}",
                     attempt_count,
                     DEFAULT_MAX_STEP_RETRIES,
@@ -928,7 +987,27 @@ pub(crate) async fn handle_failed_task_node(
                 } else {
                     None
                 };
-                engine.resume_task(&tid, &retry_note, new_owner)?;
+                // 原子提交：标记旧节点 Reported + 记录 Retry 决策 + 任务回到 Open（绝不重置 spend_floor，且不受 8000 字长简介阻塞）。
+                engine.queue_auto_retry(
+                    &tid,
+                    &short_note,
+                    &retry_input,
+                    new_owner,
+                    Some(&node.id),
+                    NewMasterDecision {
+                        room_id: task.room_id.clone(),
+                        task_id: Some(tid.clone()),
+                        step_id: node.step_id.clone(),
+                        node_id: Some(node.id.clone()),
+                        action: MasterActionKind::Retry,
+                        reason: plan.reason.clone(),
+                        approach_kind: plan.kind,
+                        approach_key: plan.approach_key.clone(),
+                        approach_note: plan.what_changed.clone(),
+                        model_tier: Some(plan.model_tier),
+                        situation_json,
+                    },
+                )?;
                 Ok(Some(true))
             }
             PlannedMasterAction::GiveUp {
@@ -1248,6 +1327,7 @@ mod tests {
             &brief,
             &node,
             ModelTier::Strong,
+            &[ModelTier::Mid, ModelTier::Cheap],
             &bots,
             &tried_keys,
             &tried_notes,
@@ -1267,6 +1347,7 @@ mod tests {
             &brief,
             &node,
             plan1.model_tier,
+            &[ModelTier::Mid, ModelTier::Cheap],
             &bots,
             &tried_keys,
             &tried_notes,
@@ -1287,6 +1368,7 @@ mod tests {
             &brief,
             &node,
             plan2.model_tier,
+            &[ModelTier::Mid, ModelTier::Cheap],
             &bots,
             &tried_keys,
             &tried_notes,
@@ -1305,6 +1387,58 @@ mod tests {
     }
 
     #[test]
+    fn lone_harness_bot_never_picks_switch_model_and_uses_distinct_strategies() {
+        let mut codex = sample_bot("bot_codex", "Codex", ModelTier::Strong);
+        codex.harness = Harness::Codex;
+        let bots = vec![codex];
+        let mut brief = sample_brief(1.0, 2.0);
+        brief.steps[0].fallback.clear();
+        let node = sample_failed_node("bot_codex", FailureCode::Test);
+
+        let initial_key = canonical_approach_key(&node.bot_id, ModelTier::Strong, "");
+        let mut tried_keys = vec![initial_key];
+        let mut tried_notes = vec!["初始尝试".to_string()];
+
+        // 外部 CLI harness 不可切换模型档位（available_switch_tiers 为空），必须走不同策略。
+        let first = pick_next_action(
+            &brief,
+            &node,
+            ModelTier::Strong,
+            &[],
+            &bots,
+            &tried_keys,
+            &tried_notes,
+            1,
+            DEFAULT_MAX_STEP_RETRIES,
+        );
+        let p1 = match first {
+            PlannedMasterAction::Retry(p) => p,
+            other => panic!("预期重试，实际：{other:?}"),
+        };
+        assert_eq!(p1.kind, RetryChangeKind::SwitchStrategy);
+        tried_keys.push(p1.approach_key.clone());
+        tried_notes.push(p1.what_changed.clone());
+
+        let second = pick_next_action(
+            &brief,
+            &node,
+            ModelTier::Strong,
+            &[],
+            &bots,
+            &tried_keys,
+            &tried_notes,
+            2,
+            DEFAULT_MAX_STEP_RETRIES,
+        );
+        let p2 = match second {
+            PlannedMasterAction::Retry(p) => p,
+            other => panic!("预期第 2 次重试，实际：{other:?}"),
+        };
+        assert_eq!(p2.kind, RetryChangeKind::SwitchStrategy);
+        assert_ne!(p1.approach_key, p2.approach_key);
+    }
+
+    #[test]
     fn budget_exhaustion_gives_up_immediately_without_retrying() {
         let bots = vec![sample_bot("bot_master", "主控", ModelTier::Strong)];
         let brief = sample_brief(0.0, 1.0);
@@ -1315,6 +1449,7 @@ mod tests {
             &brief,
             &node,
             ModelTier::Strong,
+            &[ModelTier::Mid],
             &bots,
             &[initial_key],
             &["初始尝试".into()],
