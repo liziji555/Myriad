@@ -446,6 +446,24 @@ impl Engine {
                 if task.state == TaskState::Working {
                     task.state = to;
                     task.note = outcome.note.trim().to_string();
+                    if matches!(
+                        to,
+                        TaskState::Open | TaskState::Blocked | TaskState::Waiting
+                    ) {
+                        let reset_reason = match outcome.state {
+                            RunState::Interrupted => "运行被中断：进行中步骤复位为待处理",
+                            RunState::Cancelled => "运行被停止：进行中步骤复位为待处理",
+                            RunState::Failed => "运行出错：进行中步骤复位为待处理",
+                            _ => "等待继续：进行中步骤复位为待处理",
+                        };
+                        crate::plans::reset_running_in_tx(
+                            tx,
+                            &task.room_id,
+                            &task.id,
+                            reset_reason,
+                            now,
+                        )?;
+                    }
                 }
             }
             let mut seq = save_task(tx, &mut task, now)?;

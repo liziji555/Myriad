@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { planSummary } from "../api/tasks";
 import type { PlanStep, StepEffect, StepStatus, TaskPlan } from "../api/types";
 
@@ -20,18 +21,24 @@ interface Props {
   plan: TaskPlan | undefined;
   /** 紧凑模式用于右侧任务详情面板；完整模式用于中间画布进度单。 */
   compact?: boolean;
+  /** 仅持有最新版快照且存在更早修订时，展开修改记录按需拉取完整历史。 */
+  onLoadHistory?(): Promise<unknown>;
 }
 
 /**
  * 任务落盘计划进度单（框架.md 第 4、12 节 & 01 第 2 节）：
  * 默认只给「已完成、进行中、待处理」的清晰进度；作用范围、依赖、验收命令与修改历史折进技术细节，点开再看。
  */
-export function TaskPlanSheet({ plan, compact = false }: Props) {
+export function TaskPlanSheet({ plan, compact = false, onLoadHistory }: Props) {
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const current = plan?.current;
   if (!current || current.steps.length === 0) return null;
 
   const stats = planSummary(current);
   const ratio = stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0;
+  const totalRevisions = Math.max(current.revision, plan?.revisions.length ?? 0);
+  const hasHistory = totalRevisions > 1;
+  const historyIncomplete = (plan?.revisions.length ?? 0) < current.revision;
 
   return (
     <section
@@ -63,11 +70,22 @@ export function TaskPlanSheet({ plan, compact = false }: Props) {
         ))}
       </ol>
 
-      {plan && plan.revisions.length > 1 && (
-        <details className="sa-plan-history">
-          <summary>计划修改记录（共 {plan.revisions.length} 版）</summary>
+      {hasHistory && (
+        <details
+          className="sa-plan-history"
+          onToggle={(event) => {
+            if (event.currentTarget.open && historyIncomplete && onLoadHistory && !loadingHistory) {
+              setLoadingHistory(true);
+              void onLoadHistory().finally(() => setLoadingHistory(false));
+            }
+          }}
+        >
+          <summary>计划修改记录（共 {totalRevisions} 版）</summary>
+          {loadingHistory && historyIncomplete && (
+            <p className="sa-plan-step-outcome">正在加载完整修改记录…</p>
+          )}
           <ol className="sa-plan-rev-list">
-            {[...plan.revisions].reverse().map((rev) => (
+            {[...(plan?.revisions ?? [])].reverse().map((rev) => (
               <li key={rev.revision}>
                 <div className="sa-plan-rev-head">
                   <span className="sa-tag">v{rev.revision}</span>

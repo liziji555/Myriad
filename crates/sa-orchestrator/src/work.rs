@@ -695,29 +695,6 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             },
         },
     };
-    // 只要本轮结束把任务留在可续跑状态（中断、停止、看门狗拦停、失败、等待回答），
-    // 就把还标着 running 的步骤复位为 pending，防止下次续跑时漏掉被停下的步骤；已完成步骤与终态任务不动。
-    if matches!(
-        outcome.task_state,
-        Some(TaskState::Open | TaskState::Blocked | TaskState::Waiting)
-    ) {
-        let reset_reason = match outcome.state {
-            RunState::Interrupted => "运行被中断：进行中步骤复位为待处理",
-            RunState::Cancelled => "运行被停止：进行中步骤复位为待处理",
-            RunState::Failed => "运行出错：进行中步骤复位为待处理",
-            _ => "等待继续：进行中步骤复位为待处理",
-        };
-        let (engine, task_id) = (shared.engine.clone(), task.id.clone());
-        if let Err(error) = db(move || {
-            engine
-                .reset_running_plan_steps(&task_id, reset_reason)
-                .map(drop)
-        })
-        .await
-        {
-            tracing::warn!(task = %task.id, "收尾时复位计划步骤失败：{error}");
-        }
-    }
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
     if let Err(error) = db(move || engine.finish_run(&run_id, outcome)).await {
         tracing::error!(task = %task.id, "运行结果没记上：{error}");

@@ -992,7 +992,10 @@ function Shell() {
                                     任务详情 →
                                   </button>
                                 </header>
-                                <TaskPlanSheet plan={plan} />
+                                <TaskPlanSheet
+                                  plan={plan}
+                                  onLoadHistory={() => workspace.tasks.loadPlan(task.id)}
+                                />
                               </article>
                             );
                           })}
