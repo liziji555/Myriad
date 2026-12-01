@@ -562,3 +562,135 @@ async fn plan_scheduler_provisions_isolated_branches_for_parallel_disjoint_write
     assert!(wd_b.branch.as_deref().unwrap().ends_with("-wb"));
     cleanup_step_workdirs(&task.id, &report).await;
 }
+
+/// 分阶段并发探针：第 1 轮（Read 阶段）用 2 方 Barrier 验证并行，第 2 轮（plan_update 进入 External 后）
+/// 停留 120ms 并统计最大并发度与时间区间，严格证明两个任务的 External 阶段绝不重叠。
+struct PhaseTransitionProvider {
+    read_barrier: Arc<Barrier>,
+    ext_delay: Duration,
+    read_active: Arc<AtomicUsize>,
+    max_read_active: Arc<AtomicUsize>,
+    ext_active: Arc<AtomicUsize>,
+    max_ext_active: Arc<AtomicUsize>,
+    ext_intervals: Arc<Mutex<Vec<(Instant, Instant)>>>,
+}
+
+#[async_trait]
+impl Provider for PhaseTransitionProvider {
+    async fn stream(
+        &self,
+        request: ChatRequest,
+        cancel: CancellationToken,
+    ) -> Result<EventStream, LlmError> {
+        // 如果消息历史里已出现 `plan_update` 的工具返回，说明该任务已完成 Read 并获准进入 External 阶段。
+        let in_external_phase = request
+            .messages
+            .iter()
+            .any(|m| m.content.contains("计划已落盘"));
+        if !in_external_phase {
+            let now = self.read_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_read_active.fetch_max(now, Ordering::SeqCst);
+            tokio::time::timeout(Duration::from_secs(5), self.read_barrier.wait())
+                .await
+                .map_err(|_| LlmError::Protocol("两个任务的 Read 阶段未能并行".into()))?;
+            self.read_active.fetch_sub(1, Ordering::SeqCst);
+
+            let args = serde_json::json!({
+                "reason": "读取完成，进入外部步骤",
+                "step_updates": [
+                    { "id": "r1", "status": "done", "outcome": "读取完成" },
+                    { "id": "ext1", "status": "running" }
+                ]
+            })
+            .to_string();
+            let mock = MockProvider::scripted(vec![MockReply::tool_calls(
+                "",
+                &[("pu_1", "plan_update", &args)],
+            )]);
+            mock.stream(request, cancel).await
+        } else {
+            let start = Instant::now();
+            let now = self.ext_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_ext_active.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(self.ext_delay).await;
+            self.ext_active.fetch_sub(1, Ordering::SeqCst);
+            self.ext_intervals
+                .lock()
+                .unwrap()
+                .push((start, Instant::now()));
+
+            let mock = MockProvider::scripted(vec![MockReply::text("外部步骤执行完成")]);
+            mock.stream(request, cancel).await
+        }
+    }
+
+    fn capabilities(&self, model: &str) -> ModelCaps {
+        MockProvider::scripted(vec![]).capabilities(model)
+    }
+}
+
+#[tokio::test]
+async fn two_read_first_plans_advancing_into_external_steps_never_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(PhaseTransitionProvider {
+        read_barrier: Arc::new(Barrier::new(2)),
+        ext_delay: Duration::from_millis(120),
+        read_active: Arc::new(AtomicUsize::new(0)),
+        max_read_active: Arc::new(AtomicUsize::new(0)),
+        ext_active: Arc::new(AtomicUsize::new(0)),
+        max_ext_active: Arc::new(AtomicUsize::new(0)),
+        ext_intervals: Arc::new(Mutex::new(Vec::new())),
+    });
+    let (engine, orch, work) = boot(dir.path(), provider.clone(), 3);
+    let room = engine.list_rooms().unwrap().remove(0);
+    let bot = engine.list_bots().unwrap().remove(0);
+
+    let mut ids = Vec::new();
+    for idx in 1..=2 {
+        let task = engine
+            .create_task(NewTask {
+                room_id: room.id.clone(),
+                title: format!("先读后外部任务 {idx}"),
+                scope: "先只读探索，再切入 external 步骤".into(),
+                acceptance: String::new(),
+                owner_bot_id: Some(bot.id.clone()),
+                created_by: Sender::User,
+                workspace: work.display().to_string(),
+            })
+            .unwrap();
+        engine
+            .update_plan(
+                &task.id,
+                vec![
+                    step("r1", StepEffect::Read, &["crates/alpha"], &[]),
+                    step("ext1", StepEffect::External, &[], &["r1"]),
+                ],
+                "两阶段计划：先读后外部",
+            )
+            .unwrap();
+        ids.push(task.id);
+    }
+
+    orch.resume_tasks();
+    wait_for_review(&engine, &ids).await;
+
+    assert_eq!(
+        provider.max_read_active.load(Ordering::SeqCst),
+        2,
+        "两个任务的 Read 阶段必须真正并行执行"
+    );
+    assert_eq!(
+        provider.max_ext_active.load(Ordering::SeqCst),
+        1,
+        "两个任务通过 plan_update 进入 External 阶段后绝不能并发重叠"
+    );
+    {
+        let intervals = provider.ext_intervals.lock().unwrap();
+        assert_eq!(intervals.len(), 2);
+        assert!(
+            intervals[0].1 <= intervals[1].0,
+            "第二个任务的 External 阶段必须等第一个任务完成后才能执行"
+        );
+    }
+    orch.shutdown().await;
+}

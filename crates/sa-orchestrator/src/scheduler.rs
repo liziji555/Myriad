@@ -225,8 +225,9 @@ pub fn ready_steps(plan: &PlanRevision) -> Vec<&PlanStep> {
         .collect()
 }
 
-/// 从任务的当前计划推导出任务级调度槽位（供任务队列调度器 `work::schedule` 使用）。
-/// - 有计划时，优先取所有就绪步骤（若无就绪步骤则回退到 `Running`/`Failed` 步骤，覆盖自动重试场景），
+/// 从任务的当前计划推导出任务级调度槽位（供任务队列调度器 `work::schedule` 与阶段准入使用）。
+/// - 有计划时，始终合并所有 `Running` 步骤与所有就绪（`ready_steps`）步骤，防止单个独立步骤标成 `Running`
+///   后丢失对正在执行路径的冲突保护；若两者均为空，回退到 `Failed` 步骤以覆盖自动重试场景；
 ///   聚合出最严格的 `effect`（`External > Write > Read > Pure`）与 `touches` 并集；
 /// - 无计划（短任务）时，默认 `Write` 并赋予任务专属虚拟路径（独立任务目录，不误串行无关短任务）。
 pub fn task_slot_from_plan(
@@ -246,12 +247,22 @@ pub fn task_slot_from_plan(
         };
     };
 
-    let mut active_steps: Vec<&PlanStep> = ready_steps(plan);
+    let mut active_steps: Vec<&PlanStep> = plan
+        .steps
+        .iter()
+        .filter(|s| s.status == StepStatus::Running)
+        .collect();
+    let mut seen_ids: HashSet<&str> = active_steps.iter().map(|s| s.id.as_str()).collect();
+    for step in ready_steps(plan) {
+        if seen_ids.insert(step.id.as_str()) {
+            active_steps.push(step);
+        }
+    }
     if active_steps.is_empty() {
         active_steps = plan
             .steps
             .iter()
-            .filter(|s| matches!(s.status, StepStatus::Running | StepStatus::Failed))
+            .filter(|s| s.status == StepStatus::Failed)
             .collect();
     }
     if active_steps.is_empty() {
@@ -918,6 +929,56 @@ mod tests {
             },
         );
         assert_eq!(runnable_cap.len(), 1);
+    }
+
+    #[test]
+    fn running_step_retains_conflict_protection_alongside_independent_pending_step() {
+        let room_id = RoomId::from("room_1".to_string());
+        let task_a = TaskId::from("task_a".to_string());
+        let task_b = TaskId::from("task_b".to_string());
+
+        // 任务 A 有两个独立的写步骤：alpha 已标为 Running，beta 仍是 Pending（就绪）。
+        let mut s_alpha = make_step("alpha", StepEffect::Write, &["crates/alpha"], &[]);
+        s_alpha.status = StepStatus::Running;
+        let s_beta = make_step("beta", StepEffect::Write, &["crates/beta"], &[]);
+        let plan_a = make_plan(&task_a, vec![s_alpha, s_beta]);
+
+        let slot_a = task_slot_from_plan(&room_id, "/repo", &task_a, Some(&plan_a));
+        assert_eq!(slot_a.effect, StepEffect::Write);
+        assert!(slot_a.touches.iter().any(|p| p == "crates/alpha"));
+        assert!(slot_a.touches.iter().any(|p| p == "crates/beta"));
+
+        // 排队中的任务 B 要写 crates/alpha，必须继续被任务 A 的运行中步骤拦住！
+        let plan_b = make_plan(
+            &task_b,
+            vec![make_step(
+                "b1",
+                StepEffect::Write,
+                &["crates/alpha/lib.rs"],
+                &[],
+            )],
+        );
+        let slot_b = task_slot_from_plan(&room_id, "/repo", &task_b, Some(&plan_b));
+        assert!(
+            !can_admit_task_slot(
+                &slot_b,
+                std::slice::from_ref(&slot_a),
+                &SchedulerLimits::default()
+            ),
+            "任务 A 正在运行 alpha 写步骤时，不得放行同目录的任务 B"
+        );
+
+        // 重试场景兜底：当只有 Failed 步骤时，依然保留其 Write 范围保护。
+        let mut s_failed = make_step("f1", StepEffect::Write, &["crates/alpha"], &[]);
+        s_failed.status = StepStatus::Failed;
+        let plan_retry = make_plan(&task_a, vec![s_failed]);
+        let retry_slot = task_slot_from_plan(&room_id, "/repo", &task_a, Some(&plan_retry));
+        assert_eq!(retry_slot.effect, StepEffect::Write);
+        assert!(!can_admit_task_slot(
+            &slot_b,
+            std::slice::from_ref(&retry_slot),
+            &SchedulerLimits::default()
+        ));
     }
 
     #[tokio::test]

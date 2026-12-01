@@ -45,12 +45,24 @@ const UNPUSHED_NOTE: &str =
 struct RunningWork {
     cancel: CancellationToken,
     handle: JoinHandle<()>,
-    slot: crate::scheduler::ActiveSlot,
+    /// 当前实际持有的活跃调度槽位；`None` 表示任务正停在阶段切换边界等待准入。
+    slot: Option<crate::scheduler::ActiveSlot>,
+    /// 任务停在阶段切换边界时正在等待获取的目标槽位（防止排队新任务插队导致饥饿）。
+    pending_slot: Option<crate::scheduler::ActiveSlot>,
+}
+
+impl RunningWork {
+    /// 用于队列准入与并发计数：任务停在边界时以其待获取的目标槽位参与占位与防插队。
+    fn effective_slot(&self) -> Option<&crate::scheduler::ActiveSlot> {
+        self.slot.as_ref().or(self.pending_slot.as_ref())
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Works {
     wake: Arc<Notify>,
+    /// 任一运行任务的槽位释放、切换或退出时广播，唤醒在阶段边界等待准入的任务。
+    slot_changed: Arc<Notify>,
     scheduler: Mutex<Option<JoinHandle<()>>>,
     /// 正在跑的任务、停下它用的开关以及当前占用的调度槽位（`effect` / `touches`）。
     running: Mutex<HashMap<TaskId, RunningWork>>,
@@ -65,7 +77,106 @@ pub(crate) struct Works {
     pub(crate) accepting: tokio::sync::Mutex<()>,
 }
 
-/// 计划变更后同步刷新正在运行任务的调度槽位，并叫醒调度器重新评估排队任务。
+/// 正在运行的任务切换到新计划阶段（如 Read -> External 或进入重叠 Write）前，
+/// 先释放旧活跃槽位并等待直至与所有其他活跃任务无冲突后再原子占用新槽位：
+/// - 释放旧槽位避免两个并发 Read 任务同时升级为 External/Write 时互相死锁；
+/// - 保留 `pending_slot` 防止排队中的新 Open 任务插队饿死正在等待升级的运行任务。
+pub(crate) async fn acquire_plan_slot(
+    shared: &Arc<Shared>,
+    task_id: &TaskId,
+    new_slot: crate::scheduler::ActiveSlot,
+    cancel: &CancellationToken,
+) -> Result<Option<crate::scheduler::ActiveSlot>, String> {
+    let original_slot = {
+        let running = shared.works.running.lock().unwrap();
+        running
+            .get(task_id)
+            .and_then(|entry| entry.effective_slot().cloned())
+    };
+    loop {
+        if cancel.is_cancelled() || shared.shutdown.is_cancelled() {
+            {
+                let mut running = shared.works.running.lock().unwrap();
+                if let Some(entry) = running.get_mut(task_id) {
+                    entry.pending_slot = None;
+                }
+            }
+            shared.works.slot_changed.notify_waiters();
+            shared.works.wake.notify_one();
+            return Err("等待阶段调度准入时被取消".into());
+        }
+
+        // 在拿锁前注册等待者，避免检查冲突与 .await 之间发生广播导致唤醒丢失。
+        let notified = shared.works.slot_changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let acquired = {
+            let mut running = shared.works.running.lock().unwrap();
+            let released_old = match running.get_mut(task_id) {
+                Some(entry) => {
+                    let released = entry.slot.take().is_some();
+                    entry.pending_slot = Some(new_slot.clone());
+                    released
+                }
+                None => return Ok(None),
+            };
+
+            let conflicts_other = running.iter().any(|(other_id, other)| {
+                other_id != task_id
+                    && other
+                        .slot
+                        .as_ref()
+                        .is_some_and(|s| crate::scheduler::slots_conflict(s, &new_slot))
+            });
+
+            if !conflicts_other {
+                if let Some(entry) = running.get_mut(task_id) {
+                    entry.slot = Some(new_slot.clone());
+                    entry.pending_slot = None;
+                }
+                true
+            } else {
+                if released_old {
+                    // 刚释放了旧槽位，立刻通知其他可能因我们旧槽位而等待的任务。
+                    shared.works.slot_changed.notify_waiters();
+                }
+                false
+            }
+        };
+
+        if acquired {
+            shared.works.slot_changed.notify_waiters();
+            shared.works.wake.notify_one();
+            return Ok(original_slot);
+        }
+
+        tokio::select! {
+            _ = notified => {}
+            _ = cancel.cancelled() => {}
+            _ = shared.shutdown.cancelled() => {}
+        }
+    }
+}
+
+/// 当计划写库校验失败时，还原任务先前持有的调度槽位并通知其他等待者。
+pub(crate) fn restore_slot_and_kick(
+    shared: &Arc<Shared>,
+    task_id: &TaskId,
+    slot: Option<crate::scheduler::ActiveSlot>,
+) {
+    {
+        let mut running = shared.works.running.lock().unwrap();
+        if let Some(entry) = running.get_mut(task_id) {
+            entry.slot = slot;
+            entry.pending_slot = None;
+        }
+    }
+    shared.works.slot_changed.notify_waiters();
+    kick(shared);
+}
+
+/// 计划变更后同步刷新正在运行任务的调度槽位，并叫醒调度器与阶段等待者重新评估。
 pub(crate) fn refresh_slot_and_kick(
     shared: &Arc<Shared>,
     task_id: &TaskId,
@@ -74,14 +185,19 @@ pub(crate) fn refresh_slot_and_kick(
     {
         let mut running = shared.works.running.lock().unwrap();
         if let Some(entry) = running.get_mut(task_id) {
-            entry.slot = crate::scheduler::task_slot_from_plan(
-                &entry.slot.room_id,
-                &entry.slot.workspace,
-                task_id,
-                Some(plan),
-            );
+            if let Some(cur) = entry.effective_slot() {
+                let updated = crate::scheduler::task_slot_from_plan(
+                    &cur.room_id,
+                    &cur.workspace,
+                    task_id,
+                    Some(plan),
+                );
+                entry.slot = Some(updated);
+                entry.pending_slot = None;
+            }
         }
     }
+    shared.works.slot_changed.notify_waiters();
     kick(shared);
 }
 
@@ -148,8 +264,10 @@ async fn schedule(shared: Arc<Shared>) {
         // 在同一把锁里按「房间并行上限 + 全局并行上限 + 预算 + effect/touches 冲突」做准入和占位：
         // 任务结束时也要拿这把锁把自己去掉，再叫醒调度器放行后续排队的任务。
         let mut running = shared.works.running.lock().unwrap();
-        let mut active_slots: Vec<crate::scheduler::ActiveSlot> =
-            running.values().map(|r| r.slot.clone()).collect();
+        let mut active_slots: Vec<crate::scheduler::ActiveSlot> = running
+            .values()
+            .filter_map(|r| r.effective_slot().cloned())
+            .collect();
         for (task, slot) in open {
             if running.len() >= limits.global_max_parallel || shared.shutdown.is_cancelled() {
                 break;
@@ -170,6 +288,8 @@ async fn schedule(shared: Arc<Shared>) {
                 shared.works.stopped.lock().unwrap().remove(&id);
                 shared.works.halted.lock().unwrap().remove(&id);
                 shared.works.pulses.lock().unwrap().remove(&id);
+                // 通知所有停在阶段边界等待槽位的运行任务立即重新评估。
+                shared.works.slot_changed.notify_waiters();
                 // 任务到此为止（不用做了，或者被取消）：独立目录不留。
                 // 要在把自己从表里去掉之后再看：之前来的取消指望这里删目录，之后来的取消会自己删。
                 let (engine, task_id) = (shared.engine.clone(), id.clone());
@@ -187,7 +307,8 @@ async fn schedule(shared: Arc<Shared>) {
                 RunningWork {
                     cancel,
                     handle,
-                    slot,
+                    slot: Some(slot),
+                    pending_slot: None,
                 },
             );
         }
