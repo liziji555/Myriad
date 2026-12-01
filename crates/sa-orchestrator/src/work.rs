@@ -2036,6 +2036,14 @@ fn segment_is_check(segment: &str) -> bool {
                     idx += 1;
                     break;
                 }
+                if bin == "command"
+                    && flag.starts_with('-')
+                    && !flag.starts_with("--")
+                    && flag[1..].chars().any(|c| c == 'v' || c == 'V')
+                {
+                    // POSIX `command -v` / `command -V` 只探测命令路径，并不执行测试。
+                    return false;
+                }
                 if bin == "env" && matches!(flag, "-u" | "--unset" | "-C" | "--chdir") {
                     idx = (idx + 2).min(tokens.len());
                     continue;
@@ -2751,8 +2759,13 @@ mod tests {
         assert!(looks_like_check_command(
             "npx -y -p typescript tsc --noEmit"
         ));
+        assert!(looks_like_check_command("command -p pytest tests/"));
+        assert!(looks_like_check_command("command -- cargo test"));
 
-        // 安装/准备/列举/打印命令绝不能误判为跑过检查
+        // 安装/准备/列举/探测/打印命令绝不能误判为跑过检查
+        assert!(!looks_like_check_command("command -v pytest"));
+        assert!(!looks_like_check_command("command -V vitest"));
+        assert!(!looks_like_check_command("command -pv pytest"));
         assert!(!looks_like_check_command("cargo nextest list"));
         assert!(!looks_like_check_command("pip install pytest"));
         assert!(!looks_like_check_command("python -m pip install pytest"));

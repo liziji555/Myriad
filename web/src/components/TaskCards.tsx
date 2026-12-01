@@ -265,6 +265,16 @@ export interface ResultCardProps {
   onPrefill?(text: string): void;
 }
 
+/** 解析指定文件的展示 Diff：优先返回已拉取的完整 Diff，否则回退到结果卡固化快照；使用 Map 防止 `constructor` 等原型链名冲突。 */
+export function resolveResultFileDiff(
+  card: ResultCard,
+  diffCache: ReadonlyMap<string, DeskDiff>,
+  path: string | null,
+): DeskDiff | undefined {
+  if (!path) return undefined;
+  return diffCache.get(path) ?? card.files.find((f) => f.path === path)?.diff;
+}
+
 /** 结构化结果卡（01 主控与执行 第 6 节）：固定展示结论、文件 Diff、检查结果、开销与预估对比及五个固定操作按钮。 */
 export function ResultCardView({
   card,
@@ -277,7 +287,7 @@ export function ResultCardView({
   onPrefill,
 }: ResultCardProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
-  const [diffCache, setDiffCache] = useState<Record<string, DeskDiff>>({});
+  const [diffCache, setDiffCache] = useState<Map<string, DeskDiff>>(() => new Map());
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [noteMode, setNoteMode] = useState<"continue" | "reject" | null>(null);
@@ -305,7 +315,7 @@ export function ResultCardView({
     setDiffError(null);
     const matched = card.files.find((f) => f.path === path);
     const snapshot = matched?.diff;
-    if (diffCache[path]) return;
+    if (diffCache.has(path)) return;
     // 未截断的固化快照直接展示（不受后续重做或验收清理影响）。
     if (snapshot && !snapshot.truncated) return;
     // 最新待验收卡上的快照被 32 KiB 截断时，尝试从实时接口拉取最高 256 KiB 的完整 Diff；失败时优雅回退到快照。
@@ -318,7 +328,11 @@ export function ResultCardView({
     setDiffLoading(true);
     try {
       const diff = await api.taskDiff(resolvedTaskId, path);
-      setDiffCache((prev) => ({ ...prev, [path]: diff }));
+      setDiffCache((prev) => {
+        const next = new Map(prev);
+        next.set(path, diff);
+        return next;
+      });
     } catch (cause) {
       if (!snapshot) {
         setDiffError(cause instanceof Error ? cause.message : String(cause));
@@ -376,9 +390,7 @@ export function ResultCardView({
     setActionError(null);
   };
 
-  const activeDiff = openPath
-    ? (diffCache[openPath] ?? card.files.find((f) => f.path === openPath)?.diff)
-    : undefined;
+  const activeDiff = resolveResultFileDiff(card, diffCache, openPath);
 
   return (
     <div className="sa-result-card" aria-label="任务结果卡">

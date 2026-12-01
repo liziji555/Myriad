@@ -7,6 +7,7 @@ import {
   draftResumePlan,
   formatResultCost,
   formatResultDuration,
+  resolveResultFileDiff,
 } from "./TaskCards";
 import type { TaskActions } from "../api/useWorkspace";
 import type { Bot, ResultCard, Task } from "../api/types";
@@ -203,5 +204,21 @@ describe("ResultCardView", () => {
     expect(formatResultDuration(12_400)).toBe("12 秒");
     expect(formatResultDuration(120_000)).toBe("2 分钟");
     expect(formatResultDuration(95_000)).toBe("1 分 35 秒");
+  });
+
+  it("resolves saved diff safely for inherited object property names like constructor", () => {
+    const savedPatch = {
+      path: "constructor",
+      binary: false,
+      truncated: false,
+      patch: "@@ -0,0 +1 @@\n+hello\n",
+    };
+    const card: ResultCard = {
+      ...sampleCard(),
+      files: [{ path: "constructor", change: "新增", diff: savedPatch }],
+    };
+    const emptyCache = new Map<string, typeof savedPatch>();
+    expect(resolveResultFileDiff(card, emptyCache, "constructor")).toEqual(savedPatch);
+    expect(resolveResultFileDiff(card, emptyCache, "toString")).toBeUndefined();
   });
 });
