@@ -73,6 +73,9 @@ pub enum EventKind {
     /// 任务的计划新建或修改了。payload 是完整的 [`crate::PlanRevision`]。
     #[serde(rename = "plan.updated")]
     PlanUpdated,
+    /// 节点状态或观察器结论变了。payload 是完整的 [`crate::Node`]。
+    #[serde(rename = "node.updated")]
+    NodeUpdated,
 }
 
 impl EventKind {
@@ -101,6 +104,7 @@ impl EventKind {
             Self::HandoffCreated => "handoff.created",
             Self::HandoffUpdated => "handoff.updated",
             Self::PlanUpdated => "plan.updated",
+            Self::NodeUpdated => "node.updated",
         }
     }
 
@@ -129,6 +133,7 @@ impl EventKind {
             "handoff.created" => Some(Self::HandoffCreated),
             "handoff.updated" => Some(Self::HandoffUpdated),
             "plan.updated" => Some(Self::PlanUpdated),
+            "node.updated" => Some(Self::NodeUpdated),
             _ => None,
         }
     }
@@ -186,6 +191,7 @@ mod tests {
             EventKind::HandoffCreated,
             EventKind::HandoffUpdated,
             EventKind::PlanUpdated,
+            EventKind::NodeUpdated,
         ] {
             assert_eq!(EventKind::parse(kind.as_str()), Some(kind));
             assert_eq!(

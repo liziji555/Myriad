@@ -43,6 +43,11 @@ pub enum TaskCommand {
         /// 任务 ID（可以只写开头几位）
         task: String,
     },
+    /// 看一个任务的全部节点和观察器结论
+    Nodes {
+        /// 任务 ID（可以只写开头几位）
+        task: String,
+    },
     /// 开一个任务，并等它做到需要你处理的地方
     Add {
         /// 一句话的标题
@@ -135,6 +140,11 @@ async fn execute(app: &App, command: TaskCommand, out: &mut impl Write) -> Resul
         TaskCommand::Plan { task } => {
             let task = find_task(app, &task)?;
             show_plan(app, &task, out)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        TaskCommand::Nodes { task } => {
+            let task = find_task(app, &task)?;
+            show_nodes(app, &task, out)?;
             return Ok(ExitCode::SUCCESS);
         }
         TaskCommand::Add {
@@ -459,6 +469,53 @@ fn show_plan(app: &App, task: &Task, out: &mut impl Write) -> Result<()> {
                 "    v{}：{}",
                 rev.revision,
                 crate::chat::printable(reason)
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn show_nodes(app: &App, task: &Task, out: &mut impl Write) -> Result<()> {
+    let nodes = app.engine.list_task_nodes(&task.id)?;
+    writeln!(
+        out,
+        "{}  [{}]  {}（共 {} 个节点）",
+        task.id,
+        state_label(task.state),
+        crate::chat::printable(&task.title),
+        nodes.len()
+    )?;
+    for node in nodes {
+        let verdict = match node.verdict {
+            Some(sa_protocol::NodeVerdict::Success) => "成功",
+            Some(sa_protocol::NodeVerdict::Failure) => "失败",
+            Some(sa_protocol::NodeVerdict::Partial) => "部分完成",
+            None => "进行中",
+        };
+        let step = node.step_id.as_deref().unwrap_or("-");
+        writeln!(
+            out,
+            "  - {}  [{} / {}]  步骤={}  花费=¥{:.3}",
+            node.id,
+            node.state.as_str(),
+            verdict,
+            step,
+            node.cost
+        )?;
+        if !node.verdict_note.is_empty() {
+            writeln!(
+                out,
+                "      结论：{}",
+                crate::chat::printable(&node.verdict_note)
+            )?;
+        }
+        for sig in &node.signatures {
+            writeln!(
+                out,
+                "      签名：{} ({}) {}",
+                sig.code.as_str(),
+                sig.detail_hash,
+                crate::chat::printable(&sig.detail)
             )?;
         }
     }

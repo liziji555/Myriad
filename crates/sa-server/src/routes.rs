@@ -467,6 +467,22 @@ pub async fn list_room_plans(
     Ok(Json(plans))
 }
 
+pub async fn task_nodes(
+    State(state): State<AppState>,
+    Path(task_id): Path<TaskId>,
+) -> Result<Json<Vec<sa_protocol::Node>>, AppError> {
+    let nodes = blocking(&state, move |engine| engine.list_task_nodes(&task_id)).await?;
+    Ok(Json(nodes))
+}
+
+pub async fn get_node(
+    State(state): State<AppState>,
+    Path(node_id): Path<sa_protocol::NodeId>,
+) -> Result<Json<sa_protocol::Node>, AppError> {
+    let node = blocking(&state, move |engine| engine.get_node(&node_id)).await?;
+    Ok(Json(node))
+}
+
 /// 任务操作的请求体可以不带；带了就必须是合法的 JSON。
 fn action_body(body: &Bytes) -> Result<TaskActionRequest, AppError> {
     if body.iter().all(u8::is_ascii_whitespace) {

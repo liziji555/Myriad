@@ -267,6 +267,48 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             return;
         }
     };
+    // 登记统一节点（01 第 1.2 节）：指回本次 task_run，并挂接计划中的当前步骤与重做链 retry_of。
+    let (engine, task_id, room_id, run_id_str, bot_id) = (
+        shared.engine.clone(),
+        task.id.clone(),
+        task.room_id.clone(),
+        run.id.to_string(),
+        bot.id.clone(),
+    );
+    let node_meta = db(move || {
+        let plan = engine.latest_plan(&task_id)?;
+        let step_id = plan.as_ref().and_then(|p| {
+            p.steps
+                .iter()
+                .find(|s| s.status == sa_protocol::StepStatus::Running)
+                .or_else(|| sa_engine::next_plan_steps(p).into_iter().next())
+                .map(|s| s.id.clone())
+        });
+        let prior_nodes = engine.list_task_nodes(&task_id)?;
+        let retry_of = prior_nodes
+            .iter()
+            .rev()
+            .find(|n| n.step_id == step_id && n.state.is_finished())
+            .map(|n| n.id.clone());
+        let start_cost = engine
+            .task_spend(&task_id)
+            .map(|s| sa_engine::micros_to_cost(s.total))
+            .unwrap_or(0.0);
+        let node = engine.create_node(sa_engine::NewNode {
+            source_kind: sa_protocol::NodeSourceKind::TaskRun,
+            source_id: run_id_str,
+            room_id,
+            task_id: Some(task_id),
+            step_id: step_id.clone(),
+            bot_id,
+            version_id: String::new(),
+            retry_of,
+            state: sa_protocol::NodeState::Running,
+        })?;
+        Ok((node.id, step_id, start_cost))
+    })
+    .await
+    .ok();
 
     let pulse = Arc::new(AtomicI64::new(sa_engine::now_ms()));
     shared
@@ -617,13 +659,14 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         TurnEnd::Failed(reason) => (MessageState::Failed, Some(reason.clone())),
     };
     let (engine, id, failure) = (shared.engine.clone(), draft.id.clone(), error.clone());
-    let said = match db(move || engine.finish_message(&id, message_state, failure)).await {
-        Ok(message) => message.content,
-        Err(error) => {
-            tracing::error!(task = %task.id, "运行过程没写进去：{error}");
-            String::new()
-        }
-    };
+    let (said, recorded_steps) =
+        match db(move || engine.finish_message(&id, message_state, failure)).await {
+            Ok(message) => (message.content, message.steps),
+            Err(error) => {
+                tracing::error!(task = %task.id, "运行过程没写进去：{error}");
+                (String::new(), vec![])
+            }
+        };
 
     // 不管怎么结束的，目录里的改动都记下来：下一次运行、验收都从这里接着。
     let artifacts = match workdir::commit_and_diff(&workdir, &task.title).await {
@@ -678,7 +721,9 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             task_state: Some(TaskState::Blocked),
             // 人点的停止优先：看门狗和人同时停它时，按人停的算。
             note: halted
+                .as_ref()
                 .filter(|_| !stopped)
+                .cloned()
                 .unwrap_or_else(|| STOPPED_NOTE.into()),
             artifacts,
         },
@@ -695,9 +740,107 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             },
         },
     };
+    let obs_run_state = outcome.state;
+    let obs_report_status = outcome.report.as_ref().map(|r| r.status);
+    let obs_error = outcome.error.clone();
+    let changed_files: Vec<String> = outcome
+        .artifacts
+        .as_ref()
+        .map(|items| {
+            items
+                .iter()
+                .filter(|(k, _, _)| *k == ArtifactKind::File)
+                .map(|(_, path, _)| path.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
     if let Err(error) = db(move || engine.finish_run(&run_id, outcome)).await {
         tracing::error!(task = %task.id, "运行结果没记上：{error}");
+    }
+
+    // 节点收尾观察（01 第 4 节）：按客观 → 范围 → 行为产出不可变结论并登记失败签名。
+    if let Some((node_id, node_step_id, start_cost)) = node_meta {
+        let (engine, task_id) = (shared.engine.clone(), task.id.clone());
+        let (touches, end_cost) = db(move || {
+            let plan = engine.latest_plan(&task_id)?;
+            let touches = plan
+                .map(|p| {
+                    if let Some(ref sid) = node_step_id {
+                        if let Some(step) = p.steps.iter().find(|s| &s.id == sid) {
+                            if !step.touches.is_empty() {
+                                return step.touches.clone();
+                            }
+                        }
+                    }
+                    p.steps
+                        .into_iter()
+                        .flat_map(|s| s.touches)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let spend = engine
+                .task_spend(&task_id)
+                .map(|s| sa_engine::micros_to_cost(s.total))
+                .unwrap_or(0.0);
+            Ok((touches, spend))
+        })
+        .await
+        .unwrap_or_default();
+        let node_cost = (end_cost - start_cost).max(0.0);
+
+        let tool_calls: Vec<crate::observer::ObservedToolCall> = recorded_steps
+            .iter()
+            .map(crate::observer::ObservedToolCall::from_tool_step)
+            .collect();
+        let obs = crate::observer::observe(&crate::observer::ObservationInput {
+            run_state: Some(obs_run_state),
+            report_status: obs_report_status,
+            error: obs_error,
+            halt_reason: halted.filter(|_| !stopped),
+            user_reject_note: None,
+            check: None,
+            touches,
+            changed_files,
+            tool_calls,
+            plugin_judgements: vec![],
+        });
+        let node_state = match obs_run_state {
+            RunState::Succeeded => sa_protocol::NodeState::Succeeded,
+            RunState::Failed => {
+                if obs
+                    .signatures
+                    .iter()
+                    .any(|s| s.code == sa_protocol::FailureCode::Timeout)
+                {
+                    sa_protocol::NodeState::TimedOut
+                } else {
+                    sa_protocol::NodeState::Failed
+                }
+            }
+            RunState::Cancelled => sa_protocol::NodeState::Cancelled,
+            RunState::Interrupted => sa_protocol::NodeState::Interrupted,
+            RunState::Running => sa_protocol::NodeState::Failed,
+        };
+        let engine = shared.engine.clone();
+        if let Err(error) = db(move || {
+            engine.finish_node(
+                &node_id,
+                sa_engine::NodeFinish {
+                    state: node_state,
+                    verdict: obs.verdict,
+                    verdict_note: obs.note,
+                    signatures: obs.signatures,
+                    cost: node_cost,
+                    trajectory_path: String::new(),
+                },
+            )
+        })
+        .await
+        {
+            tracing::warn!(task = %task.id, "节点结论没能记上：{error}");
+        }
     }
 }
 

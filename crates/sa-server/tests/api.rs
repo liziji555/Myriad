@@ -1567,3 +1567,83 @@ async fn task_plan_endpoint_returns_revisions_and_404_for_missing_task() {
     let missing = app.oneshot(get("/api/tasks/tsk_nope/plan")).await.unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn task_nodes_and_node_detail_endpoints_work_over_http() {
+    let (app, engine) = app();
+    let room = engine.list_rooms().unwrap().remove(0);
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = engine
+        .create_task(sa_engine::NewTask {
+            room_id: room.id.clone(),
+            title: "节点接口测试".into(),
+            scope: "测试 /api/tasks/{id}/nodes 与 /api/nodes/{id}".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(bot.id.clone()),
+            created_by: sa_protocol::Sender::User,
+            workspace: String::new(),
+        })
+        .unwrap();
+
+    let created = engine
+        .create_node(sa_engine::NewNode {
+            source_kind: sa_protocol::NodeSourceKind::TaskRun,
+            source_id: "run_test".into(),
+            room_id: room.id,
+            task_id: Some(task.id.clone()),
+            step_id: Some("s1".into()),
+            bot_id: bot.id,
+            version_id: String::new(),
+            retry_of: None,
+            state: sa_protocol::NodeState::Running,
+        })
+        .unwrap();
+    let sig = sa_engine::make_failure_signature(sa_protocol::FailureCode::Test, "assert_eq failed");
+    let finished = engine
+        .finish_node(
+            &created.id,
+            sa_engine::NodeFinish {
+                state: sa_protocol::NodeState::Failed,
+                verdict: sa_protocol::NodeVerdict::Failure,
+                verdict_note: "执行失败（F-TEST）".into(),
+                signatures: vec![sig],
+                cost: 0.05,
+                trajectory_path: String::new(),
+            },
+        )
+        .unwrap();
+
+    let listed: Vec<sa_protocol::Node> = json(
+        app.clone()
+            .oneshot(get(&format!("/api/tasks/{}/nodes", task.id)))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(listed, vec![finished.clone()]);
+
+    let single: sa_protocol::Node = json(
+        app.clone()
+            .oneshot(get(&format!("/api/nodes/{}", created.id)))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(single, finished);
+
+    assert_eq!(
+        app.clone()
+            .oneshot(get("/api/tasks/tsk_nope/nodes"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.oneshot(get("/api/nodes/nod_nope"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}

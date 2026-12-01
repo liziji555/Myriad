@@ -31,6 +31,8 @@ import type {
   ImportTemplateRequest,
   Message,
   MessagePage,
+  Node,
+  NodeId,
   Notice,
   NoticeId,
   PlanRevision,
@@ -171,6 +173,10 @@ export const api = {
   getTask: (taskId: TaskId) => request<TaskDetail>(taskPath(taskId)),
   /** 一个任务的当前计划和历次修改记录。 */
   taskPlan: (taskId: TaskId) => request<TaskPlan>(taskPath(taskId, "plan")),
+  /** 一个任务的全部节点与观察器结论。 */
+  taskNodes: (taskId: TaskId) => request<Node[]>(taskPath(taskId, "nodes")),
+  /** 单个节点详情（结论、失败签名、花费等）。 */
+  getNode: (nodeId: NodeId) => request<Node>(`/api/nodes/${encodeURIComponent(nodeId)}`),
   /** 让草稿、等回答、卡住的任务继续；任务正在做时只把 `note` 带给它。 */
   resumeTask: (taskId: TaskId, body: TaskActionRequest) =>
     postJson<Task>(taskPath(taskId, "resume"), body),

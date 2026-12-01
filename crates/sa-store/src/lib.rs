@@ -14,6 +14,7 @@ pub mod events;
 pub mod external;
 pub mod handoffs;
 pub mod messages;
+pub mod nodes;
 pub mod notices;
 pub mod plans;
 pub mod queue;

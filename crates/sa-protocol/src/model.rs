@@ -1,6 +1,6 @@
 use crate::{
-    ApprovalId, ArtifactId, BotId, HandoffId, LinkId, MessageId, Millis, NoticeId, QueuedId,
-    RoomId, RoutineId, RuleId, RunId, TaskId,
+    ApprovalId, ArtifactId, BotId, HandoffId, LinkId, MessageId, Millis, NodeId, NoticeId,
+    QueuedId, RoomId, RoutineId, RuleId, RunId, TaskId,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -933,6 +933,207 @@ pub struct TaskPlan {
     pub task_id: TaskId,
     pub current: Option<PlanRevision>,
     pub revisions: Vec<PlanRevision>,
+}
+
+/// 节点指向的原记录来源（01 主控与执行 第 1.2 节）：原有表和状态不变，`nodes` 只做统一索引。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum NodeSourceKind {
+    TaskRun,
+    Handoff,
+    RoomTurn,
+}
+
+str_enum!(NodeSourceKind {
+    TaskRun => "task_run",
+    Handoff => "handoff",
+    RoomTurn => "room_turn",
+});
+
+/// 节点的生命周期状态（01 主控与执行 第 1.2 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum NodeState {
+    Pending,
+    Dispatched,
+    Running,
+    WaitingApproval,
+    Succeeded,
+    Failed,
+    Cancelled,
+    TimedOut,
+    Interrupted,
+    Reported,
+}
+
+str_enum!(NodeState {
+    Pending => "pending",
+    Dispatched => "dispatched",
+    Running => "running",
+    WaitingApproval => "waiting_approval",
+    Succeeded => "succeeded",
+    Failed => "failed",
+    Cancelled => "cancelled",
+    TimedOut => "timed_out",
+    Interrupted => "interrupted",
+    Reported => "reported",
+});
+
+impl NodeState {
+    /// 节点是否已经结束（结束态的结论与失败签名不可修改；仅允许再标记为 `Reported`）。
+    pub fn is_finished(self) -> bool {
+        matches!(
+            self,
+            Self::Succeeded
+                | Self::Failed
+                | Self::Cancelled
+                | Self::TimedOut
+                | Self::Interrupted
+                | Self::Reported
+        )
+    }
+}
+
+/// 观察器给出的节点结论（01 主控与执行 第 4 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum NodeVerdict {
+    Success,
+    Failure,
+    Partial,
+}
+
+str_enum!(NodeVerdict {
+    Success => "success",
+    Failure => "failure",
+    Partial => "partial",
+});
+
+/// 14 种固定失败签名代码（01 主控与执行 第 4.1 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub enum FailureCode {
+    #[serde(rename = "F-TEST")]
+    Test,
+    #[serde(rename = "F-BUILD")]
+    Build,
+    #[serde(rename = "F-TIMEOUT")]
+    Timeout,
+    #[serde(rename = "F-LOOP")]
+    Loop,
+    #[serde(rename = "F-NO-PROGRESS")]
+    NoProgress,
+    #[serde(rename = "F-SCOPE")]
+    Scope,
+    #[serde(rename = "F-BAD-PATH")]
+    BadPath,
+    #[serde(rename = "F-PERM")]
+    Perm,
+    #[serde(rename = "F-TOOL")]
+    Tool,
+    #[serde(rename = "F-MODEL")]
+    Model,
+    #[serde(rename = "F-CONTEXT")]
+    Context,
+    #[serde(rename = "F-BUDGET")]
+    Budget,
+    #[serde(rename = "F-USER-REJECT")]
+    UserReject,
+    #[serde(rename = "F-OTHER")]
+    Other,
+}
+
+str_enum!(FailureCode {
+    Test => "F-TEST",
+    Build => "F-BUILD",
+    Timeout => "F-TIMEOUT",
+    Loop => "F-LOOP",
+    NoProgress => "F-NO-PROGRESS",
+    Scope => "F-SCOPE",
+    BadPath => "F-BAD-PATH",
+    Perm => "F-PERM",
+    Tool => "F-TOOL",
+    Model => "F-MODEL",
+    Context => "F-CONTEXT",
+    Budget => "F-BUDGET",
+    UserReject => "F-USER-REJECT",
+    Other => "F-OTHER",
+});
+
+impl FailureCode {
+    pub const ALL: [Self; 14] = [
+        Self::Test,
+        Self::Build,
+        Self::Timeout,
+        Self::Loop,
+        Self::NoProgress,
+        Self::Scope,
+        Self::BadPath,
+        Self::Perm,
+        Self::Tool,
+        Self::Model,
+        Self::Context,
+        Self::Budget,
+        Self::UserReject,
+        Self::Other,
+    ];
+}
+
+/// 一条失败签名：代码 + 归一化细节哈希（用于判断「是不是同一个错」）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FailureSignature {
+    pub code: FailureCode,
+    pub detail_hash: String,
+    pub detail: String,
+}
+
+/// `failure_signatures` 表里的累计记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FailureSignatureRecord {
+    pub code: FailureCode,
+    pub detail_hash: String,
+    pub detail: String,
+    #[ts(type = "number")]
+    pub first_seen: Millis,
+    #[ts(type = "number")]
+    pub last_seen: Millis,
+    #[ts(type = "number")]
+    pub count: u64,
+}
+
+/// 统一登记的一次 Bot 运行节点（`nodes` 表，也是 `node.updated` 事件的 payload）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Node {
+    pub id: NodeId,
+    pub source_kind: NodeSourceKind,
+    pub source_id: String,
+    pub room_id: RoomId,
+    pub task_id: Option<TaskId>,
+    pub step_id: Option<String>,
+    pub bot_id: BotId,
+    /// 所用的配置版本编号（P3-3 接入前为空串）。
+    #[serde(default)]
+    pub version_id: String,
+    pub state: NodeState,
+    pub verdict: Option<NodeVerdict>,
+    #[serde(default)]
+    pub verdict_note: String,
+    #[serde(default)]
+    pub signatures: Vec<FailureSignature>,
+    pub retry_of: Option<NodeId>,
+    pub cost: f64,
+    #[ts(type = "number")]
+    pub started_at: Millis,
+    #[ts(type = "number | null")]
+    pub ended_at: Option<Millis>,
+    #[serde(default)]
+    pub trajectory_path: String,
 }
 
 #[cfg(test)]

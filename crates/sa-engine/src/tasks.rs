@@ -247,6 +247,7 @@ impl Engine {
                     ));
                 }
             } else {
+                let was_review = task.state == TaskState::Review;
                 check_move(task, TaskState::Open)?;
                 if let Some(owner) = owner {
                     let room = rooms::get(tx, &task.room_id)?
@@ -261,6 +262,19 @@ impl Engine {
                 }
                 task.state = TaskState::Open;
                 task.note = note.to_string();
+                // 验收被打回：把退回原因记进失败签名表（F-USER-REJECT）。
+                if was_review {
+                    let detail = if note.is_empty() {
+                        "用户退回验收"
+                    } else {
+                        note
+                    };
+                    let sig = crate::nodes::make_failure_signature(
+                        sa_protocol::FailureCode::UserReject,
+                        detail,
+                    );
+                    sa_store::nodes::record_signature(tx, &sig, now_ms())?;
+                }
                 // 人让它继续，就是同意它再花一份任务的额度。
                 let spent = sa_store::usage::task_cost(tx, &task.id)?;
                 tasks::set_spend_floor(tx, &task.id, spent)?;
@@ -525,6 +539,26 @@ impl Engine {
                     &to_json(&run),
                     now,
                 )?;
+                if let Some(mut node) = sa_store::nodes::by_source(
+                    tx,
+                    sa_protocol::NodeSourceKind::TaskRun,
+                    run.id.as_str(),
+                )? {
+                    if !node.state.is_finished() {
+                        node.state = sa_protocol::NodeState::Interrupted;
+                        node.verdict = Some(sa_protocol::NodeVerdict::Partial);
+                        node.verdict_note = "服务重启打断".into();
+                        node.ended_at = Some(now);
+                        sa_store::nodes::update(tx, &node)?;
+                        last = Some(events::append(
+                            tx,
+                            Some(&node.room_id),
+                            EventKind::NodeUpdated,
+                            &to_json(&node),
+                            now,
+                        )?);
+                    }
+                }
                 if let Some(mut task) = tasks::get(tx, &run.task_id)? {
                     if task.state == TaskState::Working {
                         task.state = TaskState::Open;

@@ -1,0 +1,314 @@
+//! 节点索引表（`nodes`）与失败签名表（`failure_signatures`）持久层。
+
+use crate::{Result, StoreError};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use sa_protocol::{
+    BotId, FailureCode, FailureSignature, FailureSignatureRecord, Node, NodeId, NodeSourceKind,
+    NodeState, NodeVerdict, RoomId, TaskId,
+};
+
+const COLUMNS: &str = "id, source_kind, source_id, room_id, task_id, step_id, bot_id, version_id, \
+                       state, verdict, verdict_note, signatures_json, retry_of, cost, started_at, \
+                       ended_at, trajectory_path";
+
+pub fn insert(conn: &Connection, node: &Node) -> Result<()> {
+    let signatures_json = serde_json::to_string(&node.signatures)
+        .map_err(|e| StoreError::Corrupt(format!("节点失败签名无法序列化：{e}")))?;
+    conn.execute(
+        "INSERT INTO nodes (id, source_kind, source_id, room_id, task_id, step_id, bot_id,
+                            version_id, state, verdict, verdict_note, signatures_json, retry_of,
+                            cost, started_at, ended_at, trajectory_path)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            node.id.as_str(),
+            node.source_kind.as_str(),
+            node.source_id,
+            node.room_id.as_str(),
+            node.task_id.as_ref().map(TaskId::as_str),
+            node.step_id,
+            node.bot_id.as_str(),
+            node.version_id,
+            node.state.as_str(),
+            node.verdict.map(NodeVerdict::as_str),
+            node.verdict_note,
+            signatures_json,
+            node.retry_of.as_ref().map(NodeId::as_str),
+            node.cost,
+            node.started_at,
+            node.ended_at,
+            node.trajectory_path,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn update(conn: &Connection, node: &Node) -> Result<bool> {
+    let signatures_json = serde_json::to_string(&node.signatures)
+        .map_err(|e| StoreError::Corrupt(format!("节点失败签名无法序列化：{e}")))?;
+    let changed = conn.execute(
+        "UPDATE nodes
+         SET state = ?2, verdict = ?3, verdict_note = ?4, signatures_json = ?5,
+             cost = ?6, ended_at = ?7, trajectory_path = ?8
+         WHERE id = ?1",
+        params![
+            node.id.as_str(),
+            node.state.as_str(),
+            node.verdict.map(NodeVerdict::as_str),
+            node.verdict_note,
+            signatures_json,
+            node.cost,
+            node.ended_at,
+            node.trajectory_path,
+        ],
+    )?;
+    Ok(changed > 0)
+}
+
+pub fn get(conn: &Connection, id: &NodeId) -> Result<Option<Node>> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM nodes WHERE id = ?1"),
+        [id.as_str()],
+        read,
+    )
+    .optional()?
+    .transpose()
+}
+
+pub fn by_source(conn: &Connection, kind: NodeSourceKind, source_id: &str) -> Result<Option<Node>> {
+    conn.query_row(
+        &format!(
+            "SELECT {COLUMNS} FROM nodes WHERE source_kind = ?1 AND source_id = ?2
+             ORDER BY started_at DESC, id DESC LIMIT 1"
+        ),
+        params![kind.as_str(), source_id],
+        read,
+    )
+    .optional()?
+    .transpose()
+}
+
+pub fn list_for_task(conn: &Connection, task_id: &TaskId) -> Result<Vec<Node>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM nodes WHERE task_id = ?1 ORDER BY started_at ASC, id ASC"
+    ))?;
+    let rows = stmt.query_map([task_id.as_str()], read)?;
+    rows.map(|row| row?).collect()
+}
+
+/// 按 `(code, detail_hash)` 累计失败签名出现次数与最近出现时间。
+pub fn record_signature(
+    conn: &Connection,
+    sig: &FailureSignature,
+    now: i64,
+) -> Result<FailureSignatureRecord> {
+    conn.execute(
+        "INSERT INTO failure_signatures (code, detail_hash, detail, first_seen, last_seen, count)
+         VALUES (?1, ?2, ?3, ?4, ?4, 1)
+         ON CONFLICT(code, detail_hash) DO UPDATE SET
+             detail = excluded.detail,
+             last_seen = excluded.last_seen,
+             count = failure_signatures.count + 1",
+        params![sig.code.as_str(), sig.detail_hash, sig.detail, now],
+    )?;
+    conn.query_row(
+        "SELECT code, detail_hash, detail, first_seen, last_seen, count
+         FROM failure_signatures WHERE code = ?1 AND detail_hash = ?2",
+        params![sig.code.as_str(), sig.detail_hash],
+        read_signature,
+    )?
+}
+
+pub fn list_signatures(
+    conn: &Connection,
+    code: Option<FailureCode>,
+    limit: u32,
+) -> Result<Vec<FailureSignatureRecord>> {
+    let code_str = code.map(FailureCode::as_str);
+    let mut stmt = conn.prepare(
+        "SELECT code, detail_hash, detail, first_seen, last_seen, count
+         FROM failure_signatures
+         WHERE (?1 IS NULL OR code = ?1)
+         ORDER BY count DESC, last_seen DESC
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![code_str, i64::from(limit)], read_signature)?;
+    rows.map(|row| row?).collect()
+}
+
+fn read(row: &Row<'_>) -> rusqlite::Result<Result<Node>> {
+    let id: String = row.get(0)?;
+    let source_kind: String = row.get(1)?;
+    let source_id: String = row.get(2)?;
+    let room_id: String = row.get(3)?;
+    let task_id: Option<String> = row.get(4)?;
+    let step_id: Option<String> = row.get(5)?;
+    let bot_id: String = row.get(6)?;
+    let version_id: String = row.get(7)?;
+    let state: String = row.get(8)?;
+    let verdict: Option<String> = row.get(9)?;
+    let verdict_note: String = row.get(10)?;
+    let signatures_json: String = row.get(11)?;
+    let retry_of: Option<String> = row.get(12)?;
+    let cost: f64 = row.get(13)?;
+    let started_at: i64 = row.get(14)?;
+    let ended_at: Option<i64> = row.get(15)?;
+    let trajectory_path: String = row.get(16)?;
+
+    Ok((|| {
+        let source_kind = NodeSourceKind::parse(&source_kind)
+            .ok_or_else(|| StoreError::Corrupt(format!("未知节点来源：{source_kind}")))?;
+        let state = NodeState::parse(&state)
+            .ok_or_else(|| StoreError::Corrupt(format!("未知节点状态：{state}")))?;
+        let verdict = match verdict {
+            Some(v) => Some(
+                NodeVerdict::parse(&v)
+                    .ok_or_else(|| StoreError::Corrupt(format!("未知节点结论：{v}")))?,
+            ),
+            None => None,
+        };
+        let signatures: Vec<FailureSignature> = serde_json::from_str(&signatures_json)
+            .map_err(|e| StoreError::Corrupt(format!("nodes.signatures_json 损坏：{e}")))?;
+        Ok(Node {
+            id: NodeId::from(id),
+            source_kind,
+            source_id,
+            room_id: RoomId::from(room_id),
+            task_id: task_id.map(TaskId::from),
+            step_id,
+            bot_id: BotId::from(bot_id),
+            version_id,
+            state,
+            verdict,
+            verdict_note,
+            signatures,
+            retry_of: retry_of.map(NodeId::from),
+            cost,
+            started_at,
+            ended_at,
+            trajectory_path,
+        })
+    })())
+}
+
+fn read_signature(row: &Row<'_>) -> rusqlite::Result<Result<FailureSignatureRecord>> {
+    let code: String = row.get(0)?;
+    let detail_hash: String = row.get(1)?;
+    let detail: String = row.get(2)?;
+    let first_seen: i64 = row.get(3)?;
+    let last_seen: i64 = row.get(4)?;
+    let count: i64 = row.get(5)?;
+    Ok((|| {
+        let code = FailureCode::parse(&code)
+            .ok_or_else(|| StoreError::Corrupt(format!("未知失败签名代码：{code}")))?;
+        let count = u64::try_from(count)
+            .map_err(|_| StoreError::Corrupt(format!("失败签名计数无效：{count}")))?;
+        Ok(FailureSignatureRecord {
+            code,
+            detail_hash,
+            detail,
+            first_seen,
+            last_seen,
+            count,
+        })
+    })())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{rooms, tasks, Store};
+    use sa_protocol::{Room, Sender, Task, TaskState};
+
+    #[test]
+    fn nodes_and_failure_signatures_round_trip_and_increment() {
+        let store = Store::open_in_memory().unwrap();
+        let room_id = RoomId::new();
+        let task_id = TaskId::new();
+        let node_id = NodeId::new();
+        store
+            .write(|tx| {
+                rooms::insert(
+                    tx,
+                    &Room {
+                        id: room_id.clone(),
+                        name: "开发".into(),
+                        host_bot_id: None,
+                        member_bot_ids: vec![],
+                        permission: Default::default(),
+                        discussion: Default::default(),
+                        rounds: 2,
+                        share: None,
+                        created_at: 1,
+                        updated_at: 1,
+                    },
+                )?;
+                tasks::insert(
+                    tx,
+                    &Task {
+                        id: task_id.clone(),
+                        room_id: room_id.clone(),
+                        title: "节点测试".into(),
+                        scope: "测节点表".into(),
+                        acceptance: String::new(),
+                        owner_bot_id: None,
+                        state: TaskState::Working,
+                        note: String::new(),
+                        created_by: Sender::User,
+                        workdir: None,
+                        branch: None,
+                        artifacts: vec![],
+                        rev: 0,
+                        created_at: 1,
+                        updated_at: 1,
+                    },
+                )?;
+                let node = Node {
+                    id: node_id.clone(),
+                    source_kind: NodeSourceKind::TaskRun,
+                    source_id: "run_1".into(),
+                    room_id: room_id.clone(),
+                    task_id: Some(task_id.clone()),
+                    step_id: Some("s1".into()),
+                    bot_id: BotId::from("bot_1".to_string()),
+                    version_id: String::new(),
+                    state: NodeState::Running,
+                    verdict: None,
+                    verdict_note: String::new(),
+                    signatures: vec![],
+                    retry_of: None,
+                    cost: 0.0,
+                    started_at: 10,
+                    ended_at: None,
+                    trajectory_path: String::new(),
+                };
+                insert(tx, &node)?;
+                let sig = FailureSignature {
+                    code: FailureCode::Test,
+                    detail_hash: "abcd1234".into(),
+                    detail: "cargo test failed".into(),
+                };
+                let r1 = record_signature(tx, &sig, 100)?;
+                assert_eq!(r1.count, 1);
+                let r2 = record_signature(tx, &sig, 200)?;
+                assert_eq!(r2.count, 2);
+                assert_eq!(r2.first_seen, 100);
+                assert_eq!(r2.last_seen, 200);
+                Ok(())
+            })
+            .unwrap();
+
+        store
+            .read(|conn| {
+                let got = get(conn, &node_id)?.unwrap();
+                assert_eq!(got.step_id.as_deref(), Some("s1"));
+                assert_eq!(list_for_task(conn, &task_id)?.len(), 1);
+                assert_eq!(
+                    by_source(conn, NodeSourceKind::TaskRun, "run_1")?,
+                    Some(got)
+                );
+                assert_eq!(list_signatures(conn, Some(FailureCode::Test), 10)?.len(), 1);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
