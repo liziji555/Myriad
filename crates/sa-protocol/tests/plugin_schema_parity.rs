@@ -633,6 +633,16 @@ lint_command = { type = "string", default = "cargo fmt --check", label = "检查
         json!({
             "plugin": { "name": "git-helper", "version": "1.3.0" },
             "requires": { "protocol": "^1.0" },
+            "provides": { "observer": { "url": "https://example.com", "command": null } }
+        }),
+        json!({
+            "plugin": { "name": "git-helper", "version": "1.3.0" },
+            "requires": { "protocol": "^1.0" },
+            "provides": { "observer": { "command": ["./a"], "url": null } }
+        }),
+        json!({
+            "plugin": { "name": "git-helper", "version": "1.3.0" },
+            "requires": { "protocol": "^1.0" },
             "provides": { "tools": { "command": ["   ", "--flag"] } }
         }),
         json!({
@@ -648,12 +658,12 @@ lint_command = { type = "string", default = "cargo fmt --check", label = "检查
             !manifest_v.is_valid(&invalid_raw),
             "Schema 必须拒绝：{invalid_raw}"
         );
+        let rust_accepted = serde_json::from_value::<PluginManifest>(invalid_raw.clone())
+            .ok()
+            .is_some_and(|m| m.validate().is_ok());
         assert!(
-            serde_json::from_value::<PluginManifest>(invalid_raw.clone())
-                .unwrap()
-                .validate()
-                .is_err(),
-            "Rust validate 必须拒绝：{invalid_raw}"
+            !rust_accepted,
+            "Rust 反序列化或 validate 必须拒绝：{invalid_raw}"
         );
     }
 

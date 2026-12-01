@@ -93,14 +93,30 @@ fn exclusive_transport_one_of() -> Value {
     ])
 }
 
+fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// 进程型或 HTTP 型能力入口声明（同 `command` 共享同一子进程；`command` 与 `url` 必须且只能声明其一）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceEndpoint {
-    /// 标准输入输出传输：启动命令与参数（保留 Option 以区分未声明与显式空数组 `command = []`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// 标准输入输出传输：启动命令与参数（缺省为 `None`，显式 `command: null` 直接反序列化报错以与 Schema 对齐）。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub command: Option<Vec<String>>,
-    /// HTTP 远程传输地址（与 `command` 互斥二选一）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// HTTP 远程传输地址（与 `command` 互斥二选一；显式 `url: null` 直接反序列化报错以与 Schema 对齐）。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub url: Option<String>,
     /// HTTP 传输认证令牌环境变量名（只写变量名，不写密钥本身）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,9 +150,17 @@ impl JsonSchema for ServiceEndpoint {
 /// `[provides.hooks]` 钩子能力声明（`command` 与 `url` 互斥二选一）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookEndpoint {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub command: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
@@ -185,9 +209,17 @@ impl JsonSchema for HookEndpoint {
 /// `[provides.harness]` 外部 Agent CLI（ACP）声明（`command` 与 `url` 互斥二选一）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessEndpoint {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub command: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
