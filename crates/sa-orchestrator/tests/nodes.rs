@@ -443,3 +443,130 @@ async fn failed_acceptance_check_is_rerun_on_resume_even_when_step_is_marked_don
     assert_eq!(nodes3[2].verdict, Some(NodeVerdict::Success));
     orch.shutdown().await;
 }
+
+#[tokio::test]
+async fn retry_does_not_replay_already_passed_step_check_when_later_step_consumes_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(not(windows))]
+    let (check_s1, check_s2, move_cmd) = (
+        "test -f staging.csv",
+        "test -f published.csv",
+        "mv staging.csv published.csv",
+    );
+    #[cfg(windows)]
+    let (check_s1, check_s2, move_cmd) = (
+        "cmd /c \"if not exist staging.csv exit /b 1\"",
+        "cmd /c \"if not exist published.csv exit /b 1\"",
+        "Move-Item staging.csv published.csv",
+    );
+
+    let plan = json!({
+        "reason": "导出中间文件后再发布",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "导出 staging.csv",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["staging.csv"],
+                "check": check_s1,
+                "status": "running"
+            },
+            {
+                "id": "s2",
+                "goal": "将 staging.csv 发布为 published.csv",
+                "role": "开发",
+                "needs": ["s1"],
+                "effect": "write",
+                "touches": ["staging.csv", "published.csv"],
+                "check": check_s2,
+                "status": "pending"
+            }
+        ]
+    })
+    .to_string();
+    let write_staging = json!({ "path": "staging.csv", "content": "a,b\n1,2\n" }).to_string();
+    let mark_both_done = json!({
+        "reason": "两步均标记完成",
+        "step_updates": [
+            { "id": "s1", "status": "done", "outcome": "已导出 staging.csv" },
+            { "id": "s2", "status": "done", "outcome": "声称已发布" }
+        ]
+    })
+    .to_string();
+    let move_staging = json!({ "command": move_cmd }).to_string();
+    let report_done = json!({ "status": "done", "summary": "发布完成" }).to_string();
+
+    let replies = vec![
+        // Run 1：s1 写出 staging.csv（验收通过），s2 忘写 published.csv（验收失败）-> Blocked
+        MockReply::tool_calls("", &[("r1_p1", "plan_update", &plan)]),
+        MockReply::tool_calls("", &[("r1_w1", "write", &write_staging)]),
+        MockReply::tool_calls("", &[("r1_p2", "plan_update", &mark_both_done)]),
+        MockReply::tool_calls("", &[("r1_rep", "report", &report_done)]),
+        MockReply::text("第一轮结束。"),
+        // Run 2（续跑）：把 staging.csv 挪成 published.csv 后报完成。
+        // s1 的中间文件已被消费，但不应重放已通过的 s1 检查；仅复验失败的 s2 并成功进入 Review。
+        MockReply::tool_calls("", &[("r2_sh", "shell", &move_staging)]),
+        MockReply::tool_calls("", &[("r2_rep", "report", &report_done)]),
+        MockReply::text("已把 staging.csv 发布为 published.csv。"),
+    ];
+
+    let (engine, orch, _mock) = boot(dir.path(), replies);
+    let room = engine.list_rooms().unwrap().remove(0);
+    engine
+        .edit_room(
+            &room.id,
+            &UpdateRoomRequest {
+                permission: Some(PermissionMode::Full),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let bot = engine.list_bots().unwrap().remove(0);
+
+    let task = orch
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "续跑不重放已通过步骤检查".into(),
+                scope: "验证 s1 已通过、s2 失败后，续跑消费 s1 中间产物仅复验 s2 即可通过".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    wait_for_task_state(&engine, &task.id, TaskState::Blocked).await;
+    let checks_after_r1 = engine.list_step_checks(&task.id).unwrap();
+    assert_eq!(
+        checks_after_r1.get("s1").map(String::as_str),
+        Some("passed")
+    );
+    assert_eq!(
+        checks_after_r1.get("s2").map(String::as_str),
+        Some("failed")
+    );
+
+    orch.resume_task(&task.id, "修复发布步骤".to_string(), None)
+        .await
+        .unwrap();
+    wait_for_task_state(&engine, &task.id, TaskState::Review).await;
+
+    let checks_after_r2 = engine.list_step_checks(&task.id).unwrap();
+    assert_eq!(
+        checks_after_r2.get("s1").map(String::as_str),
+        Some("passed")
+    );
+    assert_eq!(
+        checks_after_r2.get("s2").map(String::as_str),
+        Some("passed")
+    );
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[1].step_id.as_deref(), Some("s2"));
+    assert_eq!(nodes[1].state, NodeState::Succeeded);
+    assert_eq!(nodes[1].verdict, Some(NodeVerdict::Success));
+    orch.shutdown().await;
+}

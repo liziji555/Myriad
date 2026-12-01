@@ -147,6 +147,43 @@ pub fn list_signatures(
     rows.map(|row| row?).collect()
 }
 
+/// 批量记录任务各计划步骤的客观验收命令执行状态（`passed` / `failed` / `pending`）。
+pub fn upsert_step_checks(
+    conn: &Connection,
+    task_id: &TaskId,
+    checks: &[(String, String)],
+    now: i64,
+) -> Result<()> {
+    for (step_id, status) in checks {
+        conn.execute(
+            "INSERT INTO step_checks (task_id, step_id, status, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(task_id, step_id) DO UPDATE SET
+                 status = excluded.status,
+                 updated_at = excluded.updated_at",
+            params![task_id.as_str(), step_id, status, now],
+        )?;
+    }
+    Ok(())
+}
+
+/// 查询任务各计划步骤最近一次持久化的客观验收命令状态。
+pub fn list_step_checks(
+    conn: &Connection,
+    task_id: &TaskId,
+) -> Result<std::collections::HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT step_id, status FROM step_checks WHERE task_id = ?1")?;
+    let rows = stmt.query_map([task_id.as_str()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut out = std::collections::HashMap::new();
+    for row in rows {
+        let (step_id, status) = row?;
+        out.insert(step_id, status);
+    }
+    Ok(out)
+}
+
 fn read(row: &Row<'_>) -> rusqlite::Result<Result<Node>> {
     let id: String = row.get(0)?;
     let source_kind: String = row.get(1)?;

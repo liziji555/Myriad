@@ -34,3 +34,13 @@ CREATE TABLE IF NOT EXISTS failure_signatures (
 );
 
 CREATE INDEX IF NOT EXISTS idx_failure_signatures_code ON failure_signatures(code, count DESC);
+
+-- 记录每个任务计划步骤最近一次客观验收命令的结果（passed / failed / pending），
+-- 续跑时仅复验失败或尚未跑到的步骤，不重跑已通过且未改动的前序步骤。
+CREATE TABLE IF NOT EXISTS step_checks (
+    task_id    TEXT    NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    step_id    TEXT    NOT NULL,
+    status     TEXT    NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (task_id, step_id)
+);

@@ -169,6 +169,16 @@ impl Engine {
             .store
             .read(|conn| nodes::list_signatures(conn, code, limit))?)
     }
+
+    /// 读取任务各计划步骤持久化的客观验收命令状态（`passed` / `failed` / `pending`）。
+    pub fn list_step_checks(
+        &self,
+        task_id: &TaskId,
+    ) -> Result<std::collections::HashMap<String, String>> {
+        Ok(self
+            .store
+            .read(|conn| nodes::list_step_checks(conn, task_id))?)
+    }
 }
 
 /// 在现有写事务内原子完成节点收尾、写入失败签名并追加 `node.updated` 事件。

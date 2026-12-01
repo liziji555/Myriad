@@ -423,16 +423,17 @@ impl Engine {
     ///
     /// 记录过程的那条消息由调用方另外用 [`Engine::finish_message`] 定稿。
     pub fn finish_run(&self, run_id: &RunId, outcome: RunOutcome) -> Result<Task> {
-        self.finish_run_with_node(run_id, outcome, None)
+        self.finish_run_with_node(run_id, outcome, None, &[])
     }
 
-    /// 一次运行结束，并在同一事务内原子写入节点观察结论、失败签名与 `node.updated` 事件，
-    /// 避免运行已落盘而节点停留在运行中的半写状态。
+    /// 一次运行结束，并在同一事务内原子写入节点观察结论、失败签名、步骤验收状态与 `node.updated` 事件，
+    /// 避免运行已落盘而节点或步骤验收状态停留在半写状态。
     pub fn finish_run_with_node(
         &self,
         run_id: &RunId,
         outcome: RunOutcome,
         node_finish: Option<(sa_protocol::NodeId, crate::NodeFinish)>,
+        step_checks: &[(String, String)],
     ) -> Result<Task> {
         debug_assert!(outcome.state != RunState::Running);
         let now = now_ms();
@@ -492,6 +493,9 @@ impl Engine {
                 }
             }
             let mut seq = save_task(tx, &mut task, now)?;
+            if !step_checks.is_empty() {
+                sa_store::nodes::upsert_step_checks(tx, &task.id, step_checks, now)?;
+            }
             if let Some((node_id, finish)) = &node_finish {
                 if let Ok((_, node_seq)) =
                     crate::nodes::finish_node_in_tx(tx, node_id, finish, now)?

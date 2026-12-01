@@ -296,6 +296,18 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     )
             });
         let prior_unresolved_failure = last_unresolved_failure.is_some();
+        let saved_checks = engine.list_step_checks(&task_id)?;
+        let first_outstanding_check_step = plan.as_ref().and_then(|p| {
+            p.steps
+                .iter()
+                .find(|s| {
+                    matches!(
+                        saved_checks.get(&s.id).map(String::as_str),
+                        Some("failed" | "pending")
+                    )
+                })
+                .map(|s| s.id.clone())
+        });
         let step_id = plan
             .as_ref()
             .and_then(|p| {
@@ -305,6 +317,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     .or_else(|| sa_engine::next_plan_steps(p).into_iter().next())
                     .map(|s| s.id.clone())
             })
+            .or(first_outstanding_check_step)
             .or_else(|| {
                 // 若此前有失败节点且尚未经后续成功节点消解（含中间夹杂取消/中断的续跑），承接该失败节点的 step_id。
                 last_unresolved_failure.and_then(|n| n.step_id.clone())
@@ -313,6 +326,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             .iter()
             .rev()
             .find(|n| n.step_id == step_id && n.state.is_finished())
+            .or(last_unresolved_failure)
             .map(|n| n.id.clone());
         let start_cost = engine
             .task_spend(&task_id)
@@ -736,12 +750,14 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             );
             db(move || {
                 let plan = engine.latest_plan(&task_id)?;
+                let saved_checks = engine.list_step_checks(&task_id)?;
                 let (touches, checks) = plan
                     .map(|p| {
                         resolve_run_step_scope_and_checks(
                             &p,
                             step_id.as_deref(),
                             &init,
+                            &saved_checks,
                             prior_unresolved_failure,
                         )
                     })
@@ -772,10 +788,10 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 .as_ref()
                 .is_some_and(|r| r.status == ReportStatus::Done),
         };
-    let acceptance_run = if should_run_checks {
+    let (acceptance_run, step_check_updates) = if should_run_checks {
         run_acceptance_checks(&observer, &fence, cancel.clone(), &acceptance_checks).await
     } else {
-        None
+        (None, vec![])
     };
 
     let (engine, id, failure) = (shared.engine.clone(), draft.id.clone(), error.clone());
@@ -920,23 +936,27 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     };
 
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
-    if let Err(error) = db(move || engine.finish_run_with_node(&run_id, outcome, node_finish)).await
+    if let Err(error) =
+        db(move || engine.finish_run_with_node(&run_id, outcome, node_finish, &step_check_updates))
+            .await
     {
         tracing::error!(task = %task.id, "运行结果没记上：{error}");
     }
 }
 
-/// 推算本次运行所涉及计划步骤的范围（touches）与可执行验收命令。
-/// - 若一次运行跨越多个步骤，则合并这些步骤的 touches；只要其中任一步未限制 touches，就不强行报超范围。
-/// - 若上一次结束节点失败且尚未有后续成功节点消解（例如 Bot 把步骤标成 Done 后客观验收命令失败），
-///   则必须把计划里所有已标 Done 且带可执行验收命令的步骤纳入本次验收检查，防止续跑跳过失败检查直接进 Review。
+/// 推算本次运行所涉及计划步骤的范围（touches）与可执行验收命令（含 `step_id`）。
+/// - 范围检查合并本轮实际执行步骤的 `touches`；只要其中任一步未限制 `touches`，就不强行报超范围。
+/// - 验收命令选择：包含本轮新推进的步骤、先前持久化为 `failed`/`pending` 的步骤，以及上次失败后从未跑过检查的 `Done` 步骤；
+///   绝不因为后续步骤失败而重放「本轮未改动且上次已 `passed`」的前序步骤检查。
 fn resolve_run_step_scope_and_checks(
     plan: &sa_protocol::PlanRevision,
     initial_step_id: Option<&str>,
     initial_statuses: &HashMap<String, sa_protocol::StepStatus>,
+    saved_checks: &HashMap<String, String>,
     prior_unresolved_failure: bool,
-) -> (Vec<String>, Vec<(String, u64)>) {
+) -> (Vec<String>, Vec<(String, String, u64)>) {
     let mut executed: Vec<&sa_protocol::PlanStep> = vec![];
+    let mut progressed_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for step in &plan.steps {
         let is_initial = initial_step_id == Some(step.id.as_str());
         let prev_status = initial_statuses.get(&step.id).copied();
@@ -947,6 +967,9 @@ fn resolve_run_step_scope_and_checks(
                 sa_protocol::StepStatus::Running | sa_protocol::StepStatus::Done
             ),
         };
+        if progressed_this_run {
+            progressed_ids.insert(step.id.as_str());
+        }
         if is_initial || progressed_this_run {
             executed.push(step);
         }
@@ -964,28 +987,33 @@ fn resolve_run_step_scope_and_checks(
         }
         union
     };
-    let mut check_steps: Vec<&sa_protocol::PlanStep> = executed;
-    if prior_unresolved_failure {
-        for step in &plan.steps {
-            if step.status == sa_protocol::StepStatus::Done
-                && !check_steps.iter().any(|s| s.id == step.id)
-            {
-                check_steps.push(step);
-            }
+    let mut check_steps: Vec<&sa_protocol::PlanStep> = vec![];
+    for step in &plan.steps {
+        let saved = saved_checks.get(&step.id).map(String::as_str);
+        let in_executed = executed.iter().any(|s| s.id == step.id);
+        let progressed = progressed_ids.contains(step.id.as_str());
+        let already_passed_and_untouched = saved == Some("passed") && !progressed;
+        let outstanding = matches!(saved, Some("failed" | "pending"));
+        let unchecked_done_after_failure = prior_unresolved_failure
+            && step.status == sa_protocol::StepStatus::Done
+            && saved.is_none();
+        if (in_executed && !already_passed_and_untouched)
+            || outstanding
+            || unchecked_done_after_failure
+        {
+            check_steps.push(step);
         }
     }
-    let mut checks: Vec<(String, u64)> = vec![];
+    let mut checks: Vec<(String, String, u64)> = vec![];
     for step in &check_steps {
         if let Some(cmd) = crate::observer::extract_executable_check(&step.check) {
-            if !checks.iter().any(|(existing, _)| existing == &cmd) {
-                let timeout_secs = step
-                    .budget
-                    .as_ref()
-                    .and_then(|b| b.minutes)
-                    .map(|m| u64::from(m).saturating_mul(60).clamp(10, 600))
-                    .unwrap_or(120);
-                checks.push((cmd, timeout_secs));
-            }
+            let timeout_secs = step
+                .budget
+                .as_ref()
+                .and_then(|b| b.minutes)
+                .map(|m| u64::from(m).saturating_mul(60).clamp(10, 600))
+                .unwrap_or(120);
+            checks.push((step.id.clone(), cmd, timeout_secs));
         }
     }
     (touches, checks)
@@ -1000,11 +1028,12 @@ async fn run_acceptance_checks(
     observer: &RoomObserver,
     fence: &sa_tools::Fence,
     cancel: CancellationToken,
-    checks: &[(String, u64)],
-) -> Option<AcceptanceRun> {
+    checks: &[(String, String, u64)],
+) -> (Option<AcceptanceRun>, Vec<(String, String)>) {
     use sa_kernel::Observer as _;
     let mut last_outcome = None;
-    for (idx, (cmd, timeout_secs)) in checks.iter().enumerate() {
+    let mut statuses: Vec<(String, String)> = Vec::with_capacity(checks.len());
+    for (idx, (step_id, cmd, timeout_secs)) in checks.iter().enumerate() {
         let call_id = format!("observer_check:{idx}");
         let args = serde_json::json!({
             "command": cmd,
@@ -1032,9 +1061,16 @@ async fn run_acceptance_checks(
                     "未获批准执行验收命令",
                 )
                 .await;
-            return Some(AcceptanceRun::Denied {
-                command: cmd.clone(),
-            });
+            statuses.push((step_id.clone(), "failed".to_string()));
+            for (rem_step_id, _, _) in &checks[idx + 1..] {
+                statuses.push((rem_step_id.clone(), "pending".to_string()));
+            }
+            return (
+                Some(AcceptanceRun::Denied {
+                    command: cmd.clone(),
+                }),
+                statuses,
+            );
         }
         let mut check_ctx = ToolCtx::new(fence.clone());
         check_ctx.cancel = cancel.clone();
@@ -1043,6 +1079,7 @@ async fn run_acceptance_checks(
                 observer
                     .tool_finished(&call_id, sa_kernel::StepEnd::Ok, &out)
                     .await;
+                statuses.push((step_id.clone(), "passed".to_string()));
                 last_outcome = Some(crate::observer::CheckOutcome {
                     command: cmd.clone(),
                     exit_code: Some(0),
@@ -1061,16 +1098,23 @@ async fn run_acceptance_checks(
                 } else {
                     parse_shell_exit_code(&err.0).or(Some(1))
                 };
-                return Some(AcceptanceRun::Outcome(crate::observer::CheckOutcome {
-                    command: cmd.clone(),
-                    exit_code,
-                    output: err.0,
-                    timed_out,
-                }));
+                statuses.push((step_id.clone(), "failed".to_string()));
+                for (rem_step_id, _, _) in &checks[idx + 1..] {
+                    statuses.push((rem_step_id.clone(), "pending".to_string()));
+                }
+                return (
+                    Some(AcceptanceRun::Outcome(crate::observer::CheckOutcome {
+                        command: cmd.clone(),
+                        exit_code,
+                        output: err.0,
+                        timed_out,
+                    })),
+                    statuses,
+                );
             }
         }
     }
-    last_outcome.map(AcceptanceRun::Outcome)
+    (last_outcome.map(AcceptanceRun::Outcome), statuses)
 }
 
 fn parse_shell_exit_code(output: &str) -> Option<i32> {
