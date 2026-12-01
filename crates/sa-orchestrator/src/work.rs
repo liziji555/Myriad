@@ -1678,6 +1678,7 @@ async fn run_acceptance_checks(
             observer
                 .tool_finished(&call_id, sa_kernel::StepEnd::Stopped, "验收命令被取消")
                 .await;
+            observer.settle_steps().await;
             for rem_group in &groups[idx..] {
                 for sid in &rem_group.step_ids {
                     statuses.push((
@@ -1724,6 +1725,7 @@ async fn run_acceptance_checks(
                 observer
                     .tool_finished(&call_id, sa_kernel::StepEnd::Stopped, "验收命令准入被取消")
                     .await;
+                observer.settle_steps().await;
                 for rem_group in &groups[idx..] {
                     for sid in &rem_group.step_ids {
                         statuses.push((
