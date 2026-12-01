@@ -282,9 +282,11 @@ impl Tool for PlanUpdateTool {
         let updates = parsed.step_updates;
 
         // 若是正在执行的任务会话自身在推进计划阶段（例如从 Read 切入 Write 或 External），
-        // 先预览变更后的目标调度槽位并阻塞等待阶段准入，确保跨阶段切换同样遵守串行/写锁规则。
+        // 先完整校验候选计划修订是否合法（不合法直接拒绝，绝不释放当前写锁），
+        // 校验通过后再阻塞等待目标阶段的冲突准入。
         let is_own_work_session = self.default_task_id.as_ref() == Some(&task_id);
         let mut acquired_prev_slot: Option<Option<crate::scheduler::ActiveSlot>> = None;
+        let mut acquired_target_slot: Option<(String, crate::scheduler::ActiveSlot)> = None;
         if is_own_work_session {
             let engine = self.shared.engine.clone();
             let room_id = self.room_id.clone();
@@ -310,6 +312,9 @@ impl Tool for PlanUpdateTool {
             let preview_steps = if let Some(ref s) = steps {
                 Some(s.clone())
             } else if let Some(ref u) = updates {
+                if u.is_empty() {
+                    return Err(ToolError::new("至少要提供一条步骤更新"));
+                }
                 let Some(ref prev) = existing_plan else {
                     return Err(ToolError::new(
                         "这个任务还没有落盘计划，请先提供完整 steps 建计划",
@@ -334,11 +339,18 @@ impl Tool for PlanUpdateTool {
             };
 
             if let Some(preview_steps) = preview_steps {
+                // 在释放当前槽位之前先跑完与写库完全一致的计划校验（含 outcome 必填、DAG、已完成步骤不可变）。
+                let validated_steps = sa_engine::validate_plan_revision(
+                    existing_plan.as_ref(),
+                    preview_steps,
+                    &reason,
+                )
+                .map_err(|e| ToolError(e.to_string()))?;
                 let preview = sa_protocol::PlanRevision {
                     task_id: task_id.clone(),
                     revision: existing_plan.as_ref().map_or(1, |p| p.revision + 1),
                     reason: reason.clone(),
-                    steps: preview_steps,
+                    steps: validated_steps,
                     diff: vec![],
                     created_at: 0,
                 };
@@ -351,12 +363,13 @@ impl Tool for PlanUpdateTool {
                 let prev_slot = crate::work::acquire_plan_slot(
                     &self.shared,
                     &task_id,
-                    target_slot,
+                    target_slot.clone(),
                     &ctx.cancel,
                 )
                 .await
                 .map_err(ToolError)?;
                 acquired_prev_slot = Some(prev_slot);
+                acquired_target_slot = Some((ws, target_slot));
             }
         }
 
@@ -393,16 +406,43 @@ impl Tool for PlanUpdateTool {
         let plan = match commit_res {
             Ok(plan) => plan,
             Err(err) => {
-                // 若落盘校验失败（如试图修改已完成步骤），把先前已预占的槽位还原并通知其他等待者。
+                // 若并发变更导致落盘仍失败，绝不直接覆写旧写锁，而是通过冲突准入重新获取旧槽位。
                 if let Some(prev_slot) = acquired_prev_slot {
-                    crate::work::restore_slot_and_kick(&self.shared, &task_id, prev_slot);
+                    crate::work::reacquire_or_release_slot(
+                        &self.shared,
+                        &task_id,
+                        prev_slot,
+                        &ctx.cancel,
+                    )
+                    .await;
                 }
                 return Err(ToolError(err.to_string()));
             }
         };
 
-        // 计划结构或步骤状态变更后同步刷新运行槽位，并唤醒任务调度器与阶段等待者重新评估。
-        crate::work::refresh_slot_and_kick(&self.shared, &plan.task_id, &plan);
+        if let Some((ws, acquired_slot)) = acquired_target_slot {
+            let committed_slot = crate::scheduler::task_slot_from_plan(
+                &self.room_id,
+                &ws,
+                &plan.task_id,
+                Some(&plan),
+            );
+            if committed_slot != acquired_slot {
+                crate::work::acquire_plan_slot(
+                    &self.shared,
+                    &plan.task_id,
+                    committed_slot,
+                    &ctx.cancel,
+                )
+                .await
+                .map_err(ToolError)?;
+            } else {
+                crate::work::notify_slot_and_kick(&self.shared);
+            }
+        } else {
+            // 房间主控代改计划：刷新运行槽位并唤醒任务调度器与阶段等待者。
+            crate::work::refresh_slot_and_kick(&self.shared, &plan.task_id, &plan);
+        }
 
         Ok(format!(
             "计划已落盘（第 {} 版）。\n{}",

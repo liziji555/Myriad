@@ -47,8 +47,8 @@ pub use master::{
 pub use messages::UsageRecord;
 pub use nodes::{make_failure_signature, normalize_signature_detail, NewNode, NodeFinish};
 pub use plans::{
-    format_plan_brief, next_plan_steps, step_status_label, PlanStepPatch, MAX_PLAN_REASON_CHARS,
-    MAX_PLAN_STEPS, MAX_STEP_ID_CHARS, MAX_STEP_TEXT_CHARS,
+    format_plan_brief, next_plan_steps, step_status_label, validate_plan_revision, PlanStepPatch,
+    MAX_PLAN_REASON_CHARS, MAX_PLAN_STEPS, MAX_STEP_ID_CHARS, MAX_STEP_TEXT_CHARS,
 };
 pub use routines::{
     RoutinePatch, MAX_ROOM_ROUTINES, MAX_ROUTINE_FAILURES, MAX_ROUTINE_TITLE_CHARS,

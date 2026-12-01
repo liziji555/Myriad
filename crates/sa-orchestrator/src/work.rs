@@ -159,19 +159,45 @@ pub(crate) async fn acquire_plan_slot(
     }
 }
 
-/// 当计划写库校验失败时，还原任务先前持有的调度槽位并通知其他等待者。
-pub(crate) fn restore_slot_and_kick(
+/// 当计划写库校验失败时，通过冲突准入重新获取先前槽位（或无旧槽位时直接释放），
+/// 绝不绕过冲突检查直接覆写旧写锁。
+pub(crate) async fn reacquire_or_release_slot(
     shared: &Arc<Shared>,
     task_id: &TaskId,
     slot: Option<crate::scheduler::ActiveSlot>,
+    cancel: &CancellationToken,
 ) {
-    {
-        let mut running = shared.works.running.lock().unwrap();
-        if let Some(entry) = running.get_mut(task_id) {
-            entry.slot = slot;
-            entry.pending_slot = None;
+    match slot {
+        Some(prev) => {
+            if acquire_plan_slot(shared, task_id, prev, cancel)
+                .await
+                .is_err()
+            {
+                let mut running = shared.works.running.lock().unwrap();
+                if let Some(entry) = running.get_mut(task_id) {
+                    entry.slot = None;
+                    entry.pending_slot = None;
+                }
+                shared.works.slot_changed.notify_waiters();
+                shared.works.wake.notify_one();
+            }
+        }
+        None => {
+            {
+                let mut running = shared.works.running.lock().unwrap();
+                if let Some(entry) = running.get_mut(task_id) {
+                    entry.slot = None;
+                    entry.pending_slot = None;
+                }
+            }
+            shared.works.slot_changed.notify_waiters();
+            shared.works.wake.notify_one();
         }
     }
+}
+
+/// 广播槽位状态变更并唤醒任务调度器（已持有正确槽位时使用）。
+pub(crate) fn notify_slot_and_kick(shared: &Arc<Shared>) {
     shared.works.slot_changed.notify_waiters();
     kick(shared);
 }

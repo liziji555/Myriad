@@ -694,3 +694,203 @@ async fn two_read_first_plans_advancing_into_external_steps_never_overlap() {
     }
     orch.shutdown().await;
 }
+
+/// 交换写目录并发探针：任务 A（alpha -> beta）与任务 B（beta -> alpha）先并行执行各自第一步，
+/// 任务 A 故意先发一次缺少 `outcome` 的非法 `plan_update`（应在不释放 alpha 锁的前提下被拒绝），
+/// 再发合法切换；全程监控 alpha 和 beta 的最大并发数，严格保证二者均 ≤ 1。
+struct SwapWriteProbeProvider {
+    phase1_barrier: Arc<Barrier>,
+    alpha_active: Arc<AtomicUsize>,
+    max_alpha_active: Arc<AtomicUsize>,
+    beta_active: Arc<AtomicUsize>,
+    max_beta_active: Arc<AtomicUsize>,
+    a_rejected: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Provider for SwapWriteProbeProvider {
+    async fn stream(
+        &self,
+        request: ChatRequest,
+        cancel: CancellationToken,
+    ) -> Result<EventStream, LlmError> {
+        let is_task_a = request
+            .messages
+            .iter()
+            .any(|m| m.content.contains("交换写任务 A"));
+        let has_plan_ok = request
+            .messages
+            .iter()
+            .any(|m| m.content.contains("计划已落盘"));
+        let has_plan_err = request
+            .messages
+            .iter()
+            .any(|m| m.content.contains("写明结论"));
+
+        if is_task_a {
+            if !has_plan_err && !has_plan_ok {
+                // A 阶段 1（持有 alpha）：与 B 并行进入，然后提交缺少 outcome 的非法 plan_update。
+                let now = self.alpha_active.fetch_add(1, Ordering::SeqCst) + 1;
+                self.max_alpha_active.fetch_max(now, Ordering::SeqCst);
+                tokio::time::timeout(Duration::from_secs(5), self.phase1_barrier.wait())
+                    .await
+                    .map_err(|_| LlmError::Protocol("A/B 第一阶段未能并行".into()))?;
+                let bad_args = serde_json::json!({
+                    "reason": "非法切换（缺少 outcome）",
+                    "step_updates": [
+                        { "id": "a1", "status": "done", "outcome": "" },
+                        { "id": "a2", "status": "running" }
+                    ]
+                })
+                .to_string();
+                let mock = MockProvider::scripted(vec![MockReply::tool_calls(
+                    "",
+                    &[("bad_pu", "plan_update", &bad_args)],
+                )]);
+                mock.stream(request, cancel).await
+            } else if !has_plan_ok {
+                // A 收到非法更新被拒的反馈：此时仍持有 alpha 锁，停留 100ms 检验 B 绝不能趁机抢入 alpha！
+                self.a_rejected.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                self.alpha_active.fetch_sub(1, Ordering::SeqCst);
+
+                let good_args = serde_json::json!({
+                    "reason": "补齐 outcome 并切到 beta",
+                    "step_updates": [
+                        { "id": "a1", "status": "done", "outcome": "alpha 已改完" },
+                        { "id": "a2", "status": "running" }
+                    ]
+                })
+                .to_string();
+                let mock = MockProvider::scripted(vec![MockReply::tool_calls(
+                    "",
+                    &[("good_pu_a", "plan_update", &good_args)],
+                )]);
+                mock.stream(request, cancel).await
+            } else {
+                // A 阶段 2（已获准持有 beta）
+                let now = self.beta_active.fetch_add(1, Ordering::SeqCst) + 1;
+                self.max_beta_active.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                self.beta_active.fetch_sub(1, Ordering::SeqCst);
+                let mock = MockProvider::scripted(vec![MockReply::text("A 两步均完成")]);
+                mock.stream(request, cancel).await
+            }
+        } else if !has_plan_ok {
+            // B 阶段 1（持有 beta）：与 A 并行进入，停留 30ms 后提交合法切换（切到 alpha）。
+            let now = self.beta_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_beta_active.fetch_max(now, Ordering::SeqCst);
+            tokio::time::timeout(Duration::from_secs(5), self.phase1_barrier.wait())
+                .await
+                .map_err(|_| LlmError::Protocol("A/B 第一阶段未能并行".into()))?;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            self.beta_active.fetch_sub(1, Ordering::SeqCst);
+
+            let good_args = serde_json::json!({
+                "reason": "beta 已改完，切到 alpha",
+                "step_updates": [
+                    { "id": "b1", "status": "done", "outcome": "beta 已改完" },
+                    { "id": "b2", "status": "running" }
+                ]
+            })
+            .to_string();
+            let mock = MockProvider::scripted(vec![MockReply::tool_calls(
+                "",
+                &[("good_pu_b", "plan_update", &good_args)],
+            )]);
+            mock.stream(request, cancel).await
+        } else {
+            // B 阶段 2（已获准持有 alpha）
+            let now = self.alpha_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_alpha_active.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            self.alpha_active.fetch_sub(1, Ordering::SeqCst);
+            let mock = MockProvider::scripted(vec![MockReply::text("B 两步均完成")]);
+            mock.stream(request, cancel).await
+        }
+    }
+
+    fn capabilities(&self, model: &str) -> ModelCaps {
+        MockProvider::scripted(vec![]).capabilities(model)
+    }
+}
+
+#[tokio::test]
+async fn exchanging_write_scopes_with_rejected_plan_update_never_overlaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(SwapWriteProbeProvider {
+        phase1_barrier: Arc::new(Barrier::new(2)),
+        alpha_active: Arc::new(AtomicUsize::new(0)),
+        max_alpha_active: Arc::new(AtomicUsize::new(0)),
+        beta_active: Arc::new(AtomicUsize::new(0)),
+        max_beta_active: Arc::new(AtomicUsize::new(0)),
+        a_rejected: Arc::new(AtomicUsize::new(0)),
+    });
+    let (engine, orch, work) = boot(dir.path(), provider.clone(), 3);
+    let room = engine.list_rooms().unwrap().remove(0);
+    let bot = engine.list_bots().unwrap().remove(0);
+
+    let ta = engine
+        .create_task(NewTask {
+            room_id: room.id.clone(),
+            title: "交换写任务 A".into(),
+            scope: "先写 alpha 再写 beta".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(bot.id.clone()),
+            created_by: Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    engine
+        .update_plan(
+            &ta.id,
+            vec![
+                step("a1", StepEffect::Write, &["crates/alpha"], &[]),
+                step("a2", StepEffect::Write, &["crates/beta"], &["a1"]),
+            ],
+            "A 计划：alpha -> beta",
+        )
+        .unwrap();
+
+    let tb = engine
+        .create_task(NewTask {
+            room_id: room.id.clone(),
+            title: "交换写任务 B".into(),
+            scope: "先写 beta 再写 alpha".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(bot.id.clone()),
+            created_by: Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    engine
+        .update_plan(
+            &tb.id,
+            vec![
+                step("b1", StepEffect::Write, &["crates/beta"], &[]),
+                step("b2", StepEffect::Write, &["crates/alpha"], &["b1"]),
+            ],
+            "B 计划：beta -> alpha",
+        )
+        .unwrap();
+
+    orch.resume_tasks();
+    wait_for_review(&engine, &[ta.id.clone(), tb.id.clone()]).await;
+
+    assert_eq!(
+        provider.a_rejected.load(Ordering::SeqCst),
+        1,
+        "任务 A 缺少 outcome 的非法 plan_update 应被前置校验拒绝"
+    );
+    assert_eq!(
+        provider.max_alpha_active.load(Ordering::SeqCst),
+        1,
+        "crates/alpha 写锁绝不能在非法更新被拒或交换阶段时发生并发重叠"
+    );
+    assert_eq!(
+        provider.max_beta_active.load(Ordering::SeqCst),
+        1,
+        "crates/beta 写锁绝不能发生并发重叠"
+    );
+    orch.shutdown().await;
+}
