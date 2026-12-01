@@ -521,10 +521,13 @@ impl Engine {
             }
 
             // 客观验收门禁（01 第 4 节）：若计划声明了可执行验收命令，必须已有匹配的持久化 passed 记录；
-            // 主控传入的 extra_checks 仅作展示补充，不能替代客观验收门禁。
+            // 已取消（Cancelled）步骤视为跳过不再要求运行；主控传入的 extra_checks 仅作展示补充，不能替代门禁。
             if let Some(plan) = plans::latest(tx, &task.id)? {
                 let saved_checks = nodes::list_step_check_records(tx, &task.id)?;
                 for step in &plan.steps {
+                    if step.status == StepStatus::Cancelled {
+                        continue;
+                    }
                     if step.status == StepStatus::Failed {
                         return Ok(Err(EngineError::Invalid(format!(
                             "步骤「{}」处于失败状态，不能直接交付验收",
@@ -814,20 +817,35 @@ Tests:       2 failed, 18 passed, 20 total";
         engine
             .update_plan(
                 &task.id,
-                vec![PlanStep {
-                    id: "s1".into(),
-                    goal: "修改并跑单测".into(),
-                    role: "开发".into(),
-                    needs: vec![],
-                    effect: StepEffect::Write,
-                    touches: vec!["src/scheduler.rs".into()],
-                    check: "cargo test -p sa-orchestrator".into(),
-                    fallback: String::new(),
-                    budget: None,
-                    status: StepStatus::Done,
-                    outcome: "已完成修改".into(),
-                }],
-                "带验收命令的计划",
+                vec![
+                    PlanStep {
+                        id: "s1".into(),
+                        goal: "修改并跑单测".into(),
+                        role: "开发".into(),
+                        needs: vec![],
+                        effect: StepEffect::Write,
+                        touches: vec!["src/scheduler.rs".into()],
+                        check: "cargo test -p sa-orchestrator".into(),
+                        fallback: String::new(),
+                        budget: None,
+                        status: StepStatus::Done,
+                        outcome: "已完成修改".into(),
+                    },
+                    PlanStep {
+                        id: "s2".into(),
+                        goal: "已取消的可选基准检查".into(),
+                        role: "开发".into(),
+                        needs: vec![],
+                        effect: StepEffect::Read,
+                        touches: vec![],
+                        check: "cargo bench".into(),
+                        fallback: String::new(),
+                        budget: None,
+                        status: StepStatus::Cancelled,
+                        outcome: String::new(),
+                    },
+                ],
+                "带验收命令与已取消步骤的计划",
             )
             .unwrap();
 

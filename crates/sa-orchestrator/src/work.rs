@@ -2028,19 +2028,50 @@ fn segment_is_check(segment: &str) -> bool {
             continue;
         }
         let bin = base_command_name(tok);
-        if matches!(
-            bin.as_str(),
-            "env" | "command" | "time" | "npx" | "pnpx" | "bunx"
-        ) {
+        if matches!(bin.as_str(), "env" | "command" | "time") {
             idx += 1;
+            while idx < tokens.len() {
+                let flag = tokens[idx];
+                if flag == "--" {
+                    idx += 1;
+                    break;
+                }
+                if bin == "env" && matches!(flag, "-u" | "--unset" | "-C" | "--chdir") {
+                    idx = (idx + 2).min(tokens.len());
+                    continue;
+                }
+                if flag.starts_with('-') {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
             continue;
         }
-        if matches!(bin.as_str(), "uv" | "poetry" | "pipenv" | "pnpm" | "yarn")
+        if matches!(bin.as_str(), "npx" | "pnpx" | "bunx") {
+            idx += 1;
+            while idx < tokens.len() {
+                let flag = tokens[idx];
+                if flag == "--" {
+                    idx += 1;
+                    break;
+                }
+                if matches!(flag, "-p" | "--package" | "-c" | "--call" | "--cache") {
+                    idx = (idx + 2).min(tokens.len());
+                    continue;
+                }
+                if flag.starts_with('-') {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        if matches!(bin.as_str(), "uv" | "poetry" | "pipenv")
             && tokens
                 .get(idx + 1)
                 .is_some_and(|next| matches!(*next, "run" | "exec"))
-            && bin != "pnpm"
-            && bin != "yarn"
         {
             idx += 2;
             continue;
@@ -2062,10 +2093,10 @@ fn segment_is_check(segment: &str) -> bool {
     let sub2 = tokens.get(2).copied().unwrap_or("").to_ascii_lowercase();
 
     match bin.as_str() {
-        "cargo" => matches!(
-            sub1.as_str(),
-            "test" | "check" | "clippy" | "build" | "nextest"
-        ),
+        "cargo" => {
+            matches!(sub1.as_str(), "test" | "check" | "clippy" | "build")
+                || (sub1 == "nextest" && sub2 == "run")
+        }
         "npm" | "pnpm" | "yarn" | "bun" => {
             matches!(sub1.as_str(), "test" | "typecheck" | "lint" | "check")
                 || (sub1 == "run"
@@ -2714,8 +2745,15 @@ mod tests {
         assert!(looks_like_check_command("python -m pytest tests/"));
         assert!(looks_like_check_command("uv run pytest -q"));
         assert!(looks_like_check_command("go test ./..."));
+        assert!(looks_like_check_command("cargo nextest run -p sa-engine"));
+        assert!(looks_like_check_command("npx vitest run"));
+        assert!(looks_like_check_command("npx --yes vitest run"));
+        assert!(looks_like_check_command(
+            "npx -y -p typescript tsc --noEmit"
+        ));
 
-        // 安装/准备/打印命令绝不能误判为跑过检查
+        // 安装/准备/列举/打印命令绝不能误判为跑过检查
+        assert!(!looks_like_check_command("cargo nextest list"));
         assert!(!looks_like_check_command("pip install pytest"));
         assert!(!looks_like_check_command("python -m pip install pytest"));
         assert!(!looks_like_check_command("npm install vitest --save-dev"));

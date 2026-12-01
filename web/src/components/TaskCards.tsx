@@ -304,19 +304,25 @@ export function ResultCardView({
     setOpenPath(path);
     setDiffError(null);
     const matched = card.files.find((f) => f.path === path);
-    // 优先使用交付当下固化在结果卡里的 Diff 快照（不受后续重做或验收清理影响）。
-    if (matched?.diff || diffCache[path]) return;
+    const snapshot = matched?.diff;
+    if (diffCache[path]) return;
+    // 未截断的固化快照直接展示（不受后续重做或验收清理影响）。
+    if (snapshot && !snapshot.truncated) return;
+    // 最新待验收卡上的快照被 32 KiB 截断时，尝试从实时接口拉取最高 256 KiB 的完整 Diff；失败时优雅回退到快照。
     if (!latest) {
-      setDiffError("该历史交付未缓存此文件 Diff 快照");
+      if (!snapshot) setDiffError("该历史交付未缓存此文件 Diff 快照");
       return;
     }
+    if (snapshot && task?.state !== "review") return;
     if (!resolvedTaskId) return;
     setDiffLoading(true);
     try {
       const diff = await api.taskDiff(resolvedTaskId, path);
       setDiffCache((prev) => ({ ...prev, [path]: diff }));
     } catch (cause) {
-      setDiffError(cause instanceof Error ? cause.message : String(cause));
+      if (!snapshot) {
+        setDiffError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
       setDiffLoading(false);
     }
@@ -371,7 +377,7 @@ export function ResultCardView({
   };
 
   const activeDiff = openPath
-    ? (card.files.find((f) => f.path === openPath)?.diff ?? diffCache[openPath])
+    ? (diffCache[openPath] ?? card.files.find((f) => f.path === openPath)?.diff)
     : undefined;
 
   return (
