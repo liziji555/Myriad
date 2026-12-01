@@ -115,48 +115,10 @@ impl Engine {
 
     /// 结束节点并写入观察器结论与失败签名（不可变：再次调用直接拒绝）。
     pub fn finish_node(&self, id: &NodeId, finish: NodeFinish) -> Result<Node> {
-        if !finish.state.is_finished() || finish.state == NodeState::Reported {
-            return Err(EngineError::Invalid(
-                "结束节点时必须传入结束态（succeeded / failed / cancelled / timed_out / interrupted）"
-                    .into(),
-            ));
-        }
         let now = now_ms();
-        let (node, seq) = self.store.write(|tx| {
-            let Some(mut node) = nodes::get(tx, id)? else {
-                return Ok(Err(EngineError::NotFound("没有这个节点".into())));
-            };
-            if node.state.is_finished() {
-                return Ok(Err(EngineError::Invalid(
-                    "节点已结束，结论不可修改；要重做请开新节点并使用 retry_of 指向旧节点".into(),
-                )));
-            }
-            node.state = finish.state;
-            node.verdict = Some(finish.verdict);
-            node.verdict_note = finish.verdict_note.trim().to_string();
-            node.signatures = finish.signatures.clone();
-            node.cost = if finish.cost.is_finite() && finish.cost >= 0.0 {
-                finish.cost
-            } else {
-                0.0
-            };
-            node.ended_at = Some(now);
-            if !finish.trajectory_path.is_empty() {
-                node.trajectory_path = finish.trajectory_path.clone();
-            }
-            nodes::update(tx, &node)?;
-            for sig in &node.signatures {
-                nodes::record_signature(tx, sig, now)?;
-            }
-            let seq = events::append(
-                tx,
-                Some(&node.room_id),
-                EventKind::NodeUpdated,
-                &to_json(&node),
-                now,
-            )?;
-            Ok(Ok((node, seq)))
-        })??;
+        let (node, seq) = self
+            .store
+            .write(|tx| finish_node_in_tx(tx, id, &finish, now))??;
         self.publish(seq);
         Ok(node)
     }
@@ -207,6 +169,54 @@ impl Engine {
             .store
             .read(|conn| nodes::list_signatures(conn, code, limit))?)
     }
+}
+
+/// 在现有写事务内原子完成节点收尾、写入失败签名并追加 `node.updated` 事件。
+pub(crate) fn finish_node_in_tx(
+    tx: &sa_store::Transaction<'_>,
+    id: &NodeId,
+    finish: &NodeFinish,
+    now: i64,
+) -> sa_store::Result<Result<(Node, i64)>> {
+    if !finish.state.is_finished() || finish.state == NodeState::Reported {
+        return Ok(Err(EngineError::Invalid(
+            "结束节点时必须传入结束态（succeeded / failed / cancelled / timed_out / interrupted）"
+                .into(),
+        )));
+    }
+    let Some(mut node) = nodes::get(tx, id)? else {
+        return Ok(Err(EngineError::NotFound("没有这个节点".into())));
+    };
+    if node.state.is_finished() {
+        return Ok(Err(EngineError::Invalid(
+            "节点已结束，结论不可修改；要重做请开新节点并使用 retry_of 指向旧节点".into(),
+        )));
+    }
+    node.state = finish.state;
+    node.verdict = Some(finish.verdict);
+    node.verdict_note = finish.verdict_note.trim().to_string();
+    node.signatures = finish.signatures.clone();
+    node.cost = if finish.cost.is_finite() && finish.cost >= 0.0 {
+        finish.cost
+    } else {
+        0.0
+    };
+    node.ended_at = Some(now);
+    if !finish.trajectory_path.is_empty() {
+        node.trajectory_path = finish.trajectory_path.clone();
+    }
+    nodes::update(tx, &node)?;
+    for sig in &node.signatures {
+        nodes::record_signature(tx, sig, now)?;
+    }
+    let seq = events::append(
+        tx,
+        Some(&node.room_id),
+        EventKind::NodeUpdated,
+        &to_json(&node),
+        now,
+    )?;
+    Ok(Ok((node, seq)))
 }
 
 /// 构造一条带归一化细节哈希的失败签名（01 第 4.1 节）：
@@ -423,5 +433,61 @@ mod tests {
             .unwrap();
         assert_eq!(sigs.len(), 1);
         assert_eq!(sigs[0].count, 1);
+    }
+
+    #[test]
+    fn recover_runs_reconciles_stranded_active_node_for_terminal_run() {
+        let engine = Engine::new(Store::open_in_memory().unwrap()).unwrap();
+        let bot = engine.create_bot("主控", ModelTier::Mid, "").unwrap();
+        let room = engine.create_room("开发").unwrap();
+        engine.add_room_member(&room.id, &bot.id).unwrap();
+        let task = engine
+            .create_task(NewTask {
+                room_id: room.id.clone(),
+                title: "孤儿节点恢复测试".into(),
+                scope: "验证运行已结束但节点遗留 running 时重启能修复".into(),
+                acceptance: String::new(),
+                owner_bot_id: Some(bot.id.clone()),
+                created_by: Sender::User,
+                workspace: String::new(),
+            })
+            .unwrap();
+        let (run, _, _) = engine.start_run(&task.id, &bot.id).unwrap();
+        let node = engine
+            .create_node(NewNode {
+                source_kind: NodeSourceKind::TaskRun,
+                source_id: run.id.to_string(),
+                room_id: room.id,
+                task_id: Some(task.id.clone()),
+                step_id: Some("s1".into()),
+                bot_id: bot.id,
+                version_id: String::new(),
+                retry_of: None,
+                state: NodeState::Running,
+            })
+            .unwrap();
+        // 模拟 finish_run 已提交但节点未写完就进程退出
+        engine
+            .finish_run(
+                &run.id,
+                crate::RunOutcome {
+                    state: sa_protocol::RunState::Succeeded,
+                    report: None,
+                    error: None,
+                    task_state: Some(sa_protocol::TaskState::Review),
+                    note: "done".into(),
+                    artifacts: None,
+                },
+            )
+            .unwrap();
+        assert!(!engine.get_node(&node.id).unwrap().state.is_finished());
+
+        engine.recover_runs().unwrap();
+
+        let reconciled = engine.get_node(&node.id).unwrap();
+        assert!(reconciled.state.is_finished());
+        assert_eq!(reconciled.state, NodeState::Succeeded);
+        assert_eq!(reconciled.verdict, Some(NodeVerdict::Partial));
+        assert!(reconciled.ended_at.is_some());
     }
 }

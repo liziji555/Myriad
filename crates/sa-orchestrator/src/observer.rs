@@ -9,7 +9,8 @@ use sa_engine::make_failure_signature;
 use sa_protocol::{
     FailureCode, FailureSignature, NodeVerdict, ReportStatus, RunState, StepState, ToolStep,
 };
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// 连续相同工具调用达到该次数即判定为转圈（`F-LOOP`）。
 pub const LOOP_THRESHOLD: usize = 3;
@@ -25,12 +26,23 @@ pub struct CheckOutcome {
     pub timed_out: bool,
 }
 
+/// 内存中记录的一次工具调用元信息（不落盘原始参数，仅保存规范化指纹与简短命令标识）。
+#[derive(Debug, Clone)]
+pub struct ObservedCallMeta {
+    pub call_id: String,
+    pub tool: String,
+    pub input_key: String,
+    pub command: String,
+}
+
 /// 节点运行中记录的一次工具调用（供行为检查使用）。
 #[derive(Debug, Clone)]
 pub struct ObservedToolCall {
     pub tool: String,
-    /// 规范化后的调用入参（用于判断「同一工具同样参数」）。
+    /// 规范化后的调用入参指纹（用于判断「同一工具同样参数」及重跑通过比对）。
     pub input_key: String,
+    /// 命令或调用身份（例如 shell 的命令名），用于区分失败签名来源。
+    pub command: String,
     pub state: StepState,
     pub output: String,
     /// 这一步是否产生了新进展（写入文件、更新计划、产生新交付物等）。
@@ -38,21 +50,182 @@ pub struct ObservedToolCall {
 }
 
 impl ObservedToolCall {
-    /// 从已落盘的消息 `ToolStep` 构造行为观察记录。
+    /// 从已落盘的消息 `ToolStep` 构造行为观察记录（附带可选的内存调用指纹）。
     pub fn from_tool_step(step: &ToolStep) -> Self {
+        Self::from_tool_step_with_meta(step, None)
+    }
+
+    pub fn from_tool_step_with_meta(step: &ToolStep, meta: Option<&ObservedCallMeta>) -> Self {
         let made_progress = step.state == StepState::Ok
             && matches!(
                 step.tool.as_str(),
                 "write" | "edit" | "multi_edit" | "plan_update" | "git_push" | "open_pr" | "report"
             );
+        let input_key = meta
+            .map(|m| m.input_key.clone())
+            .unwrap_or_else(|| canonical_arg_fingerprint(step.title.trim()));
+        let command = meta
+            .map(|m| m.command.clone())
+            .unwrap_or_else(|| step.title.trim().to_string());
         Self {
             tool: step.tool.clone(),
-            input_key: step.title.trim().to_string(),
+            input_key,
+            command,
             state: step.state,
             output: step.output.clone().unwrap_or_default(),
             made_progress,
         }
     }
+}
+
+/// 为工具原始入参生成规范化指纹（递归排序 JSON 键后取 SHA-256 前 16 位十六进制），
+/// 既避免展示标题丢失目录等参数导致误报 `F-LOOP`，又不在指纹里保留原始入参文本。
+pub fn canonical_arg_fingerprint(arguments: &str) -> String {
+    let canonical = match serde_json::from_str::<serde_json::Value>(arguments) {
+        Ok(value) => canonicalize_json(&value),
+        Err(_) => arguments.trim().to_string(),
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(19);
+    hex.push_str("fp:");
+    for byte in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn canonicalize_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let sorted: BTreeMap<&String, String> =
+                map.iter().map(|(k, v)| (k, canonicalize_json(v))).collect();
+            let mut out = String::from("{");
+            for (i, (k, v)) in sorted.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = serde_json::to_string(k).map(|ks| out.push_str(&ks));
+                out.push(':');
+                out.push_str(v);
+            }
+            out.push('}');
+            out
+        }
+        serde_json::Value::Array(items) => {
+            let mut out = String::from("[");
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&canonicalize_json(item));
+            }
+            out.push(']');
+            out
+        }
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+/// 提取供失败签名使用的简短命令/调用标识（不带原始大段参数）。
+pub fn extract_call_identity(tool: &str, title: &str, arguments: &str) -> String {
+    if matches!(tool, "shell" | "bg_shell_start") {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(arguments) {
+            if let Some(cmd) = val.get("command").and_then(serde_json::Value::as_str) {
+                let first_line = cmd
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("");
+                if !first_line.is_empty() {
+                    return first_line.chars().take(120).collect();
+                }
+            }
+        }
+    }
+    title.trim().chars().take(120).collect()
+}
+
+/// 从计划步骤的 `check` 字段提取可执行命令；纯文字验收标准返回 `None`。
+pub fn extract_executable_check(check: &str) -> Option<String> {
+    let trimmed = check.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // 1. 显式用反引号包裹的命令（如 `` `cargo test -p sa-engine` 通过 ``）。
+    if let Some(start) = trimmed.find('`') {
+        if let Some(rel_end) = trimmed[start + 1..].find('`') {
+            let inner = trimmed[start + 1..start + 1 + rel_end].trim();
+            if looks_like_shell_command(inner) {
+                return Some(inner.to_string());
+            }
+        }
+    }
+    // 2. 去掉常见中文/英文结尾词（如 01 第 2.1 节示例 `cargo test -p sa-engine handoffs 通过`）。
+    let mut candidate = trimmed;
+    for suffix in [" 通过", " 成功", " passes", " pass", " succeeds"] {
+        if let Some(stripped) = candidate.strip_suffix(suffix) {
+            candidate = stripped.trim_end();
+            break;
+        }
+    }
+    if looks_like_shell_command(candidate) && !contains_cjk(candidate) {
+        return Some(candidate.to_string());
+    }
+    None
+}
+
+fn looks_like_shell_command(s: &str) -> bool {
+    let s = s.trim();
+    if s.is_empty() || s.contains('\n') {
+        return false;
+    }
+    let first = s.split_whitespace().next().unwrap_or("");
+    let bin = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    let bin_lower = bin.to_ascii_lowercase();
+    matches!(
+        bin_lower.as_str(),
+        "cargo"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "npx"
+            | "bun"
+            | "pytest"
+            | "python"
+            | "python3"
+            | "go"
+            | "make"
+            | "just"
+            | "sh"
+            | "bash"
+            | "cmd"
+            | "pwsh"
+            | "powershell"
+            | "ctest"
+            | "mvn"
+            | "gradle"
+            | "dotnet"
+            | "tsc"
+            | "eslint"
+            | "vitest"
+            | "jest"
+            | "rustc"
+            | "git"
+            | "true"
+            | "false"
+            | "test"
+            | "echo"
+            | "exit"
+    ) || first.starts_with("./")
+        || first.starts_with(".\\")
+}
+
+fn contains_cjk(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3000..=0x303F))
 }
 
 /// 观察器插件（P2-9 接入）返回的补充评审结果。
@@ -135,7 +308,7 @@ pub fn observe(input: &ObservationInput) -> ObservationResult {
                     "{} (exit {}): {}",
                     check.command,
                     code,
-                    first_meaningful_line(&check.output)
+                    first_diagnostic_line(&check.output)
                 );
                 let kind = classify_command_failure(&check.command, &check.output);
                 push_sig(
@@ -191,12 +364,31 @@ pub fn observe(input: &ObservationInput) -> ObservationResult {
         objective_failed = true;
     }
 
+    // 记录每个 `(tool, input_key)` 最后一次成功的位置：同类检查在后续重跑通过后，不再把先前的失败记成未解决签名。
+    let mut last_ok_index: HashMap<(&str, &str), usize> = HashMap::new();
+    for (idx, call) in input.tool_calls.iter().enumerate() {
+        if call.state == StepState::Ok {
+            last_ok_index.insert((call.tool.as_str(), call.input_key.as_str()), idx);
+        }
+    }
+
     // 扫描执行过程中失败的工具调用（含审批被拒、路径不存在、测试/构建失败、通用工具错）
-    for call in &input.tool_calls {
+    for (idx, call) in input.tool_calls.iter().enumerate() {
         if matches!(call.state, StepState::Error | StepState::Denied) {
             if let Some(sig) = classify_tool_call_failure(call) {
-                // 失败的测试/构建命令若没有被后续同类成功修正，仍记入签名
-                push_sig(&mut signatures, &mut seen, sig);
+                let resolved_later = matches!(
+                    sig.code,
+                    FailureCode::Test
+                        | FailureCode::Build
+                        | FailureCode::Timeout
+                        | FailureCode::Tool
+                        | FailureCode::BadPath
+                ) && last_ok_index
+                    .get(&(call.tool.as_str(), call.input_key.as_str()))
+                    .is_some_and(|&ok_idx| ok_idx > idx);
+                if !resolved_later {
+                    push_sig(&mut signatures, &mut seen, sig);
+                }
             }
         }
     }
@@ -236,20 +428,25 @@ pub fn observe(input: &ObservationInput) -> ObservationResult {
             make_failure_signature(FailureCode::NoProgress, &stall_detail),
         );
     }
-    for call in &input.tool_calls {
+    for (idx, call) in input.tool_calls.iter().enumerate() {
         if is_bad_path_text(&call.output) {
-            push_sig(
-                &mut signatures,
-                &mut seen,
-                make_failure_signature(
-                    FailureCode::BadPath,
-                    &format!(
-                        "{} 引用不存在的路径或符号：{}",
-                        call.tool,
-                        first_meaningful_line(&call.output)
+            let resolved_later = last_ok_index
+                .get(&(call.tool.as_str(), call.input_key.as_str()))
+                .is_some_and(|&ok_idx| ok_idx > idx);
+            if !resolved_later {
+                push_sig(
+                    &mut signatures,
+                    &mut seen,
+                    make_failure_signature(
+                        FailureCode::BadPath,
+                        &format!(
+                            "{} 引用不存在的路径或符号：{}",
+                            call.tool,
+                            first_diagnostic_line(&call.output)
+                        ),
                     ),
-                ),
-            );
+                );
+            }
         }
     }
 
@@ -376,7 +573,7 @@ fn detect_loop(calls: &[ObservedToolCall]) -> Option<String> {
             run_len += 1;
             if run_len >= LOOP_THRESHOLD {
                 return Some(format!(
-                    "工具 {} 携带相同参数连续调用 {} 次：{}",
+                    "工具 {} 携带相同参数连续调用 {} 次（{}）",
                     call.tool, run_len, call.input_key
                 ));
             }
@@ -426,11 +623,17 @@ fn classify_command_failure(command: &str, output: &str) -> FailureCode {
 
 fn classify_tool_call_failure(call: &ObservedToolCall) -> Option<FailureSignature> {
     let out = call.output.trim();
+    let cmd_identity = if call.command.trim().is_empty() {
+        call.tool.as_str()
+    } else {
+        call.command.trim()
+    };
     if call.state == StepState::Denied {
-        let detail = if out.is_empty() {
-            format!("{} 操作未获批准（{}）", call.tool, call.input_key)
+        let diag = first_diagnostic_line(out);
+        let detail = if diag.is_empty() {
+            format!("{} 操作未获批准（{}）", call.tool, cmd_identity)
         } else {
-            format!("{} 操作未获批准：{}", call.tool, first_meaningful_line(out))
+            format!("{} 操作未获批准（{}）：{}", call.tool, cmd_identity, diag)
         };
         return Some(make_failure_signature(FailureCode::Perm, &detail));
     }
@@ -443,17 +646,18 @@ fn classify_tool_call_failure(call: &ObservedToolCall) -> Option<FailureSignatur
         FailureCode::Perm
     } else if is_bad_path_text(out) {
         FailureCode::BadPath
-    } else if is_build_text(&call.input_key, out) {
+    } else if is_build_text(cmd_identity, out) {
         FailureCode::Build
-    } else if is_test_text(&call.input_key, out) {
+    } else if is_test_text(cmd_identity, out) {
         FailureCode::Test
     } else {
         FailureCode::Tool
     };
-    let detail = if out.is_empty() {
-        format!("工具 {} 执行失败（{}）", call.tool, call.input_key)
+    let diag = first_diagnostic_line(out);
+    let detail = if diag.is_empty() {
+        format!("工具 {} 执行失败（{}）", call.tool, cmd_identity)
     } else {
-        format!("工具 {} 失败：{}", call.tool, first_meaningful_line(out))
+        format!("{} ({})：{}", call.tool, cmd_identity, diag)
     };
     Some(make_failure_signature(code, &detail))
 }
@@ -587,14 +791,61 @@ fn is_test_text(cmd: &str, out: &str) -> bool {
         || cmd.contains("jest")
 }
 
-fn first_meaningful_line(text: &str) -> String {
-    text.lines()
+/// 从工具或命令输出中挑选代表性的诊断行，跳过 `ShellTool` 合成的「退出码 N」等头行，
+/// 避免同退出码、不同根因的失败被合并成同一个签名。
+fn first_diagnostic_line(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("")
-        .chars()
-        .take(160)
-        .collect()
+        .filter(|line| !line.is_empty())
+        .collect();
+    let meaningful: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| !is_synthetic_status_line(line))
+        .collect();
+    let picked = meaningful
+        .iter()
+        .copied()
+        .find(|line| looks_like_diagnostic_line(line))
+        .or_else(|| meaningful.first().copied())
+        .or_else(|| lines.first().copied())
+        .unwrap_or("");
+    picked.chars().take(160).collect()
+}
+
+fn is_synthetic_status_line(line: &str) -> bool {
+    let low = line.to_ascii_lowercase();
+    line.starts_with("退出码 ")
+        || line.starts_with("被信号终止")
+        || low.starts_with("exit code")
+        || low.starts_with("exit status")
+        || low.starts_with("compiling ")
+        || low.starts_with("checking ")
+        || low.starts_with("finished ")
+        || low.starts_with("blocking waiting for file lock")
+        || (low.starts_with("running ") && low.contains("test"))
+        || line.chars().all(|c| matches!(c, '-' | '=' | '_' | '*'))
+}
+
+fn looks_like_diagnostic_line(line: &str) -> bool {
+    let low = line.to_ascii_lowercase();
+    low.contains("error[")
+        || low.contains("error:")
+        || low.contains("error ts")
+        || low.contains("panicked")
+        || low.contains("assertion")
+        || low.contains("failed")
+        || low.contains("traceback")
+        || low.contains("cannot find")
+        || low.contains("no such file")
+        || low.contains("permission denied")
+        || low.contains("syntaxerror")
+        || low.contains("unresolved import")
+        || low.contains("not found")
+        || line.contains("失败")
+        || line.contains("报错")
+        || line.contains("错误")
 }
 
 #[cfg(test)]
@@ -656,7 +907,8 @@ mod tests {
         let calls = (0..3)
             .map(|_| ObservedToolCall {
                 tool: "grep".into(),
-                input_key: r#"{"pattern":"foo"}"#.into(),
+                input_key: canonical_arg_fingerprint(r#"{"pattern":"foo","path":"src"}"#),
+                command: "grep foo".into(),
                 state: StepState::Ok,
                 output: "no matches".into(),
                 made_progress: false,
@@ -671,11 +923,123 @@ mod tests {
     }
 
     #[test]
+    fn different_directories_for_same_grep_pattern_do_not_trigger_f_loop() {
+        let calls = ["src", "tests", "docs"]
+            .into_iter()
+            .map(|dir| ObservedToolCall {
+                tool: "grep".into(),
+                input_key: canonical_arg_fingerprint(&format!(
+                    r#"{{"pattern":"Config","path":"{dir}"}}"#
+                )),
+                command: "搜索 Config".into(),
+                state: StepState::Ok,
+                output: "no matches".into(),
+                made_progress: false,
+            })
+            .collect();
+        let res = observe(&ObservationInput {
+            tool_calls: calls,
+            ..Default::default()
+        });
+        assert_eq!(res.verdict, NodeVerdict::Success);
+        assert!(!has_code(&res, FailureCode::Loop));
+    }
+
+    #[test]
+    fn unrelated_shell_failures_with_same_exit_code_have_distinct_signatures() {
+        let first = observe(&ObservationInput {
+            tool_calls: vec![ObservedToolCall {
+                tool: "shell".into(),
+                input_key: canonical_arg_fingerprint(r#"{"command":"cargo test -p sa-engine"}"#),
+                command: "cargo test -p sa-engine".into(),
+                state: StepState::Error,
+                output: "退出码 101\nrunning 2 tests\nassertion `left == right` failed: expected 1 got 2\ntest result: FAILED.".into(),
+                made_progress: false,
+            }],
+            ..Default::default()
+        });
+        let second = observe(&ObservationInput {
+            tool_calls: vec![ObservedToolCall {
+                tool: "shell".into(),
+                input_key: canonical_arg_fingerprint(r#"{"command":"cargo test -p sa-engine"}"#),
+                command: "cargo test -p sa-engine".into(),
+                state: StepState::Error,
+                output: "退出码 101\nrunning 2 tests\npanicked at crates/sa-engine/src/plans.rs:12: cycle detected\ntest result: FAILED.".into(),
+                made_progress: false,
+            }],
+            ..Default::default()
+        });
+        assert_eq!(first.signatures.len(), 1);
+        assert_eq!(second.signatures.len(), 1);
+        assert_eq!(first.signatures[0].code, FailureCode::Test);
+        assert_eq!(second.signatures[0].code, FailureCode::Test);
+        assert_ne!(
+            first.signatures[0].detail_hash,
+            second.signatures[0].detail_hash
+        );
+    }
+
+    #[test]
+    fn passing_rerun_of_same_test_does_not_leave_partial_verdict() {
+        let key = canonical_arg_fingerprint(r#"{"command":"cargo test -p sa-engine"}"#);
+        let res = observe(&ObservationInput {
+            run_state: Some(RunState::Succeeded),
+            report_status: Some(ReportStatus::Done),
+            tool_calls: vec![
+                ObservedToolCall {
+                    tool: "shell".into(),
+                    input_key: key.clone(),
+                    command: "cargo test -p sa-engine".into(),
+                    state: StepState::Error,
+                    output: "退出码 101\nassertion failed: expected true\ntest result: FAILED."
+                        .into(),
+                    made_progress: false,
+                },
+                ObservedToolCall {
+                    tool: "edit".into(),
+                    input_key: canonical_arg_fingerprint(r#"{"path":"src/lib.rs"}"#),
+                    command: "编辑 src/lib.rs".into(),
+                    state: StepState::Ok,
+                    output: "ok".into(),
+                    made_progress: true,
+                },
+                ObservedToolCall {
+                    tool: "shell".into(),
+                    input_key: key,
+                    command: "cargo test -p sa-engine".into(),
+                    state: StepState::Ok,
+                    output: "退出码 0\ntest result: ok. 10 passed".into(),
+                    made_progress: false,
+                },
+            ],
+            ..Default::default()
+        });
+        assert_eq!(res.verdict, NodeVerdict::Success);
+        assert!(res.signatures.is_empty());
+    }
+
+    #[test]
+    fn extract_executable_check_distinguishes_commands_from_prose() {
+        assert_eq!(
+            extract_executable_check("cargo test -p sa-engine handoffs 通过").as_deref(),
+            Some("cargo test -p sa-engine handoffs")
+        );
+        assert_eq!(
+            extract_executable_check("运行 `npm test` 通过").as_deref(),
+            Some("npm test")
+        );
+        assert_eq!(extract_executable_check("false").as_deref(), Some("false"));
+        assert_eq!(extract_executable_check("回报里给出文件和行号"), None);
+        assert_eq!(extract_executable_check("确认页面样式整洁"), None);
+    }
+
+    #[test]
     fn recognizes_f_no_progress() {
         let calls = (0..20)
             .map(|i| ObservedToolCall {
                 tool: "read".into(),
                 input_key: format!("file_{i}.rs"),
+                command: format!("读 file_{i}.rs"),
                 state: StepState::Ok,
                 output: "ok".into(),
                 made_progress: false,
@@ -707,6 +1071,7 @@ mod tests {
             tool_calls: vec![ObservedToolCall {
                 tool: "read".into(),
                 input_key: "src/nonexistent.rs".into(),
+                command: "读 src/nonexistent.rs".into(),
                 state: StepState::Error,
                 output: "No such file or directory: src/nonexistent.rs".into(),
                 made_progress: false,
@@ -722,6 +1087,7 @@ mod tests {
             tool_calls: vec![ObservedToolCall {
                 tool: "shell".into(),
                 input_key: "git push".into(),
+                command: "git push".into(),
                 state: StepState::Denied,
                 output: "用户没有批准该操作".into(),
                 made_progress: false,
@@ -737,6 +1103,7 @@ mod tests {
             tool_calls: vec![ObservedToolCall {
                 tool: "mcp__jira".into(),
                 input_key: "create_issue".into(),
+                command: "create_issue".into(),
                 state: StepState::Error,
                 output: "upstream plugin crashed with broken pipe".into(),
                 made_progress: false,

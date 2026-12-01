@@ -1,0 +1,333 @@
+//! P1-3 节点表与观察器端到端集成测试：
+//! 1. 计划步骤带可执行验收命令且失败时，即使 Bot 汇报完成，节点也会按客观失败落盘；
+//! 2. 改动超过 30 个文件（超过交付物上限）时，第 31 个越界文件仍会被范围检查记为 `F-SCOPE`；
+//! 3. 续跑任务只把本轮新改动文件与本轮执行步骤的 `touches` 比对，不继承前序步骤的改动误报 `F-SCOPE`。
+
+use sa_engine::Engine;
+use sa_llm::{MockProvider, MockReply};
+use sa_orchestrator::{ModelRouter, Orchestrator, ResolvedModel, Settings};
+use sa_protocol::{
+    CreateTaskRequest, FailureCode, ModelTier, NodeState, NodeVerdict, PermissionMode, TaskState,
+    UpdateRoomRequest,
+};
+use sa_store::Store;
+use sa_tools::Fence;
+use serde_json::json;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+struct FixedModels(Arc<MockProvider>);
+
+impl ModelRouter for FixedModels {
+    fn resolve(&self, tier: ModelTier) -> Result<ResolvedModel, String> {
+        Ok(ResolvedModel {
+            provider: self.0.clone(),
+            model: format!("mock-{}", tier.as_str()),
+            thinking: None,
+            context_window: None,
+        })
+    }
+}
+
+fn boot(dir: &Path, replies: Vec<MockReply>) -> (Arc<Engine>, Orchestrator, Arc<MockProvider>) {
+    let data = dir.join("data");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let engine = Arc::new(Engine::new(Store::open(&data.join("state.db")).unwrap()).unwrap());
+    engine.ensure_defaults().unwrap();
+    engine.recover_interrupted().unwrap();
+    engine.recover_runs().unwrap();
+    let mock = Arc::new(MockProvider::scripted(replies));
+    let settings = Settings {
+        sessions_dir: data.join("sessions"),
+        fence: Fence::new(&work, std::slice::from_ref(&data)).unwrap(),
+        prompt: None,
+        max_steps: 45,
+        max_parallel_bots: 3,
+        max_parallel_harness: sa_orchestrator::DEFAULT_MAX_PARALLEL_HARNESS,
+        allow_private_network: false,
+        approval_timeout: Duration::from_secs(60),
+        work_dir: data.join("tasks"),
+        github: None,
+        budget: Default::default(),
+        watchdog: Default::default(),
+        routines: Default::default(),
+    };
+    let orchestrator = Orchestrator::new(
+        engine.clone(),
+        Arc::new(FixedModels(mock.clone())),
+        settings,
+    );
+    (engine, orchestrator, mock)
+}
+
+async fn wait_for_task_state(engine: &Engine, task_id: &sa_protocol::TaskId, expected: TaskState) {
+    for _ in 0..300 {
+        if engine.get_task(task_id).unwrap().state == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!(
+        "任务未进入预期状态 {expected:?}，当前为 {:?}",
+        engine.get_task(task_id).unwrap().state
+    );
+}
+
+#[tokio::test]
+async fn acceptance_command_failure_fails_node_even_when_bot_reports_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = json!({
+        "reason": "建立带客观验收命令的步骤",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "修改配置并通过测试",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["notes.txt"],
+                "check": "echo \"test result: FAILED\"; exit 1",
+                "status": "running"
+            }
+        ]
+    })
+    .to_string();
+    let write_ok = json!({ "path": "notes.txt", "content": "hello\n" }).to_string();
+    let report_done = json!({ "status": "done", "summary": "我自认改完了" }).to_string();
+
+    let replies = vec![
+        MockReply::tool_calls("", &[("c1", "plan_update", &plan)]),
+        MockReply::tool_calls("", &[("c2", "write", &write_ok)]),
+        MockReply::tool_calls("", &[("c3", "report", &report_done)]),
+        MockReply::text("完成。"),
+    ];
+
+    let (engine, orch, _mock) = boot(dir.path(), replies);
+    let room = engine.list_rooms().unwrap().remove(0);
+    engine
+        .edit_room(
+            &room.id,
+            &UpdateRoomRequest {
+                permission: Some(PermissionMode::Full),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let bot = engine.list_bots().unwrap().remove(0);
+
+    let task = orch
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "验收命令失败测试".into(),
+                scope: "验证客观验收命令失败不能记为成功".into(),
+                acceptance: Some("验收命令必须返回 0".into()),
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    wait_for_task_state(&engine, &task.id, TaskState::Blocked).await;
+
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].state, NodeState::Failed);
+    assert_eq!(nodes[0].verdict, Some(NodeVerdict::Failure));
+    assert!(
+        nodes[0]
+            .signatures
+            .iter()
+            .any(|s| s.code == FailureCode::Test),
+        "预期记录 F-TEST，实际签名：{:?}",
+        nodes[0].signatures
+    );
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn scope_check_catches_out_of_scope_file_beyond_30_artifact_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = json!({
+        "reason": "限定只修改 src 目录",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "生成源码文件",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["src"],
+                "check": "文件生成完成",
+                "status": "running"
+            }
+        ]
+    })
+    .to_string();
+
+    // 在一次工具批次里写 31 个 src/ 下的文件 + 1 个越界文件 z-config.toml（按字母序排在第 32 位，超过 30 个交付物上限）。
+    let mut write_calls: Vec<(String, String, String)> = (1..=31)
+        .map(|i| {
+            (
+                format!("w_{i:02}"),
+                "write".to_string(),
+                json!({ "path": format!("src/f{i:02}.txt"), "content": format!("ok {i}\n") })
+                    .to_string(),
+            )
+        })
+        .collect();
+    write_calls.push((
+        "w_out".into(),
+        "write".into(),
+        json!({ "path": "z-config.toml", "content": "oops = true\n" }).to_string(),
+    ));
+    let call_refs: Vec<(&str, &str, &str)> = write_calls
+        .iter()
+        .map(|(id, tool, args)| (id.as_str(), tool.as_str(), args.as_str()))
+        .collect();
+    let report_done = json!({ "status": "done", "summary": "写完了" }).to_string();
+
+    let replies = vec![
+        MockReply::tool_calls("", &[("c1", "plan_update", &plan)]),
+        MockReply::tool_calls("", &call_refs),
+        MockReply::tool_calls("", &[("c3", "report", &report_done)]),
+        MockReply::text("完成。"),
+    ];
+
+    let (engine, orch, _mock) = boot(dir.path(), replies);
+    let room = engine.list_rooms().unwrap().remove(0);
+    let bot = engine.list_bots().unwrap().remove(0);
+
+    let task = orch
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "超过30文件范围检查".into(),
+                scope: "验证超过交付物上限的越界文件仍报 F-SCOPE".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    wait_for_task_state(&engine, &task.id, TaskState::Review).await;
+
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].verdict, Some(NodeVerdict::Partial));
+    assert!(
+        nodes[0]
+            .signatures
+            .iter()
+            .any(|s| s.code == FailureCode::Scope && s.detail.contains("z-config.toml")),
+        "预期捕获第 32 个越界文件 z-config.toml，实际签名：{:?}",
+        nodes[0].signatures
+    );
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn resumed_run_only_checks_its_own_changed_files_against_current_step_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan_create = json!({
+        "reason": "两步计划，分别只改各自目录",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "修改源码",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["src"],
+                "check": "src/lib.rs 已更新",
+                "status": "running"
+            },
+            {
+                "id": "s2",
+                "goal": "更新文档",
+                "role": "文档",
+                "needs": ["s1"],
+                "effect": "write",
+                "touches": ["README.md"],
+                "check": "README.md 已更新",
+                "status": "pending"
+            }
+        ]
+    })
+    .to_string();
+    let write_src = json!({ "path": "src/lib.rs", "content": "pub fn ok() {}\n" }).to_string();
+    let finish_s1 = json!({
+        "reason": "s1 完成，等待确认后继续 s2",
+        "step_updates": [
+            { "id": "s1", "status": "done", "outcome": "已写 src/lib.rs" }
+        ]
+    })
+    .to_string();
+    let report_wait =
+        json!({ "status": "needs_input", "summary": "请确认是否继续更新 README" }).to_string();
+
+    // 第二轮（续跑）：只改 README.md 并完成 s2。
+    let write_readme = json!({ "path": "README.md", "content": "# Updated\n" }).to_string();
+    let finish_s2 = json!({
+        "reason": "s2 完成",
+        "step_updates": [
+            { "id": "s2", "status": "done", "outcome": "已更新 README.md" }
+        ]
+    })
+    .to_string();
+    let report_done = json!({ "status": "done", "summary": "两步全部完成" }).to_string();
+
+    let replies = vec![
+        // Run 1
+        MockReply::tool_calls("", &[("r1_p1", "plan_update", &plan_create)]),
+        MockReply::tool_calls("", &[("r1_w1", "write", &write_src)]),
+        MockReply::tool_calls("", &[("r1_p2", "plan_update", &finish_s1)]),
+        MockReply::tool_calls("", &[("r1_rep", "report", &report_wait)]),
+        MockReply::text("第一步完成，等待确认。"),
+        // Run 2
+        MockReply::tool_calls("", &[("r2_w1", "write", &write_readme)]),
+        MockReply::tool_calls("", &[("r2_p1", "plan_update", &finish_s2)]),
+        MockReply::tool_calls("", &[("r2_rep", "report", &report_done)]),
+        MockReply::text("全部完成。"),
+    ];
+
+    let (engine, orch, _mock) = boot(dir.path(), replies);
+    let room = engine.list_rooms().unwrap().remove(0);
+    let bot = engine.list_bots().unwrap().remove(0);
+
+    let task = orch
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "续跑范围隔离测试".into(),
+                scope: "验证续跑不会把前序步骤的改动误判为当前步骤越界".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    wait_for_task_state(&engine, &task.id, TaskState::Waiting).await;
+    orch.resume_task(&task.id, "继续做第二步".to_string(), None)
+        .await
+        .unwrap();
+    wait_for_task_state(&engine, &task.id, TaskState::Review).await;
+
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 2);
+    // 第二轮只改了 README.md，完全符合 s2 的 touches，不应有 F-SCOPE。
+    assert_eq!(nodes[1].step_id.as_deref(), Some("s2"));
+    assert_eq!(nodes[1].state, NodeState::Succeeded);
+    assert_eq!(nodes[1].verdict, Some(NodeVerdict::Success));
+    assert!(
+        nodes[1].signatures.is_empty(),
+        "第二轮不应继承第一轮的 src/lib.rs 报超范围，实际签名：{:?}",
+        nodes[1].signatures
+    );
+    orch.shutdown().await;
+}

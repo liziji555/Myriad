@@ -95,6 +95,18 @@ pub fn list_for_task(conn: &Connection, task_id: &TaskId) -> Result<Vec<Node>> {
     rows.map(|row| row?).collect()
 }
 
+/// 列出指定来源类型下尚未结束的节点（用于启动恢复时清理因异常退出残留的活跃节点）。
+pub fn list_active_by_source_kind(conn: &Connection, kind: NodeSourceKind) -> Result<Vec<Node>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM nodes
+         WHERE source_kind = ?1
+           AND state NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out', 'interrupted', 'reported')
+         ORDER BY started_at ASC, id ASC"
+    ))?;
+    let rows = stmt.query_map([kind.as_str()], read)?;
+    rows.map(|row| row?).collect()
+}
+
 /// 按 `(code, detail_hash)` 累计失败签名出现次数与最近出现时间。
 pub fn record_signature(
     conn: &Connection,

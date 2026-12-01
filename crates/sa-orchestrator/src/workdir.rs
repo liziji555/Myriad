@@ -246,6 +246,37 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 获取任务目录当前的 `HEAD` 提交哈希，用于记录本次运行的起始基线。
+pub async fn head_ref(workdir: &Workdir) -> Result<String, String> {
+    Ok(task_git(workdir, &["rev-parse", "HEAD"])
+        .await?
+        .trim()
+        .to_string())
+}
+
+/// 列出相对于 `base_ref` 到当前 `HEAD` 之间实际改动过的完整文件路径列表（不截断），供观察器范围检查使用。
+pub async fn changed_files_since(workdir: &Workdir, base_ref: &str) -> Result<Vec<String>, String> {
+    let listed = task_git(
+        workdir,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            base_ref,
+            "HEAD",
+            "--",
+            ".",
+        ],
+    )
+    .await?;
+    Ok(listed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(String::from)
+        .collect())
+}
+
 /// 把任务目录里现在的改动提交掉，然后列出从开工到现在改了哪些文件（路径、「新增 / 修改 / 删除」）。
 pub async fn commit_and_diff(
     workdir: &Workdir,
