@@ -9,10 +9,11 @@
 
 use sa_plugin::{load_lock, save_lock, HostConfig, PluginError, PluginHost, PluginState};
 use sa_protocol::plugin::{
-    error_code, methods, HookDecision, HookEvent, HookRunParams, ObjectiveSummary,
-    ObserverJudgeParams, ObserverVerdict,
+    error_code, methods, HookDecision, HookEvent, HookRunParams, LockedPlugin, ObjectiveSummary,
+    ObserverJudgeParams, ObserverVerdict, PluginsLock,
 };
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -521,4 +522,319 @@ async fn reject_invalid_plugin_name_and_version_inputs() {
         host.remove("../escape", true).await,
         Err(PluginError::InvalidManifest(_))
     ));
+}
+
+#[tokio::test]
+async fn version_switch_persists_matching_checksum_and_failed_switch_keeps_running_instance() {
+    let tmp = TempDir::new().unwrap();
+    let src_v1 = tmp.path().join("src-v1");
+    let src_v2 = tmp.path().join("src-v2");
+    let plugins_dir = tmp.path().join("plugins");
+
+    write_plugin_source(&src_v1, "switch-plugin", "1.0.0", false, &[]);
+    write_plugin_source(&src_v2, "switch-plugin", "2.0.0", false, &[]);
+    std::fs::write(src_v2.join("skills/demo.md"), "# v2 distinct content\n").unwrap();
+
+    let host = PluginHost::new(&plugins_dir, fast_host_config());
+    host.install_dir(&src_v1).await.unwrap();
+    host.install_dir(&src_v2).await.unwrap();
+
+    // 1. 显式切回 1.0.0：plugins.lock 必须把 1.0.0 与 1.0.0 的 sha256 成对落盘
+    let st = host.enable("switch-plugin", Some("1.0.0")).await.unwrap();
+    assert_eq!(st.version, "1.0.0");
+
+    // 2. 尝试切换到不存在的 9.9.9：旧的 1.0.0 实例必须继续在线工作！
+    let err = host
+        .enable("switch-plugin", Some("9.9.9"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PluginError::NotFound(_)));
+    let hook_res = host
+        .run_hooks(
+            hook_params(
+                HookEvent::PreToolUse,
+                "room-s",
+                json!({ "action": "annotate" }),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hook_res.decision, HookDecision::Annotate);
+    host.shutdown_all().await;
+
+    // 3. 模拟宿主重启：load() 使用 1.0.0 对应的正确校验和成功恢复
+    let host2 = PluginHost::new(&plugins_dir, fast_host_config());
+    let loaded = host2.load().await.unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].version, "1.0.0");
+    assert_eq!(loaded[0].state, PluginState::Running);
+    host2.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn reinstall_from_installed_dir_is_rejected_without_deleting_package() {
+    let tmp = TempDir::new().unwrap();
+    let src_dir = tmp.path().join("src-inplace");
+    let plugins_dir = tmp.path().join("plugins");
+    write_plugin_source(&src_dir, "inplace-plugin", "1.0.0", false, &[]);
+
+    let host = PluginHost::new(&plugins_dir, fast_host_config());
+    host.install_dir(&src_dir).await.unwrap();
+    let installed_ver_dir = plugins_dir.join("inplace-plugin/1.0.0");
+    assert!(installed_ver_dir.join("myriad-plugin.toml").is_file());
+
+    // 传已安装目录本身作为源目录必须拒绝，且不得删除已有包文件
+    let err = host.install_dir(&installed_ver_dir).await.unwrap_err();
+    assert!(matches!(err, PluginError::InvalidManifest(_)));
+    assert!(installed_ver_dir.join("myriad-plugin.toml").is_file());
+    assert!(installed_ver_dir.join("skills/demo.md").is_file());
+}
+
+#[tokio::test]
+async fn load_lock_snapshot_uses_snapshot_config_instead_of_disk_lock() {
+    let tmp = TempDir::new().unwrap();
+    let src_dir = tmp.path().join("src-snap");
+    let plugins_dir = tmp.path().join("plugins");
+    write_plugin_source(&src_dir, "snap-plugin", "1.0.0", false, &[]);
+
+    let host = PluginHost::new(&plugins_dir, fast_host_config());
+    host.install_dir(&src_dir).await.unwrap();
+
+    let mut disk_lock = load_lock(&plugins_dir).unwrap();
+    disk_lock.plugin[0]
+        .config
+        .insert("greeting".into(), json!("from-disk"));
+    save_lock(&plugins_dir, &disk_lock).unwrap();
+
+    // 传入与磁盘配置不同的快照，必须以快照里的 config 为准
+    let snapshot = PluginsLock {
+        plugin: vec![LockedPlugin {
+            name: "snap-plugin".into(),
+            version: "1.0.0".into(),
+            source: disk_lock.plugin[0].source.clone(),
+            sha256: disk_lock.plugin[0].sha256.clone(),
+            enabled: true,
+            config: BTreeMap::from([("greeting".into(), json!("from-snapshot"))]),
+        }],
+    };
+    let statuses = host.load_lock(&snapshot).await;
+    assert_eq!(statuses[0].state, PluginState::Running);
+
+    let res = host
+        .run_hooks(
+            hook_params(
+                HookEvent::PostToolUse,
+                "room-snap",
+                json!({ "action": "show_and_update_card" }),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let msg = res.message.unwrap();
+    assert!(
+        msg.contains("greeting=from-snapshot"),
+        "expected snapshot config, got: {msg}"
+    );
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn hook_events_are_strictly_intersected_with_manifest_subscriptions() {
+    let tmp = TempDir::new().unwrap();
+    let src_dir = tmp.path().join("src-narrow");
+    let plugins_dir = tmp.path().join("plugins");
+    std::fs::create_dir_all(&src_dir).unwrap();
+
+    let bin_escaped = test_plugin_bin().replace('\\', "\\\\");
+    // 清单仅订阅 post_tool_use，但 sa-test-plugin 握手会声明 pre_tool_use + post_tool_use + task_end
+    std::fs::write(
+        src_dir.join("myriad-plugin.toml"),
+        format!(
+            r#"[plugin]
+name = "narrow-hook"
+version = "0.1.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides.hooks]
+command = ["{bin_escaped}"]
+events = ["post_tool_use"]
+"#
+        ),
+    )
+    .unwrap();
+
+    let host = PluginHost::new(&plugins_dir, fast_host_config());
+    host.install_dir(&src_dir).await.unwrap();
+    host.enable("narrow-hook", None).await.unwrap();
+
+    assert!(host
+        .registry()
+        .hooks_for_event(HookEvent::PreToolUse)
+        .is_empty());
+    assert_eq!(
+        host.registry()
+            .hooks_for_event(HookEvent::PostToolUse)
+            .len(),
+        1
+    );
+
+    // pre_tool_use 不应触发 narrow-hook（即使传入 block 动作也会直接放行）
+    let pre = host
+        .run_hooks(
+            hook_params(HookEvent::PreToolUse, "r1", json!({ "action": "block" })),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pre.decision, HookDecision::Allow);
+
+    // post_tool_use 正常命中
+    let post = host
+        .run_hooks(
+            hook_params(HookEvent::PostToolUse, "r1", json!({ "action": "block" })),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(post.decision, HookDecision::Block);
+
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn secrets_require_explicit_host_approval_and_relative_bundled_bin_works() {
+    // 1. 验证权限隔离：CARGO_PKG_NAME 在 cargo test 进程中恒定存在但不在最小默认继承白名单里；
+    //    即使清单声明 permissions.secrets = ["CARGO_PKG_NAME"]，未获宿主 approved_secrets 授权时
+    //    插件拿不到该变量；授权后才能拿到。
+    let secret_var = "CARGO_PKG_NAME";
+    let expected_val =
+        std::env::var(secret_var).expect("CARGO_PKG_NAME is always set under cargo test");
+
+    let cwd = std::env::current_dir().unwrap();
+    let rel_tmp = tempfile::Builder::new()
+        .prefix(".sa-plugin-rel-test-")
+        .tempdir_in(&cwd)
+        .unwrap();
+    let rel_plugins_dir = Path::new(rel_tmp.path().file_name().unwrap()).join("plugins");
+    assert!(rel_plugins_dir.is_relative());
+
+    let src_dir = rel_tmp.path().join("src-sec");
+    // 同时测试相对宿主根目录 + 相对 bundled 可执行文件路径 `./bin/<exe>`
+    let bin_dir = src_dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let src_exe = Path::new(&test_plugin_bin()).to_path_buf();
+    let exe_name = src_exe.file_name().unwrap().to_string_lossy().into_owned();
+    std::fs::copy(&src_exe, bin_dir.join(&exe_name)).unwrap();
+
+    std::fs::write(
+        src_dir.join("myriad-plugin.toml"),
+        format!(
+            r#"[plugin]
+name = "sec-plugin"
+version = "0.1.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides.hooks]
+command = ["./bin/{exe_name}"]
+events = ["pre_tool_use"]
+
+[permissions]
+secrets = ["{secret_var}"]
+"#
+        ),
+    )
+    .unwrap();
+
+    // 1a. 未授权：必须为 absent（同时验证相对 plugins_dir + `./bin/<exe>` 能正常启动）
+    let host_unapproved = PluginHost::new(&rel_plugins_dir, fast_host_config());
+    host_unapproved.install_dir(&src_dir).await.unwrap();
+    host_unapproved.enable("sec-plugin", None).await.unwrap();
+    let res = host_unapproved
+        .run_hooks(
+            hook_params(
+                HookEvent::PreToolUse,
+                "r-sec",
+                json!({ "action": "check_secret", "var": secret_var }),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.message.as_deref(), Some("absent"));
+    host_unapproved.shutdown_all().await;
+
+    // 1b. 宿主显式授权后：仅该插件可读到授权变量
+    let mut approved_cfg = fast_host_config();
+    approved_cfg.approved_secrets.insert(
+        "sec-plugin".into(),
+        BTreeSet::from([secret_var.to_string()]),
+    );
+    let host_approved = PluginHost::new(&rel_plugins_dir, approved_cfg);
+    host_approved.load().await.unwrap();
+    let res2 = host_approved
+        .run_hooks(
+            hook_params(
+                HookEvent::PreToolUse,
+                "r-sec",
+                json!({ "action": "check_secret", "var": secret_var }),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res2.message.as_deref(),
+        Some(format!("present={expected_val}").as_str())
+    );
+    host_approved.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn blocked_stdin_pipe_times_out_and_allows_prompt_shutdown() {
+    let tmp = TempDir::new().unwrap();
+    let src_dir = tmp.path().join("src-blocked");
+    let plugins_dir = tmp.path().join("plugins");
+    write_plugin_source(&src_dir, "blocked-plugin", "0.1.0", false, &[]);
+
+    let mut cfg = fast_host_config();
+    cfg.extra_env
+        .insert("SA_TEST_PLUGIN_STOP_READING".into(), "1".into());
+    let host = PluginHost::new(&plugins_dir, cfg);
+    host.install_dir(&src_dir).await.unwrap();
+    host.enable("blocked-plugin", None).await.unwrap();
+
+    // 构造超过常见 OS 管道缓冲区（64 KiB）但合法（< 4 MiB）的大载荷，写满阻塞管道
+    let big_payload = "x".repeat(512 * 1024);
+    let err = host
+        .call_plugin(
+            "blocked-plugin",
+            "hook",
+            methods::HOOK_RUN,
+            json!({
+                "event": "pre_tool_use",
+                "room": "r-block",
+                "input": { "blob": big_payload }
+            }),
+            Duration::from_millis(250),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::Timeout(_) | PluginError::Process(_)),
+        "expected Timeout/Process on blocked pipe, got {err:?}"
+    );
+
+    // 停用必须在短时间内完成强杀进程树，绝不能死锁在 stdin 锁上
+    tokio::time::timeout(Duration::from_secs(3), host.disable("blocked-plugin"))
+        .await
+        .expect("disable must not hang on blocked plugin stdin")
+        .unwrap();
+    assert!(!host.registry().has_any_for_plugin("blocked-plugin"));
 }

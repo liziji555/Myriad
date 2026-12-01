@@ -6,6 +6,7 @@
 //! - 支持并发请求复用、流式 `$/progress` 分发、`CancellationToken` 触发 `$/cancel`、
 //!   周期心跳 `ping` 检测、插件回调宿主服务及优雅 `shutdown` + `exit` 关闭。
 
+use crate::manifest::resolve_absolute_path;
 use crate::{PluginError, Result};
 use async_trait::async_trait;
 use sa_protocol::plugin::{
@@ -20,7 +21,7 @@ use sa_protocol::plugin::{
 };
 use sa_tools::process::Tree;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -30,6 +31,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// 每个插件在内存中保留的 stderr 日志最大行数。
@@ -37,6 +39,9 @@ pub const MAX_STDERR_LOG_LINES: usize = 500;
 const MAX_STDERR_LINE_BYTES: usize = 4096;
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const GRACEFUL_EXIT_WAIT: Duration = Duration::from_secs(2);
+const CANCEL_NOTICE_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+const EXIT_NOTICE_WRITE_TIMEOUT: Duration = Duration::from_millis(200);
+const HOST_REPLY_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const CANCEL_REPLY_GRACE: Duration = Duration::from_millis(200);
 
 /// 插件主动调用宿主服务的回调接口（02 第 4.6、4.7 节）。
@@ -116,6 +121,8 @@ pub struct ProcessConfig {
     pub heartbeat_timeout: Duration,
     pub heartbeat_max_misses: u32,
     pub max_message_bytes: usize,
+    /// 宿主显式授权给该插件透传的环境变量名白名单（与清单 `permissions.secrets` 取交集，清单本身不得自我授权）。
+    pub approved_secrets: BTreeSet<String>,
     pub extra_env: BTreeMap<String, String>,
 }
 
@@ -133,6 +140,7 @@ impl Default for ProcessConfig {
             heartbeat_timeout: Duration::from_secs(HEARTBEAT_TIMEOUT_SECS),
             heartbeat_max_misses: HEARTBEAT_MAX_MISSES,
             max_message_bytes: MAX_MESSAGE_BYTES,
+            approved_secrets: BTreeSet::new(),
             extra_env: BTreeMap::new(),
         }
     }
@@ -169,6 +177,8 @@ struct PendingCall {
 struct SharedState {
     plugin_name: String,
     stdin: AsyncMutex<ChildStdin>,
+    /// 若某次 stdin 写入因超时或取消被中途打断，标记为已损坏，禁止后续消息拼接到半截 JSON 帧上。
+    stdin_broken: AtomicBool,
     pending: Mutex<HashMap<JsonRpcId, PendingCall>>,
     next_id: AtomicI64,
     logs: Mutex<VecDeque<String>>,
@@ -205,17 +215,19 @@ impl PluginProcess {
             return Err(PluginError::InvalidManifest("插件启动命令不能为空".into()));
         }
         std::fs::create_dir_all(data_dir)?;
+        let plugin_dir_abs = resolve_absolute_path(plugin_dir)?;
+        let data_dir_abs = resolve_absolute_path(data_dir)?;
 
-        let program = resolve_program(plugin_dir, &command[0]);
+        let program = resolve_program(&plugin_dir_abs, &command[0]);
         let mut cmd = Command::new(&program);
         cmd.args(&command[1..])
-            .current_dir(plugin_dir)
+            .current_dir(&plugin_dir_abs)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear();
 
-        // 仅继承最小运行环境 + 清单 permissions.secrets 显式声明的环境变量，避免泄露宿主无关密钥。
+        // 仅继承最小运行环境 + 经宿主显式授权且清单 permissions.secrets 声明的环境变量，杜绝清单自我授权泄露宿主密钥。
         for key in [
             "PATH",
             "HOME",
@@ -236,8 +248,10 @@ impl PluginProcess {
             }
         }
         for secret_var in &manifest.permissions.secrets {
-            if let Ok(val) = std::env::var(secret_var) {
-                cmd.env(secret_var, val);
+            if cfg.approved_secrets.contains(secret_var) {
+                if let Ok(val) = std::env::var(secret_var) {
+                    cmd.env(secret_var, val);
+                }
             }
         }
         for (k, v) in &cfg.extra_env {
@@ -264,6 +278,7 @@ impl PluginProcess {
         let shared = Arc::new(SharedState {
             plugin_name: manifest.plugin.name.clone(),
             stdin: AsyncMutex::new(stdin),
+            stdin_broken: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
             logs: Mutex::new(VecDeque::with_capacity(MAX_STDERR_LOG_LINES)),
@@ -363,7 +378,7 @@ impl PluginProcess {
             host: cfg.host_info.clone(),
             capabilities: host_caps,
             config: plugin_config,
-            data_dir: data_dir.to_string_lossy().into_owned(),
+            data_dir: data_dir_abs.to_string_lossy().into_owned(),
             locale: Some(cfg.locale.clone()),
         };
         let init_val = match send_call_raw(
@@ -407,8 +422,13 @@ impl PluginProcess {
         }
 
         // 5. 发送 initialized 通知
-        if let Err(err) =
-            send_notification_raw(&shared, methods::INITIALIZED, Some(json!({}))).await
+        if let Err(err) = send_notification_raw(
+            &shared,
+            methods::INITIALIZED,
+            Some(json!({})),
+            cfg.handshake_timeout,
+        )
+        .await
         {
             cleanup_spawn(&mut tree, &reader_task, &stderr_task);
             return Err(err);
@@ -528,7 +548,7 @@ impl PluginProcess {
         Ok(())
     }
 
-    /// 优雅关闭插件（02 第 3 节）：`shutdown` → `exit` → 等待退出，超时强制终止整个进程树。
+    /// 优雅关闭插件（02 第 3 节）：`shutdown` → `exit` → 等待退出，超时或 stdin 阻塞时强制终止整个进程树。
     pub async fn shutdown(&self) {
         if self.shared.shutting_down.swap(true, Ordering::SeqCst) {
             return;
@@ -536,22 +556,33 @@ impl PluginProcess {
         if let Some(hb) = self.heartbeat_task.lock().unwrap().take() {
             hb.abort();
         }
-        let _ = send_call_raw(
-            &self.shared,
-            methods::SHUTDOWN,
-            json!({}),
-            GRACEFUL_SHUTDOWN_TIMEOUT,
-            CancellationToken::new(),
-            None,
-        )
-        .await;
-        let _ = send_notification_raw(&self.shared, methods::EXIT, None).await;
+        if !self.shared.stdin_broken.load(Ordering::SeqCst) {
+            let shutdown_ok = send_call_raw(
+                &self.shared,
+                methods::SHUTDOWN,
+                json!({}),
+                GRACEFUL_SHUTDOWN_TIMEOUT,
+                CancellationToken::new(),
+                None,
+            )
+            .await
+            .is_ok();
+            if shutdown_ok && !self.shared.stdin_broken.load(Ordering::SeqCst) {
+                let _ = send_notification_raw(
+                    &self.shared,
+                    methods::EXIT,
+                    None,
+                    EXIT_NOTICE_WRITE_TIMEOUT,
+                )
+                .await;
+            }
+        }
 
         let mut tree = self.tree.lock().await;
-        let exited = tokio::time::timeout(GRACEFUL_EXIT_WAIT, tree.wait()).await;
-        if exited.is_err() {
+        if self.shared.stdin_broken.load(Ordering::SeqCst) {
             tree.kill();
         } else {
+            let _ = tokio::time::timeout(GRACEFUL_EXIT_WAIT, tree.wait()).await;
             // 即便主进程已退出，也顺手清理残留子进程（Unix 进程组 / Windows JobObject）。
             tree.kill();
         }
@@ -619,7 +650,42 @@ fn fail_all_pending(shared: &SharedState, reason: &str) {
     }
 }
 
-async fn write_json_line(shared: &SharedState, value: &Value) -> Result<()> {
+struct PartialWriteGuard<'a> {
+    broken: &'a AtomicBool,
+    armed: bool,
+}
+
+impl<'a> PartialWriteGuard<'a> {
+    fn arm(broken: &'a AtomicBool) -> Self {
+        Self {
+            broken,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartialWriteGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.broken.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+async fn write_json_line_deadline(
+    shared: &SharedState,
+    value: &Value,
+    deadline: Instant,
+) -> Result<()> {
+    if shared.stdin_broken.load(Ordering::SeqCst) {
+        return Err(PluginError::Process(
+            "插件 stdin 写入通道已损坏或超时中断".into(),
+        ));
+    }
     let mut bytes = serde_json::to_vec(value)
         .map_err(|e| PluginError::Process(format!("序列化 JSON-RPC 消息失败：{e}")))?;
     if bytes.len() > shared.max_message_bytes {
@@ -630,22 +696,39 @@ async fn write_json_line(shared: &SharedState, value: &Value) -> Result<()> {
         )));
     }
     bytes.push(b'\n');
-    let mut stdin = shared.stdin.lock().await;
-    stdin
-        .write_all(&bytes)
+
+    let write_fut = async {
+        let mut stdin = shared.stdin.lock().await;
+        if shared.stdin_broken.load(Ordering::SeqCst) {
+            return Err(PluginError::Process(
+                "插件 stdin 写入通道已损坏或超时中断".into(),
+            ));
+        }
+        // 进入 write_all 后若因超时/取消被 drop，PartialWriteGuard 会将 stdin_broken 置 true，
+        // 避免后续请求拼接在半截 JSON 帧之后。
+        let mut guard = PartialWriteGuard::arm(&shared.stdin_broken);
+        stdin
+            .write_all(&bytes)
+            .await
+            .map_err(|e| PluginError::Process(format!("写入插件 stdin 失败：{e}")))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| PluginError::Process(format!("刷新插件 stdin 失败：{e}")))?;
+        guard.disarm();
+        Ok(())
+    };
+
+    tokio::time::timeout_at(deadline, write_fut)
         .await
-        .map_err(|e| PluginError::Process(format!("写入插件 stdin 失败：{e}")))?;
-    stdin
-        .flush()
-        .await
-        .map_err(|e| PluginError::Process(format!("刷新插件 stdin 失败：{e}")))?;
-    Ok(())
+        .map_err(|_| PluginError::Timeout("写入插件 stdin 超时（管道可能已阻塞）".into()))?
 }
 
 async fn send_notification_raw(
     shared: &SharedState,
     method: &str,
     params: Option<Value>,
+    timeout: Duration,
 ) -> Result<()> {
     let notif = JsonRpcNotification {
         jsonrpc: JSONRPC_VERSION.into(),
@@ -654,7 +737,7 @@ async fn send_notification_raw(
     };
     let val = serde_json::to_value(&notif)
         .map_err(|e| PluginError::Process(format!("序列化通知失败：{e}")))?;
-    write_json_line(shared, &val).await
+    write_json_line_deadline(shared, &val, Instant::now() + timeout).await
 }
 
 async fn send_call_raw(
@@ -672,6 +755,12 @@ async fn send_call_raw(
             retry_after_ms: None,
         });
     }
+    if shared.stdin_broken.load(Ordering::SeqCst) {
+        return Err(PluginError::Process(
+            "插件 stdin 写入通道已损坏，拒绝新请求".into(),
+        ));
+    }
+    let deadline = Instant::now() + timeout;
     let req_id = JsonRpcId::Number(shared.next_id.fetch_add(1, Ordering::Relaxed));
     let (reply_tx, mut reply_rx) = oneshot::channel();
     {
@@ -693,12 +782,18 @@ async fn send_call_raw(
     };
     let req_val = serde_json::to_value(&req)
         .map_err(|e| PluginError::Process(format!("序列化请求失败：{e}")))?;
-    if let Err(err) = write_json_line(shared, &req_val).await {
+
+    // 将写入与等待回复统一纳入同一 deadline，并响应取消，避免插件管道写满时永久阻塞。
+    let write_outcome = tokio::select! {
+        res = write_json_line_deadline(shared, &req_val, deadline) => res,
+        _ = cancel.cancelled() => Err(PluginError::Cancelled(format!("请求 {method} 在发送前已取消"))),
+    };
+    if let Err(err) = write_outcome {
         shared.pending.lock().unwrap().remove(&req_id);
         return Err(err);
     }
 
-    let timer = tokio::time::sleep(timeout);
+    let timer = tokio::time::sleep_until(deadline);
     tokio::pin!(timer);
 
     tokio::select! {
@@ -710,6 +805,7 @@ async fn send_call_raw(
                 shared,
                 methods::CANCEL,
                 Some(serde_json::to_value(CancelNotification { id: req_id.clone() }).unwrap()),
+                CANCEL_NOTICE_WRITE_TIMEOUT,
             ).await;
             // 给插件短暂宽限发回 -32800，随后无论是否收到均按 Cancelled 返回。
             let _ = tokio::time::timeout(CANCEL_REPLY_GRACE, &mut reply_rx).await;
@@ -721,6 +817,7 @@ async fn send_call_raw(
                 shared,
                 methods::CANCEL,
                 Some(serde_json::to_value(CancelNotification { id: req_id.clone() }).unwrap()),
+                CANCEL_NOTICE_WRITE_TIMEOUT,
             ).await;
             shared.pending.lock().unwrap().remove(&req_id);
             Err(PluginError::Timeout(format!("请求 {method} 超过 {:?} 未响应", timeout)))
@@ -789,7 +886,12 @@ async fn handle_incoming_line(
                 tokio::spawn(async move {
                     let resp = dispatch_incoming_request(&shared_bg, &cb_bg, req).await;
                     if let Ok(resp_val) = serde_json::to_value(&resp) {
-                        let _ = write_json_line(&shared_bg, &resp_val).await;
+                        let _ = write_json_line_deadline(
+                            &shared_bg,
+                            &resp_val,
+                            Instant::now() + HOST_REPLY_WRITE_TIMEOUT,
+                        )
+                        .await;
                     }
                 });
             }

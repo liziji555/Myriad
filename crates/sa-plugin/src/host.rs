@@ -4,24 +4,27 @@
 //! 核心其余层只通过 `PluginHost` 与插件交互；停用或卸载时严格按倒序执行该插件的 `UndoTable`，
 //! 保证其注册的钩子、观察器、工具、界面卡片与纯数据资产全部清零。
 
-use crate::manifest::{copy_plugin_dir, hash_directory, load_lock, load_manifest, save_lock};
+use crate::manifest::{
+    copy_plugin_dir, hash_directory, load_installed_versions, load_lock, load_manifest,
+    resolve_absolute_path, save_installed_versions, save_lock, InstalledVersionRecord,
+};
 use crate::transport::{default_host_capabilities, HostCallbacks, PluginProcess, ProcessConfig};
 use crate::undo::{DataAssetKind, PluginRegistry, UndoTable};
 use crate::{PluginError, Result};
 use async_trait::async_trait;
 use sa_protocol::plugin::{
     error_code, is_valid_plugin_name, is_valid_semver, methods, protocol_req_matches, CardKind,
-    CardShowParams, CardShowResult, CardUpdateParams, HookDecision, HookRunParams, HookRunResult,
-    HostConfigGetParams, HostConfigGetResult, HostInfo, HostNotifyParams, LockedPlugin,
-    ObserverJudgeParams, ObserverJudgeResult, PluginCapabilities, PluginManifest, PluginsLock,
-    DEFAULT_HOOK_PRIORITY, DEFAULT_HOOK_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS,
+    CardShowParams, CardShowResult, CardUpdateParams, HookDecision, HookEvent, HookRunParams,
+    HookRunResult, HostConfigGetParams, HostConfigGetResult, HostInfo, HostNotifyParams,
+    LockedPlugin, ObserverJudgeParams, ObserverJudgeResult, PluginCapabilities, PluginManifest,
+    PluginsLock, DEFAULT_HOOK_PRIORITY, DEFAULT_HOOK_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS,
     HEARTBEAT_INTERVAL_SECS, HEARTBEAT_MAX_MISSES, HEARTBEAT_TIMEOUT_SECS, MAX_HOOK_TIMEOUT_SECS,
     MAX_MESSAGE_BYTES, PLUGIN_PROTOCOL_MAJOR, PLUGIN_PROTOCOL_MINOR,
 };
 use sa_tools::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -61,6 +64,8 @@ pub struct HostConfig {
     pub heartbeat_max_misses: u32,
     pub default_call_timeout: Duration,
     pub max_message_bytes: usize,
+    /// 按插件名记录经宿主/用户显式授权的密钥环境变量白名单（默认空，禁止插件清单自我授权读取宿主环境变量）。
+    pub approved_secrets: BTreeMap<String, BTreeSet<String>>,
     pub extra_env: BTreeMap<String, String>,
 }
 
@@ -78,6 +83,7 @@ impl Default for HostConfig {
             heartbeat_max_misses: HEARTBEAT_MAX_MISSES,
             default_call_timeout: Duration::from_secs(DEFAULT_HOOK_TIMEOUT_SECS),
             max_message_bytes: MAX_MESSAGE_BYTES,
+            approved_secrets: BTreeMap::new(),
             extra_env: BTreeMap::new(),
         }
     }
@@ -116,10 +122,12 @@ pub struct PluginHost {
 
 impl PluginHost {
     pub fn new(plugins_dir: impl Into<PathBuf>, config: HostConfig) -> Self {
+        let raw_dir = plugins_dir.into();
+        let abs_dir = resolve_absolute_path(&raw_dir).unwrap_or(raw_dir);
         let (events, _) = broadcast::channel(128);
         Self {
             inner: Arc::new(HostInner {
-                plugins_dir: plugins_dir.into(),
+                plugins_dir: abs_dir,
                 config,
                 registry: Arc::new(PluginRegistry::new()),
                 lifecycle_lock: AsyncMutex::new(()),
@@ -191,8 +199,18 @@ impl PluginHost {
         copy_plugin_dir(source_dir, &version_dir)?;
         std::fs::create_dir_all(&data_dir)?;
 
-        let mut lock = load_lock(&self.inner.plugins_dir)?;
         let source_label = format!("path:{}", source_dir.display());
+        let mut versions = load_installed_versions(&plugin_root)?;
+        versions.versions.insert(
+            manifest.plugin.version.clone(),
+            InstalledVersionRecord {
+                source: source_label.clone(),
+                sha256: sha256.clone(),
+            },
+        );
+        save_installed_versions(&plugin_root, &versions)?;
+
+        let mut lock = load_lock(&self.inner.plugins_dir)?;
         if let Some(existing) = lock
             .plugin
             .iter_mut()
@@ -213,13 +231,21 @@ impl PluginHost {
         }
         save_lock(&self.inner.plugins_dir, &lock)?;
 
-        self.set_status(PluginStatus {
-            name: manifest.plugin.name.clone(),
-            version: manifest.plugin.version.clone(),
-            state: PluginState::Installed,
-            capabilities: vec![],
-            detail: "已安装，待启用".into(),
-        });
+        if !self
+            .inner
+            .running
+            .lock()
+            .unwrap()
+            .contains_key(&manifest.plugin.name)
+        {
+            self.set_status(PluginStatus {
+                name: manifest.plugin.name.clone(),
+                version: manifest.plugin.version.clone(),
+                state: PluginState::Installed,
+                capabilities: vec![],
+                detail: "已安装，待启用".into(),
+            });
+        }
 
         Ok(manifest)
     }
@@ -253,7 +279,7 @@ impl PluginHost {
                 continue;
             }
             match self
-                .enable_inner(&item.name, Some(&item.version), false)
+                .enable_inner(&item.name, Some(&item.version), Some(item), false)
                 .await
             {
                 Ok(st) => results.push(st),
@@ -282,13 +308,14 @@ impl PluginHost {
     /// 启用并启动已安装的插件，完成握手协商并登记撤销表；同时将 `plugins.lock` 更新为 `enabled = true`。
     pub async fn enable(&self, name: &str, version: Option<&str>) -> Result<PluginStatus> {
         let _guard = self.inner.lifecycle_lock.lock().await;
-        self.enable_inner(name, version, true).await
+        self.enable_inner(name, version, None, true).await
     }
 
     async fn enable_inner(
         &self,
         name: &str,
         version: Option<&str>,
+        override_locked: Option<&LockedPlugin>,
         persist_lock: bool,
     ) -> Result<PluginStatus> {
         if !is_valid_plugin_name(name) {
@@ -296,16 +323,21 @@ impl PluginHost {
                 "非法插件名称「{name}」"
             )));
         }
-        // 已运行则先干净停用，支持热切换版本。
-        if self.inner.running.lock().unwrap().contains_key(name) {
-            self.disable_inner(name, false).await?;
-        }
 
-        let lock = load_lock(&self.inner.plugins_dir)?;
-        let locked = lock.plugin.iter().find(|p| p.name == name);
+        let already_running = self.inner.running.lock().unwrap().contains_key(name);
+        let disk_lock = if override_locked.is_none() {
+            Some(load_lock(&self.inner.plugins_dir)?)
+        } else {
+            None
+        };
+        let disk_entry = disk_lock
+            .as_ref()
+            .and_then(|l| l.plugin.iter().find(|p| p.name == name));
+
         let ver = version
             .map(str::to_string)
-            .or_else(|| locked.map(|p| p.version.clone()))
+            .or_else(|| override_locked.map(|p| p.version.clone()))
+            .or_else(|| disk_entry.map(|p| p.version.clone()))
             .ok_or_else(|| PluginError::NotFound(name.to_string()))?;
         if !is_valid_semver(&ver) {
             return Err(PluginError::InvalidManifest(format!(
@@ -313,21 +345,49 @@ impl PluginHost {
             )));
         }
 
-        let plugin_dir = self.inner.plugins_dir.join(name).join(&ver);
+        let plugin_root = self.inner.plugins_dir.join(name);
+        let plugin_dir = plugin_root.join(&ver);
         if !plugin_dir.is_dir() {
             return Err(PluginError::NotFound(format!(
                 "{name}@{ver}（目录不存在：{}）",
                 plugin_dir.display()
             )));
         }
-        if let Some(item) = locked {
+
+        // 解析目标版本的来源与期望校验和：
+        // - 快照模式（load_lock）严格以传入快照的 sha256 与 config 为准；
+        // - 磁盘启用/版本切换优先查单插件版本记录表（.installed.toml），保证跨版本切换后写回一致的 version+source+sha256。
+        let installed_versions = load_installed_versions(&plugin_root)?;
+        let version_record = installed_versions.versions.get(&ver);
+        let expected_sha256: Option<&str> = if let Some(item) = override_locked {
+            if !item.sha256.is_empty() {
+                Some(item.sha256.as_str())
+            } else {
+                None
+            }
+        } else if let Some(rec) = version_record {
+            if !rec.sha256.is_empty() {
+                Some(rec.sha256.as_str())
+            } else {
+                None
+            }
+        } else if let Some(item) = disk_entry {
             if item.version == ver && !item.sha256.is_empty() {
-                let actual = hash_directory(&plugin_dir)?;
-                if actual != item.sha256 {
-                    let reason = format!(
-                        "插件「{name}@{ver}」SHA-256 校验失败：期望 {}，实际 {actual}",
-                        item.sha256
-                    );
+                Some(item.sha256.as_str())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let actual_sha256 = hash_directory(&plugin_dir)?;
+        if let Some(expected) = expected_sha256 {
+            if actual_sha256 != expected {
+                let reason = format!(
+                    "插件「{name}@{ver}」SHA-256 校验失败：期望 {expected}，实际 {actual_sha256}"
+                );
+                if !already_running {
                     self.set_status(PluginStatus {
                         name: name.to_string(),
                         version: ver,
@@ -335,11 +395,22 @@ impl PluginHost {
                         capabilities: vec![],
                         detail: reason.clone(),
                     });
-                    return Err(PluginError::InvalidManifest(reason));
                 }
+                return Err(PluginError::InvalidManifest(reason));
             }
         }
-        let data_dir = self.inner.plugins_dir.join(name).join("data");
+        let resolved_source = version_record
+            .map(|r| r.source.clone())
+            .or_else(|| override_locked.map(|p| p.source.clone()))
+            .or_else(|| {
+                disk_entry
+                    .filter(|p| p.version == ver)
+                    .map(|p| p.source.clone())
+            })
+            .unwrap_or_else(|| format!("local:{name}@{ver}"));
+        let resolved_sha256 = expected_sha256.map(str::to_string).unwrap_or(actual_sha256);
+
+        let data_dir = plugin_root.join("data");
 
         let manifest = load_manifest(&plugin_dir)?;
         if manifest.plugin.name != name {
@@ -359,42 +430,29 @@ impl PluginHost {
                 "插件要求协议「{}」，当前宿主为 {}.{}",
                 manifest.requires.protocol, PLUGIN_PROTOCOL_MAJOR, PLUGIN_PROTOCOL_MINOR
             );
-            self.set_status(PluginStatus {
-                name: name.to_string(),
-                version: ver,
-                state: PluginState::Incompatible,
-                capabilities: vec![],
-                detail: reason.clone(),
-            });
+            if !already_running {
+                self.set_status(PluginStatus {
+                    name: name.to_string(),
+                    version: ver,
+                    state: PluginState::Incompatible,
+                    capabilities: vec![],
+                    detail: reason.clone(),
+                });
+            }
             return Err(PluginError::Incompatible(reason));
         }
 
-        let plugin_cfg = locked.map(|p| p.config.clone()).unwrap_or_default();
+        let plugin_cfg = override_locked
+            .map(|p| p.config.clone())
+            .or_else(|| disk_entry.map(|p| p.config.clone()))
+            .unwrap_or_default();
         let instance_id = self.inner.next_instance_id.fetch_add(1, Ordering::Relaxed);
         let active = Arc::new(AtomicBool::new(true));
         let undo = Arc::new(Mutex::new(UndoTable::default()));
 
-        // 1. 注册纯数据资产（skills / prompts / strategies），不需要进程
-        {
-            let mut u = undo.lock().unwrap();
-            for (kind, rel) in [
-                (DataAssetKind::Skills, manifest.provides.skills.as_deref()),
-                (DataAssetKind::Prompts, manifest.provides.prompts.as_deref()),
-                (
-                    DataAssetKind::Strategies,
-                    manifest.provides.strategies.as_deref(),
-                ),
-            ] {
-                if let Some(rel_path) = rel {
-                    let abs = plugin_dir.join(rel_path);
-                    self.inner
-                        .registry
-                        .register_data_asset(name, kind, abs, &mut u);
-                }
-            }
-        }
-
-        // 2. 收集进程型能力入口并按相同 command 去重（02 第 6 节：同 command 共享同一子进程）
+        // 1. 收集进程型能力入口并按相同 command 去重（02 第 6 节：同 command 共享同一子进程）
+        // 在全部新进程握手成功之前，不停止正在运行的旧版本，也不写入全局注册表的钩子/观察器/资产，
+        // 确保版本切换失败时旧实例完整保留。
         let mut cap_commands: Vec<(&'static str, Vec<String>)> = Vec::new();
         if let Some(ep) = &manifest.provides.hooks {
             if let Some(cmd) = &ep.command {
@@ -421,6 +479,14 @@ impl PluginHost {
                 cap_commands.push(("memory", cmd.clone()));
             }
         }
+
+        let approved_secrets = self
+            .inner
+            .config
+            .approved_secrets
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
 
         let callbacks: Arc<dyn HostCallbacks> = Arc::new(HostCallbackBridge {
             inner: self.inner.clone(),
@@ -450,6 +516,7 @@ impl PluginHost {
                     heartbeat_timeout: self.inner.config.heartbeat_timeout,
                     heartbeat_max_misses: self.inner.config.heartbeat_max_misses,
                     max_message_bytes: self.inner.config.max_message_bytes,
+                    approved_secrets: approved_secrets.clone(),
                     extra_env: self.inner.config.extra_env.clone(),
                 };
                 match PluginProcess::spawn_and_handshake(
@@ -469,7 +536,7 @@ impl PluginHost {
                         p
                     }
                     Err(err) => {
-                        // 启动或握手失败：在撤销表锁内先置 active=false 再倒序回滚，并关闭已启动进程，确保零残留。
+                        // 启动或握手失败：只回滚本次新实例，不影响仍在运行的旧实例。
                         {
                             let mut u = undo.lock().unwrap();
                             active.store(false, Ordering::SeqCst);
@@ -478,17 +545,19 @@ impl PluginHost {
                         for p in &unique_processes {
                             p.shutdown().await;
                         }
-                        let state = match &err {
-                            PluginError::Incompatible(_) => PluginState::Incompatible,
-                            _ => PluginState::Failed,
-                        };
-                        self.set_status(PluginStatus {
-                            name: name.to_string(),
-                            version: ver,
-                            state,
-                            capabilities: vec![],
-                            detail: err.to_string(),
-                        });
+                        if !already_running {
+                            let state = match &err {
+                                PluginError::Incompatible(_) => PluginState::Incompatible,
+                                _ => PluginState::Failed,
+                            };
+                            self.set_status(PluginStatus {
+                                name: name.to_string(),
+                                version: ver,
+                                state,
+                                capabilities: vec![],
+                                detail: err.to_string(),
+                            });
+                        }
                         return Err(err);
                     }
                 }
@@ -512,24 +581,61 @@ impl PluginHost {
             processes.insert(cap_name.to_string(), proc);
         }
 
-        // 3. 将协商通过的能力注册进全局注册表与该插件撤销表
+        // 2. 提交切换：先卸载旧运行实例的注册项（若有），再登记新实例的纯数据资产与协商能力
+        let previous = {
+            let mut running = self.inner.running.lock().unwrap();
+            running.remove(name).inspect(|old| {
+                old.active.store(false, Ordering::SeqCst);
+            })
+        };
+        if let Some(old) = &previous {
+            old.undo.lock().unwrap().unwind(&self.inner.registry);
+        }
+
         let mut cap_labels = Vec::new();
         {
             let mut u = undo.lock().unwrap();
+            for (kind, rel) in [
+                (DataAssetKind::Skills, manifest.provides.skills.as_deref()),
+                (DataAssetKind::Prompts, manifest.provides.prompts.as_deref()),
+                (
+                    DataAssetKind::Strategies,
+                    manifest.provides.strategies.as_deref(),
+                ),
+            ] {
+                if let Some(rel_path) = rel {
+                    let abs = plugin_dir.join(rel_path);
+                    self.inner
+                        .registry
+                        .register_data_asset(name, kind, abs, &mut u);
+                }
+            }
+
             if let Some(hook_cap) = &negotiated.hook {
                 let manifest_hook = manifest.provides.hooks.as_ref();
                 let priority = manifest_hook
                     .and_then(|h| h.priority)
                     .unwrap_or(DEFAULT_HOOK_PRIORITY);
-                let events = if !hook_cap.events.is_empty() {
-                    hook_cap.events.clone()
-                } else {
-                    manifest_hook.map(|h| h.events.clone()).unwrap_or_default()
-                };
-                self.inner
-                    .registry
-                    .register_hook(name, events, priority, &mut u);
-                cap_labels.push("hook".to_string());
+                let manifest_events = manifest_hook.map(|h| h.events.as_slice()).unwrap_or(&[]);
+                let handshake_events = hook_cap.events.as_slice();
+                // 清单订阅列表与握手声明列表均显式给出时取严格交集；交集为空时不注册该钩子。
+                let effective_events: Vec<HookEvent> =
+                    match (manifest_events.is_empty(), handshake_events.is_empty()) {
+                        (false, false) => manifest_events
+                            .iter()
+                            .copied()
+                            .filter(|e| handshake_events.contains(e))
+                            .collect(),
+                        (false, true) => manifest_events.to_vec(),
+                        (true, false) => handshake_events.to_vec(),
+                        (true, true) => Vec::new(),
+                    };
+                if !effective_events.is_empty() {
+                    self.inner
+                        .registry
+                        .register_hook(name, effective_events, priority, &mut u);
+                    cap_labels.push("hook".to_string());
+                }
             }
             if negotiated.observer.is_some() {
                 self.inner.registry.register_observer(name, &mut u);
@@ -572,13 +678,30 @@ impl PluginHost {
             );
         }
 
+        if let Some(old) = previous {
+            for proc in &old.unique_processes {
+                proc.shutdown().await;
+            }
+        }
+
         if persist_lock {
             let mut lock = load_lock(&self.inner.plugins_dir)?;
             if let Some(entry) = lock.plugin.iter_mut().find(|p| p.name == name) {
                 entry.version = ver.clone();
+                entry.source = resolved_source;
+                entry.sha256 = resolved_sha256;
                 entry.enabled = true;
-                save_lock(&self.inner.plugins_dir, &lock)?;
+            } else {
+                lock.plugin.push(LockedPlugin {
+                    name: name.to_string(),
+                    version: ver.clone(),
+                    source: resolved_source,
+                    sha256: resolved_sha256,
+                    enabled: true,
+                    config: plugin_cfg,
+                });
             }
+            save_lock(&self.inner.plugins_dir, &lock)?;
         }
 
         let st = PluginStatus {

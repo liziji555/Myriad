@@ -2,8 +2,10 @@
 
 use crate::{PluginError, Result};
 use sa_protocol::plugin::{PluginManifest, PluginsLock};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static LOCK_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -12,6 +14,51 @@ static LOCK_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 pub const MANIFEST_FILENAME: &str = "myriad-plugin.toml";
 /// 插件锁文件名（02 第 7.2 节）。
 pub const LOCK_FILENAME: &str = "plugins.lock";
+/// 单插件已安装各版本元数据文件名（放在 `<plugins_dir>/<name>/` 下，不进入具体版本目录哈希）。
+pub const INSTALLED_VERSIONS_FILENAME: &str = ".installed.toml";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledVersionRecord {
+    pub source: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InstalledVersions {
+    #[serde(default)]
+    pub versions: BTreeMap<String, InstalledVersionRecord>,
+}
+
+pub fn load_installed_versions(plugin_root: &Path) -> Result<InstalledVersions> {
+    let path = plugin_root.join(INSTALLED_VERSIONS_FILENAME);
+    if !path.exists() {
+        return Ok(InstalledVersions::default());
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    toml::from_str(&raw)
+        .map_err(|e| PluginError::InvalidManifest(format!("{} 解析失败：{e}", path.display())))
+}
+
+pub fn save_installed_versions(plugin_root: &Path, versions: &InstalledVersions) -> Result<()> {
+    std::fs::create_dir_all(plugin_root)?;
+    let content = toml::to_string_pretty(versions)
+        .map_err(|e| PluginError::InvalidManifest(format!("版本记录序列化失败：{e}")))?;
+    let target = plugin_root.join(INSTALLED_VERSIONS_FILENAME);
+    let seq = LOCK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = plugin_root.join(format!(
+        ".{INSTALLED_VERSIONS_FILENAME}.tmp.{}.{seq}",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, content)?;
+    if std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&target);
+        if let Err(err2) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(PluginError::Io(err2));
+        }
+    }
+    Ok(())
+}
 
 /// 从插件根目录读取并校验 `myriad-plugin.toml`。
 pub fn load_manifest(plugin_dir: &Path) -> Result<PluginManifest> {
@@ -75,25 +122,124 @@ pub fn hash_directory(dir: &Path) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// 将源插件目录安全复制到目标目录（拒绝符号链接与路径穿越，并保留 Unix 可执行权限位）。
-pub fn copy_plugin_dir(src: &Path, dst: &Path) -> Result<()> {
-    let mut files = Vec::new();
-    collect_regular_files(src, src, &mut files)?;
-    if dst.exists() {
-        std::fs::remove_dir_all(dst)?;
+/// 将路径解析为绝对路径（优先 `canonicalize`，不存在的尾部组件基于最近已有祖先拼接）。
+pub fn resolve_absolute_path(path: &Path) -> Result<PathBuf> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Ok(canon);
     }
-    std::fs::create_dir_all(dst)?;
-    for (rel_posix, abs_src) in files {
-        let target = dst.join(&rel_posix);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut existing = abs.as_path();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent;
+    }
+    let mut base = std::fs::canonicalize(existing).unwrap_or_else(|_| normalize_lexical(existing));
+    for seg in tail.into_iter().rev() {
+        base.push(seg);
+    }
+    Ok(normalize_lexical(&base))
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
         }
-        std::fs::copy(&abs_src, &target)?;
-        #[cfg(unix)]
-        {
-            let perms = std::fs::metadata(&abs_src)?.permissions();
-            std::fs::set_permissions(&target, perms)?;
+    }
+    out
+}
+
+/// 将源插件目录安全复制到目标目录：
+/// - 拒绝符号链接与路径穿越；
+/// - 拒绝源目录与目标目录相同或互相包含（防止原地重装误删源码包）；
+/// - 先拷贝至同级临时暂存目录，再原子替换目标目录，失败时不破坏原有版本目录。
+pub fn copy_plugin_dir(src: &Path, dst: &Path) -> Result<()> {
+    let src_abs = resolve_absolute_path(src)?;
+    let dst_abs = resolve_absolute_path(dst)?;
+    if src_abs == dst_abs || dst_abs.starts_with(&src_abs) || src_abs.starts_with(&dst_abs) {
+        return Err(PluginError::InvalidManifest(format!(
+            "安装源目录「{}」与目标目录「{}」不能相同或互相包含",
+            src_abs.display(),
+            dst_abs.display()
+        )));
+    }
+
+    let mut files = Vec::new();
+    collect_regular_files(&src_abs, &src_abs, &mut files)?;
+
+    let parent = dst_abs.parent().ok_or_else(|| {
+        PluginError::InvalidManifest(format!("非法安装目标目录：{}", dst_abs.display()))
+    })?;
+    std::fs::create_dir_all(parent)?;
+
+    let seq = LOCK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let staging = parent.join(format!(".staging.{pid}.{seq}"));
+    let backup = parent.join(format!(".backup.{pid}.{seq}"));
+
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)?;
+    }
+    std::fs::create_dir_all(&staging)?;
+
+    let copy_res: Result<()> = (|| {
+        for (rel_posix, abs_src) in files {
+            let target = staging.join(&rel_posix);
+            if let Some(p) = target.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            std::fs::copy(&abs_src, &target)?;
+            #[cfg(unix)]
+            {
+                let perms = std::fs::metadata(&abs_src)?.permissions();
+                std::fs::set_permissions(&target, perms)?;
+            }
         }
+        Ok(())
+    })();
+
+    if let Err(err) = copy_res {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(err);
+    }
+
+    let had_existing = dst_abs.exists();
+    if had_existing {
+        if backup.exists() {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+        if let Err(err) = std::fs::rename(&dst_abs, &backup) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(PluginError::Io(err));
+        }
+    }
+
+    if let Err(err) = std::fs::rename(&staging, &dst_abs) {
+        let _ = std::fs::remove_dir_all(&staging);
+        if had_existing && backup.exists() {
+            let _ = std::fs::rename(&backup, &dst_abs);
+        }
+        return Err(PluginError::Io(err));
+    }
+
+    if had_existing && backup.exists() {
+        let _ = std::fs::remove_dir_all(&backup);
     }
     Ok(())
 }

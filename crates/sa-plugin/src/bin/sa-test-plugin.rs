@@ -141,6 +141,12 @@ async fn main() {
             match notif.method.as_str() {
                 methods::INITIALIZED => {
                     eprintln!("sa-test-plugin initialized");
+                    if std::env::var("SA_TEST_PLUGIN_STOP_READING").ok().as_deref() == Some("1") {
+                        // 模拟握手完成后停止读取 stdin 的卡死插件（验证管道写满不阻塞关停）
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(60)).await;
+                        }
+                    }
                     if std::env::var("SA_TEST_PLUGIN_EMIT_ON_INIT").ok().as_deref() == Some("1") {
                         let rt_bg = rt.clone();
                         tokio::spawn(async move {

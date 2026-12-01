@@ -256,7 +256,7 @@ impl PluginRegistry {
         let mut matched: Vec<RegisteredHook> = g
             .hooks
             .values()
-            .filter(|h| h.events.is_empty() || h.events.contains(&event))
+            .filter(|h| h.events.contains(&event))
             .cloned()
             .collect();
         matched.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
