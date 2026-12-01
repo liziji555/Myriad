@@ -49,6 +49,38 @@ struct RunningWork {
     slot: Option<crate::scheduler::ActiveSlot>,
     /// 任务停在阶段切换边界时正在等待获取的目标槽位（防止排队新任务插队导致饥饿）。
     pending_slot: Option<crate::scheduler::ActiveSlot>,
+    /// 当前槽位对应的计划修订号，防止旧修订的并发刷新覆盖新阶段槽位。
+    plan_revision: u32,
+    /// 工作会话自身是否正在进行阶段切换事务（期间禁止房间主控的异步刷新覆写其活跃槽位）。
+    slot_transitioning: bool,
+}
+
+/// 标记任务工作会话正在执行阶段切换的 RAII 守卫，无论成功、报错还是取消退出都会自动复位。
+pub(crate) struct SlotTransitionGuard {
+    shared: Arc<Shared>,
+    task_id: TaskId,
+}
+
+impl Drop for SlotTransitionGuard {
+    fn drop(&mut self) {
+        let mut running = self.shared.works.running.lock().unwrap();
+        if let Some(entry) = running.get_mut(&self.task_id) {
+            entry.slot_transitioning = false;
+        }
+    }
+}
+
+pub(crate) fn begin_slot_transition(shared: &Arc<Shared>, task_id: &TaskId) -> SlotTransitionGuard {
+    {
+        let mut running = shared.works.running.lock().unwrap();
+        if let Some(entry) = running.get_mut(task_id) {
+            entry.slot_transitioning = true;
+        }
+    }
+    SlotTransitionGuard {
+        shared: shared.clone(),
+        task_id: task_id.clone(),
+    }
 }
 
 impl RunningWork {
@@ -196,13 +228,42 @@ pub(crate) async fn reacquire_or_release_slot(
     }
 }
 
-/// 广播槽位状态变更并唤醒任务调度器（已持有正确槽位时使用）。
-pub(crate) fn notify_slot_and_kick(shared: &Arc<Shared>) {
+/// 在 `running` 互斥锁下校验实时槽位是否与已落盘计划一致；若不一致则经冲突准入重新获取，
+/// 一致则推进 `plan_revision` 并广播唤醒。
+pub(crate) async fn ensure_live_slot(
+    shared: &Arc<Shared>,
+    task_id: &TaskId,
+    committed_slot: crate::scheduler::ActiveSlot,
+    committed_revision: u32,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let matches_live = {
+        let mut running = shared.works.running.lock().unwrap();
+        match running.get_mut(task_id) {
+            Some(entry) if entry.slot.as_ref() == Some(&committed_slot) => {
+                entry.plan_revision = entry.plan_revision.max(committed_revision);
+                entry.pending_slot = None;
+                true
+            }
+            Some(_) => false,
+            None => true,
+        }
+    };
+    if !matches_live {
+        acquire_plan_slot(shared, task_id, committed_slot, cancel).await?;
+        let mut running = shared.works.running.lock().unwrap();
+        if let Some(entry) = running.get_mut(task_id) {
+            entry.plan_revision = entry.plan_revision.max(committed_revision);
+        }
+    }
     shared.works.slot_changed.notify_waiters();
     kick(shared);
+    Ok(())
 }
 
-/// 计划变更后同步刷新正在运行任务的调度槽位，并叫醒调度器与阶段等待者重新评估。
+/// 计划变更后同步刷新正在运行任务的调度槽位（供房间主控代改计划使用）：
+/// - 若工作会话自身正处于阶段切换事务，或新修订号落后于当前槽位修订号，绝不覆写其活跃槽位；
+/// - 若刷新后的槽位与其他活跃运行任务冲突，也不直接覆写（由工作会话在下一阶段准入时串行等待）。
 pub(crate) fn refresh_slot_and_kick(
     shared: &Arc<Shared>,
     task_id: &TaskId,
@@ -210,16 +271,33 @@ pub(crate) fn refresh_slot_and_kick(
 ) {
     {
         let mut running = shared.works.running.lock().unwrap();
-        if let Some(entry) = running.get_mut(task_id) {
-            if let Some(cur) = entry.effective_slot() {
-                let updated = crate::scheduler::task_slot_from_plan(
+        let update_candidate = running.get(task_id).and_then(|entry| {
+            if entry.slot_transitioning || plan.revision < entry.plan_revision {
+                return None;
+            }
+            entry.effective_slot().map(|cur| {
+                crate::scheduler::task_slot_from_plan(
                     &cur.room_id,
                     &cur.workspace,
                     task_id,
                     Some(plan),
-                );
-                entry.slot = Some(updated);
-                entry.pending_slot = None;
+                )
+            })
+        });
+        if let Some(updated) = update_candidate {
+            let conflicts_other = running.iter().any(|(other_id, other)| {
+                other_id != task_id
+                    && other
+                        .slot
+                        .as_ref()
+                        .is_some_and(|s| crate::scheduler::slots_conflict(s, &updated))
+            });
+            if !conflicts_other {
+                if let Some(entry) = running.get_mut(task_id) {
+                    entry.slot = Some(updated);
+                    entry.pending_slot = None;
+                    entry.plan_revision = plan.revision;
+                }
             }
         }
     }
@@ -256,13 +334,14 @@ async fn schedule(shared: Arc<Shared>) {
                     .task_source(&task.id)?
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| default_ws.clone());
+                let plan_rev = plan.as_ref().map_or(0, |p| p.revision);
                 let slot = crate::scheduler::task_slot_from_plan(
                     &task.room_id,
                     &ws,
                     &task.id,
                     plan.as_ref(),
                 );
-                entries.push((task, slot));
+                entries.push((task, slot, plan_rev));
             }
             Ok(entries)
         })
@@ -294,7 +373,7 @@ async fn schedule(shared: Arc<Shared>) {
             .values()
             .filter_map(|r| r.effective_slot().cloned())
             .collect();
-        for (task, slot) in open {
+        for (task, slot, plan_rev) in open {
             if running.len() >= limits.global_max_parallel || shared.shutdown.is_cancelled() {
                 break;
             }
@@ -335,6 +414,8 @@ async fn schedule(shared: Arc<Shared>) {
                     handle,
                     slot: Some(slot),
                     pending_slot: None,
+                    plan_revision: plan_rev,
+                    slot_transitioning: false,
                 },
             );
         }
