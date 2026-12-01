@@ -147,39 +147,44 @@ pub fn list_signatures(
     rows.map(|row| row?).collect()
 }
 
-/// 批量记录任务各计划步骤的客观验收命令执行状态（`passed` / `failed` / `pending`）。
+/// 批量记录任务各计划步骤的客观验收命令执行状态（`step_id`, `status`, `command`）。
 pub fn upsert_step_checks(
     conn: &Connection,
     task_id: &TaskId,
-    checks: &[(String, String)],
+    checks: &[(String, String, String)],
     now: i64,
 ) -> Result<()> {
-    for (step_id, status) in checks {
+    for (step_id, status, command) in checks {
         conn.execute(
-            "INSERT INTO step_checks (task_id, step_id, status, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO step_checks (task_id, step_id, status, command, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(task_id, step_id) DO UPDATE SET
                  status = excluded.status,
+                 command = excluded.command,
                  updated_at = excluded.updated_at",
-            params![task_id.as_str(), step_id, status, now],
+            params![task_id.as_str(), step_id, status, command, now],
         )?;
     }
     Ok(())
 }
 
-/// 查询任务各计划步骤最近一次持久化的客观验收命令状态。
+/// 查询任务各计划步骤最近一次持久化的客观验收命令状态：`step_id -> (status, command)`。
 pub fn list_step_checks(
     conn: &Connection,
     task_id: &TaskId,
-) -> Result<std::collections::HashMap<String, String>> {
-    let mut stmt = conn.prepare("SELECT step_id, status FROM step_checks WHERE task_id = ?1")?;
+) -> Result<std::collections::HashMap<String, (String, String)>> {
+    let mut stmt =
+        conn.prepare("SELECT step_id, status, command FROM step_checks WHERE task_id = ?1")?;
     let rows = stmt.query_map([task_id.as_str()], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            (row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+        ))
     })?;
     let mut out = std::collections::HashMap::new();
     for row in rows {
-        let (step_id, status) = row?;
-        out.insert(step_id, status);
+        let (step_id, pair) = row?;
+        out.insert(step_id, pair);
     }
     Ok(out)
 }

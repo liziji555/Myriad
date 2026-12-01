@@ -541,11 +541,11 @@ async fn retry_does_not_replay_already_passed_step_check_when_later_step_consume
     wait_for_task_state(&engine, &task.id, TaskState::Blocked).await;
     let checks_after_r1 = engine.list_step_checks(&task.id).unwrap();
     assert_eq!(
-        checks_after_r1.get("s1").map(String::as_str),
+        checks_after_r1.get("s1").map(|(s, _)| s.as_str()),
         Some("passed")
     );
     assert_eq!(
-        checks_after_r1.get("s2").map(String::as_str),
+        checks_after_r1.get("s2").map(|(s, _)| s.as_str()),
         Some("failed")
     );
 
@@ -556,11 +556,11 @@ async fn retry_does_not_replay_already_passed_step_check_when_later_step_consume
 
     let checks_after_r2 = engine.list_step_checks(&task.id).unwrap();
     assert_eq!(
-        checks_after_r2.get("s1").map(String::as_str),
+        checks_after_r2.get("s1").map(|(s, _)| s.as_str()),
         Some("passed")
     );
     assert_eq!(
-        checks_after_r2.get("s2").map(String::as_str),
+        checks_after_r2.get("s2").map(|(s, _)| s.as_str()),
         Some("passed")
     );
     let nodes = engine.list_task_nodes(&task.id).unwrap();
@@ -568,5 +568,199 @@ async fn retry_does_not_replay_already_passed_step_check_when_later_step_consume
     assert_eq!(nodes[1].step_id.as_deref(), Some("s2"));
     assert_eq!(nodes[1].state, NodeState::Succeeded);
     assert_eq!(nodes[1].verdict, Some(NodeVerdict::Success));
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn revised_check_on_done_step_runs_and_multi_step_retry_shares_scope_and_dedups_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(not(windows))]
+    let (check_a_v1, check_a_v2, check_b, check_shared) = (
+        "test -f report.csv",
+        "test -s report.csv",
+        "test -f details.csv",
+        "test -f report.csv && test -f details.csv",
+    );
+    #[cfg(windows)]
+    let (check_a_v1, check_a_v2, check_b, check_shared) = (
+        "cmd /c \"if not exist report.csv exit /b 1\"",
+        "powershell -Command \"if ((Get-Item report.csv).Length -le 0) { exit 1 }\"",
+        "cmd /c \"if not exist details.csv exit /b 1\"",
+        "cmd /c \"if not exist report.csv exit /b 1 & if not exist details.csv exit /b 1\"",
+    );
+
+    let plan_v1 = json!({
+        "reason": "两步导出，各自有独立 touches",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "生成 report.csv",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["report.csv"],
+                "check": check_a_v1,
+                "status": "done",
+                "outcome": "生成了 report.csv"
+            },
+            {
+                "id": "s2",
+                "goal": "生成 details.csv",
+                "role": "开发",
+                "needs": ["s1"],
+                "effect": "write",
+                "touches": ["details.csv"],
+                "check": check_b,
+                "status": "done",
+                "outcome": "准备生成 details.csv"
+            }
+        ]
+    })
+    .to_string();
+    // 续跑时把 s1 的验收命令从「存在」改为「非空」（保持 s1 仍为 Done），但 report.csv 仍是空文件 -> 必须拦截！
+    let plan_v2 = json!({
+        "reason": "收紧 s1 的验收命令为非空校验",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "生成 report.csv",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["report.csv"],
+                "check": check_a_v2,
+                "status": "done",
+                "outcome": "生成了 report.csv"
+            },
+            {
+                "id": "s2",
+                "goal": "生成 details.csv",
+                "role": "开发",
+                "needs": ["s1"],
+                "effect": "write",
+                "touches": ["details.csv"],
+                "check": check_b,
+                "status": "done",
+                "outcome": "准备生成 details.csv"
+            }
+        ]
+    })
+    .to_string();
+    // 第三轮两步共享同一验收命令并同时写 report.csv + details.csv（验证去重只执行一次、范围涵盖两步、无 F-SCOPE）。
+    let plan_v3 = json!({
+        "reason": "两步共用验收命令",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "生成 report.csv",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["report.csv"],
+                "check": check_shared,
+                "status": "done",
+                "outcome": "生成了 report.csv"
+            },
+            {
+                "id": "s2",
+                "goal": "生成 details.csv",
+                "role": "开发",
+                "needs": ["s1"],
+                "effect": "write",
+                "touches": ["details.csv"],
+                "check": check_shared,
+                "status": "done",
+                "outcome": "准备生成 details.csv"
+            }
+        ]
+    })
+    .to_string();
+
+    let write_empty_report = json!({ "path": "report.csv", "content": "" }).to_string();
+    let write_details = json!({ "path": "details.csv", "content": "d,1\n" }).to_string();
+    let write_nonempty_report = json!({ "path": "report.csv", "content": "r,1\n" }).to_string();
+    let report_done = json!({ "status": "done", "summary": "完成" }).to_string();
+
+    let replies = vec![
+        // Run 1：report.csv 为空（s1 check_a_v1 通过），缺少 details.csv（s2 失败）-> Blocked
+        MockReply::tool_calls("", &[("r1_p", "plan_update", &plan_v1)]),
+        MockReply::tool_calls("", &[("r1_w", "write", &write_empty_report)]),
+        MockReply::tool_calls("", &[("r1_r", "report", &report_done)]),
+        MockReply::text("一轮结束"),
+        // Run 2：替换 s1 的验收命令为 check_a_v2（非空校验），补齐 details.csv 但 report.csv 仍空 -> 必须重跑 s1 并拦截！
+        MockReply::tool_calls("", &[("r2_p", "plan_update", &plan_v2)]),
+        MockReply::tool_calls("", &[("r2_w", "write", &write_details)]),
+        MockReply::tool_calls("", &[("r2_r", "report", &report_done)]),
+        MockReply::text("二轮结束"),
+        // Run 3：补齐 report.csv 内容，且两步共享同一验收命令 -> 去重只跑一次、范围涵盖两步、无 F-SCOPE 进入 Review！
+        MockReply::tool_calls("", &[("r3_p", "plan_update", &plan_v3)]),
+        MockReply::tool_calls("", &[("r3_w1", "write", &write_nonempty_report)]),
+        MockReply::tool_calls("", &[("r3_w2", "write", &write_details)]),
+        MockReply::tool_calls("", &[("r3_r", "report", &report_done)]),
+        MockReply::text("三轮结束"),
+    ];
+
+    let (engine, orch, _mock) = boot(dir.path(), replies);
+    let room = engine.list_rooms().unwrap().remove(0);
+    engine
+        .edit_room(
+            &room.id,
+            &UpdateRoomRequest {
+                permission: Some(PermissionMode::Full),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let bot = engine.list_bots().unwrap().remove(0);
+
+    let task = orch
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "改写验收命令与多步重试范围去重".into(),
+                scope: "验证改写 Done 步骤 check 不会沿用旧 pass，且多步修复共享范围、去重命令"
+                    .into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Run 1：s1 passed, s2 failed -> Blocked
+    wait_for_task_state(&engine, &task.id, TaskState::Blocked).await;
+
+    // Run 2：s1 命令被改写为非空校验，report.csv 仍空 -> 必须再次 Blocked，绝不进 Review
+    orch.resume_task(&task.id, "收紧 s1 检查并补 details.csv".to_string(), None)
+        .await
+        .unwrap();
+    for _ in 0..300 {
+        let nodes = engine.list_task_nodes(&task.id).unwrap();
+        if nodes.len() >= 2 && nodes[1].state.is_finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    wait_for_task_state(&engine, &task.id, TaskState::Blocked).await;
+    let checks_r2 = engine.list_step_checks(&task.id).unwrap();
+    assert_eq!(checks_r2.get("s1").map(|(s, _)| s.as_str()), Some("failed"));
+
+    // Run 3：补齐 report.csv 并改写两步共享同一验收命令 -> 去重只跑 1 次，且不报 F-SCOPE，成功进入 Review
+    orch.resume_task(&task.id, "补齐 report.csv".to_string(), None)
+        .await
+        .unwrap();
+    wait_for_task_state(&engine, &task.id, TaskState::Review).await;
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(nodes[2].state, NodeState::Succeeded);
+    assert_eq!(nodes[2].verdict, Some(NodeVerdict::Success));
+    assert!(
+        nodes[2].signatures.is_empty(),
+        "多步修复同时改动 report.csv 与 details.csv 不应报 F-SCOPE，实际：{:?}",
+        nodes[2].signatures
+    );
+    let checks_r3 = engine.list_step_checks(&task.id).unwrap();
+    assert_eq!(checks_r3.get("s1").map(|(s, _)| s.as_str()), Some("passed"));
+    assert_eq!(checks_r3.get("s2").map(|(s, _)| s.as_str()), Some("passed"));
     orch.shutdown().await;
 }

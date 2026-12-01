@@ -433,7 +433,7 @@ impl Engine {
         run_id: &RunId,
         outcome: RunOutcome,
         node_finish: Option<(sa_protocol::NodeId, crate::NodeFinish)>,
-        step_checks: &[(String, String)],
+        step_checks: &[(String, String, String)],
     ) -> Result<Task> {
         debug_assert!(outcome.state != RunState::Running);
         let now = now_ms();
