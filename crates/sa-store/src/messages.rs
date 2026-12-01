@@ -117,27 +117,6 @@ pub fn delete(conn: &Connection, id: &MessageId) -> Result<bool> {
     Ok(conn.execute("DELETE FROM messages WHERE id = ?1", [id.as_str()])? > 0)
 }
 
-/// 查询房间里绑定到指定任务的最新一条特定类型消息（如主控提问卡）。
-pub fn latest_for_task_kind(
-    conn: &Connection,
-    room_id: &RoomId,
-    task_id: &sa_protocol::TaskId,
-    kind: MessageKind,
-) -> Result<Option<Message>> {
-    let sql = format!(
-        "SELECT {COLUMNS} FROM messages
-         WHERE room_id = ?1 AND task_id = ?2 AND kind = ?3
-         ORDER BY seq DESC LIMIT 1"
-    );
-    conn.query_row(
-        &sql,
-        params![room_id.as_str(), task_id.as_str(), kind.as_str()],
-        read_row,
-    )
-    .optional()?
-    .transpose()
-}
-
 /// 所有还停在某个状态的消息。
 pub fn list_in_state(conn: &Connection, state: MessageState) -> Result<Vec<Message>> {
     let mut stmt = conn.prepare(&format!(

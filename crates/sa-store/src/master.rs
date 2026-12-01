@@ -3,7 +3,7 @@
 use crate::{Result, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use sa_protocol::{
-    MasterActionKind, MasterDecision, ModelTier, NodeId, RetryChangeKind, RoomId, TaskId,
+    MasterActionKind, MasterDecision, MessageId, ModelTier, NodeId, RetryChangeKind, RoomId, TaskId,
 };
 
 const COLUMNS: &str = "id, room_id, task_id, step_id, node_id, action, reason, approach_kind, \
@@ -57,6 +57,49 @@ pub fn latest_retry_for_task(
     )
     .optional()?
     .transpose()
+}
+
+/// 记录（或更新）任务当前待回答的主控提问卡消息 ID。
+pub fn set_pending_question(
+    conn: &Connection,
+    task_id: &TaskId,
+    message_id: &MessageId,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO task_pending_questions (task_id, message_id, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(task_id) DO UPDATE SET message_id = excluded.message_id, updated_at = excluded.updated_at",
+        params![task_id.as_str(), message_id.as_str(), now],
+    )?;
+    Ok(())
+}
+
+/// 读取并清除任务当前待回答的主控提问卡消息 ID。
+pub fn take_pending_question(conn: &Connection, task_id: &TaskId) -> Result<Option<MessageId>> {
+    let msg_id: Option<String> = conn
+        .query_row(
+            "SELECT message_id FROM task_pending_questions WHERE task_id = ?1",
+            [task_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if msg_id.is_some() {
+        conn.execute(
+            "DELETE FROM task_pending_questions WHERE task_id = ?1",
+            [task_id.as_str()],
+        )?;
+    }
+    Ok(msg_id.map(MessageId::from))
+}
+
+/// 清除任务上挂着的待答提问卡引用（如执行 Bot 结束一轮运行进入 Waiting/Review 时）。
+pub fn clear_pending_question(conn: &Connection, task_id: &TaskId) -> Result<()> {
+    conn.execute(
+        "DELETE FROM task_pending_questions WHERE task_id = ?1",
+        [task_id.as_str()],
+    )?;
+    Ok(())
 }
 
 fn read(row: &Row<'_>) -> rusqlite::Result<Result<MasterDecision>> {

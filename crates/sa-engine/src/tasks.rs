@@ -250,7 +250,6 @@ impl Engine {
             } else {
                 let prev_state = task.state;
                 let prev_note = task.note.trim().to_string();
-                let prev_updated_at = task.updated_at;
                 let was_review = prev_state == TaskState::Review;
                 check_move(task, TaskState::Open)?;
                 if let Some(owner) = owner {
@@ -264,27 +263,18 @@ impl Engine {
                         "这个任务还没有负责人，先指定一个 Bot".into(),
                     ));
                 }
-                // 草稿或等待中任务在回答主控提问卡并恢复时，连同原提问卡（含选项）一并送给执行 Bot，
-                // 避免用户回复「选项 2」时新接手的 Bot 看不到问题和选项内容。
-                if !note.is_empty()
-                    && ((prev_state == TaskState::Draft && !prev_note.is_empty())
-                        || prev_state == TaskState::Waiting)
-                {
-                    let card = sa_store::messages::latest_for_task_kind(
-                        tx,
-                        &task.room_id,
-                        &task.id,
-                        sa_protocol::MessageKind::Question,
-                    )?;
-                    let question_ctx = card
-                        .filter(|m| {
-                            prev_state == TaskState::Draft || m.created_at == prev_updated_at
-                        })
-                        .map(|m| m.content)
-                        .or_else(|| {
-                            (prev_state == TaskState::Draft && !prev_note.is_empty())
-                                .then_some(prev_note)
-                        });
+                // 消费并清除当前任务绑定的待答主控提问卡（含 Waiting 状态的追问卡），
+                // 恢复时连同最新提问卡（含选项）一并送给执行 Bot；执行 Bot 自身 need_user 产生的 Waiting 不带卡片引用。
+                let pending_q_id = sa_store::master::take_pending_question(tx, &task.id)?;
+                if !note.is_empty() && matches!(prev_state, TaskState::Draft | TaskState::Waiting) {
+                    let card = match pending_q_id {
+                        Some(qid) => sa_store::messages::get(tx, &qid)?,
+                        None => None,
+                    };
+                    let question_ctx = card.map(|m| m.content).or_else(|| {
+                        (prev_state == TaskState::Draft && !prev_note.is_empty())
+                            .then_some(prev_note)
+                    });
                     if let Some(question_ctx) = question_ctx {
                         let bounded_q: String = question_ctx.trim().chars().take(3000).collect();
                         queued_input = format!(
@@ -600,6 +590,7 @@ impl Engine {
                 }
             }
             let mut seq = save_task(tx, &mut task, now)?;
+            sa_store::master::clear_pending_question(tx, &task.id)?;
             if !step_checks.is_empty() {
                 sa_store::nodes::upsert_step_checks(tx, &task.id, step_checks, now)?;
             }

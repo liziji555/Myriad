@@ -159,8 +159,9 @@ impl Engine {
             if rooms::get(tx, room_id)?.is_none() {
                 return Ok(Err(EngineError::NotFound("没有这个房间".into())));
             }
+            let mut target_task = None;
             if let Some(tid) = task_id {
-                if let Some(mut task) = tasks::get(tx, tid)? {
+                if let Some(task) = tasks::get(tx, tid)? {
                     if &task.room_id != room_id {
                         return Ok(Err(EngineError::Invalid("任务不属于当前房间".into())));
                     }
@@ -170,22 +171,7 @@ impl Engine {
                                 .into(),
                         )));
                     }
-                    let q_note = if note.trim().is_empty() {
-                        content
-                    } else {
-                        note.trim()
-                    };
-                    if matches!(task.state, TaskState::Open | TaskState::Blocked)
-                        || (task.state == TaskState::Draft && task.owner_bot_id.is_some())
-                    {
-                        task.state = TaskState::Waiting;
-                        task.note = q_note.to_string();
-                        save_task(tx, &mut task, now)?;
-                    } else if task.state == TaskState::Draft {
-                        // 未指定负责人的草稿保持 Draft，保留界面里的负责人选择器与回答框，避免回答后无法启动。
-                        task.note = q_note.to_string();
-                        save_task(tx, &mut task, now)?;
-                    }
+                    target_task = Some(task);
                 }
             }
             let msg = Message {
@@ -210,7 +196,30 @@ impl Engine {
                 created_at: now,
                 updated_at: now,
             };
-            Ok(Ok(add_message(tx, msg)?))
+            let (msg, mut seq) = add_message(tx, msg)?;
+            if let Some(mut task) = target_task {
+                let q_note = if note.trim().is_empty() {
+                    content
+                } else {
+                    note.trim()
+                };
+                if matches!(
+                    task.state,
+                    TaskState::Open | TaskState::Blocked | TaskState::Waiting
+                ) || (task.state == TaskState::Draft && task.owner_bot_id.is_some())
+                {
+                    task.state = TaskState::Waiting;
+                    task.note = q_note.to_string();
+                    seq = save_task(tx, &mut task, now)?;
+                    master::set_pending_question(tx, &task.id, &msg.id, now)?;
+                } else if task.state == TaskState::Draft {
+                    // 未指定负责人的草稿保持 Draft，保留界面里的负责人选择器与回答框，避免回答后无法启动。
+                    task.note = q_note.to_string();
+                    seq = save_task(tx, &mut task, now)?;
+                    master::set_pending_question(tx, &task.id, &msg.id, now)?;
+                }
+            }
+            Ok(Ok((msg, seq)))
         })??;
         self.publish(seq);
         Ok(msg)
@@ -376,5 +385,77 @@ mod tests {
             .resume_task(&draft.id, "迁 users 表", Some(&bot.id))
             .unwrap();
         assert_eq!(resumed.state, TaskState::Open);
+    }
+
+    #[test]
+    fn follow_up_question_card_on_waiting_task_replaces_active_card_and_clears_on_resume() {
+        let engine = Engine::new(sa_store::Store::open_in_memory().unwrap()).unwrap();
+        let bot = engine.create_bot("主控", ModelTier::Mid, "").unwrap();
+        let room = engine.create_room("开发").unwrap();
+        engine.add_room_member(&room.id, &bot.id).unwrap();
+        let task = engine
+            .create_task(crate::NewTask {
+                room_id: room.id.clone(),
+                title: "订单迁移".into(),
+                scope: "确认迁移目标表".into(),
+                acceptance: String::new(),
+                owner_bot_id: Some(bot.id.clone()),
+                created_by: Sender::User,
+                workspace: String::new(),
+            })
+            .unwrap();
+
+        // 1. 首次提问卡让任务进入 Waiting
+        engine
+            .post_question_card(
+                &room.id,
+                &bot.id,
+                Some(&task.id),
+                "【提问卡】初版选项：\n1. old_a\n2. old_b",
+                "初版目标表",
+            )
+            .unwrap();
+        assert_eq!(engine.get_task(&task.id).unwrap().state, TaskState::Waiting);
+
+        // 2. 任务仍在 Waiting 时主控发出追问卡（修改了选项）
+        engine
+            .post_question_card(
+                &room.id,
+                &bot.id,
+                Some(&task.id),
+                "【提问卡】修正后的目标表：\n1. orders_v2\n2. orders_archive",
+                "修正后的目标表",
+            )
+            .unwrap();
+        assert_eq!(engine.get_task(&task.id).unwrap().state, TaskState::Waiting);
+
+        // 3. 用户回答「选项 2」，入队输入必须携带最新追问卡选项而非旧卡
+        engine.resume_task(&task.id, "选项 2", None).unwrap();
+        let input = engine.take_task_input(&task.id).unwrap();
+        assert!(input.contains("orders_v2") && input.contains("orders_archive"));
+        assert!(!input.contains("old_a"));
+        assert!(input.contains("选项 2"));
+
+        // 4. 若后续执行 Bot 运行结束自行进入 Waiting（needs_input）且没有新的主控提问卡，
+        //    用户再次回复时只送达纯回答，不复用已清除的旧卡片。
+        let (run, _, _) = engine.start_run(&task.id, &bot.id).unwrap();
+        engine
+            .finish_run(
+                &run.id,
+                crate::RunOutcome {
+                    state: sa_protocol::RunState::Succeeded,
+                    report: Some(sa_protocol::Report {
+                        status: sa_protocol::ReportStatus::NeedsInput,
+                        summary: "还需要确认超时秒数".into(),
+                    }),
+                    error: None,
+                    task_state: Some(TaskState::Waiting),
+                    note: "还需要确认超时秒数".into(),
+                    artifacts: None,
+                },
+            )
+            .unwrap();
+        engine.resume_task(&task.id, "30 秒", None).unwrap();
+        assert_eq!(engine.take_task_input(&task.id).unwrap(), "30 秒");
     }
 }

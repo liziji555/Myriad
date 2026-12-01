@@ -399,7 +399,8 @@ async fn draft_question_answer_delivers_question_options_and_reply_to_assigned_b
         "task_id": draft.id.as_str()
     })
     .to_string();
-    let report_done = json!({ "status": "done", "summary": "已按选项 2 处理 customers_archive" }).to_string();
+    let report_done =
+        json!({ "status": "done", "summary": "已按选项 2 处理 customers_archive" }).to_string();
     let mock = Arc::new(MockProvider::scripted(vec![
         // 1-2: 主控调用 ask_user 发出提问卡并回复房间
         MockReply::tool_calls("", &[("ask_draft", "ask_user", &ask_args)]),
@@ -423,7 +424,11 @@ async fn draft_question_answer_delivers_question_options_and_reply_to_assigned_b
         watchdog: Default::default(),
         routines: Default::default(),
     };
-    let orch = Orchestrator::new(engine.clone(), Arc::new(FixedModels(mock.clone())), settings);
+    let orch = Orchestrator::new(
+        engine.clone(),
+        Arc::new(FixedModels(mock.clone())),
+        settings,
+    );
 
     // 只点名主控提出带编号选项的提问卡，避免房间内其他成员消费脚本回复。
     orch.post_message(
