@@ -310,6 +310,9 @@ impl Tool for PlanUpdateTool {
         .await
         .map_err(|e| ToolError(e.to_string()))?;
 
+        // 计划结构或步骤状态变更后同步刷新运行槽位，并唤醒任务调度器重新评估排队任务。
+        crate::work::refresh_slot_and_kick(&self.shared, &plan.task_id, &plan);
+
         Ok(format!(
             "计划已落盘（第 {} 版）。\n{}",
             plan.revision,

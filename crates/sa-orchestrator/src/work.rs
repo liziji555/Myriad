@@ -42,12 +42,18 @@ const PR_NOTE: &str = "改动在 PR 里，没有合进本地的工作目录。";
 const UNPUSHED_NOTE: &str =
     "开了 PR 之后任务目录里又有改动还没推送，PR 里看不到。打回并让它再推送一次，或者取消任务。";
 
+struct RunningWork {
+    cancel: CancellationToken,
+    handle: JoinHandle<()>,
+    slot: crate::scheduler::ActiveSlot,
+}
+
 #[derive(Default)]
 pub(crate) struct Works {
     wake: Arc<Notify>,
     scheduler: Mutex<Option<JoinHandle<()>>>,
-    /// 正在跑的任务，和停下它用的开关。
-    running: Mutex<HashMap<TaskId, (CancellationToken, JoinHandle<()>)>>,
+    /// 正在跑的任务、停下它用的开关以及当前占用的调度槽位（`effect` / `touches`）。
+    running: Mutex<HashMap<TaskId, RunningWork>>,
     /// 人点了「停止」的任务。用来区分「被人停下」和「服务在关闭」。
     stopped: Mutex<HashSet<TaskId>>,
     /// 被看门狗停下的任务，和停下它的原因（写在任务卡上）。
@@ -57,6 +63,26 @@ pub(crate) struct Works {
     /// 验收一次只做一个：把改动带回工作目录不能并发。打回、继续、取消和 harness 工位带回也拿这把锁，
     /// 这样验收从检查状态到标成完成的中间，任务不会被别的操作挪走。
     pub(crate) accepting: tokio::sync::Mutex<()>,
+}
+
+/// 计划变更后同步刷新正在运行任务的调度槽位，并叫醒调度器重新评估排队任务。
+pub(crate) fn refresh_slot_and_kick(
+    shared: &Arc<Shared>,
+    task_id: &TaskId,
+    plan: &sa_protocol::PlanRevision,
+) {
+    {
+        let mut running = shared.works.running.lock().unwrap();
+        if let Some(entry) = running.get_mut(task_id) {
+            entry.slot = crate::scheduler::task_slot_from_plan(
+                &entry.slot.room_id,
+                &entry.slot.workspace,
+                task_id,
+                Some(plan),
+            );
+        }
+    }
+    kick(shared);
 }
 
 /// 有任务可能要开工了：叫醒调度（没有就先启动它）。
@@ -78,26 +104,63 @@ async fn schedule(shared: Arc<Shared>) {
             _ = shared.shutdown.cancelled() => return,
         }
         let engine = shared.engine.clone();
-        let open = match db(move || engine.tasks_in_state(TaskState::Open)).await {
+        let default_ws = shared.settings.fence.root().display().to_string();
+        let open = match db(move || {
+            let tasks = engine.tasks_in_state(TaskState::Open)?;
+            let mut entries = Vec::with_capacity(tasks.len());
+            for task in tasks {
+                let plan = engine.latest_plan(&task.id)?;
+                let ws = engine
+                    .task_source(&task.id)?
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| default_ws.clone());
+                let slot = crate::scheduler::task_slot_from_plan(
+                    &task.room_id,
+                    &ws,
+                    &task.id,
+                    plan.as_ref(),
+                );
+                entries.push((task, slot));
+            }
+            Ok(entries)
+        })
+        .await
+        {
             Ok(open) => open,
             Err(error) => {
                 tracing::error!("查不到等着开工的任务：{error}");
                 continue;
             }
         };
-        // 今天的额度用完了：排着队的先不开工（开了也是立刻卡住）。看门狗每隔一阵会再叫醒这里。
-        if !open.is_empty() && crate::budget::daily_exhausted(&shared).await {
+        if open.is_empty() {
             continue;
         }
-        // 在同一把锁里「看有没有空位」和「占位」：任务结束时也要拿这把锁才能把自己去掉。
+        // 今天的额度用完了：排着队的先不开工（开了也是立刻卡住）。看门狗每隔一阵会再叫醒这里。
+        let remaining_budget = crate::budget::daily_remaining(&shared).await;
+        if remaining_budget.is_some_and(|rem| rem <= 0.0) {
+            continue;
+        }
+        let limits = crate::scheduler::SchedulerLimits {
+            room_max_parallel: shared.settings.max_parallel_bots.max(1),
+            global_max_parallel: MAX_PARALLEL_RUNS,
+            remaining_budget,
+        };
+        // 在同一把锁里按「房间并行上限 + 全局并行上限 + 预算 + effect/touches 冲突」做准入和占位：
+        // 任务结束时也要拿这把锁把自己去掉，再叫醒调度器放行后续排队的任务。
         let mut running = shared.works.running.lock().unwrap();
-        for task in open {
-            if running.len() >= MAX_PARALLEL_RUNS || shared.shutdown.is_cancelled() {
+        let mut active_slots: Vec<crate::scheduler::ActiveSlot> =
+            running.values().map(|r| r.slot.clone()).collect();
+        for (task, slot) in open {
+            if running.len() >= limits.global_max_parallel || shared.shutdown.is_cancelled() {
                 break;
             }
             if running.contains_key(&task.id) {
                 continue;
             }
+            if !crate::scheduler::can_admit_task_slot(&slot, &active_slots, &limits) {
+                continue;
+            }
+            active_slots.push(slot.clone());
             let cancel = shared.shutdown.child_token();
             let (shared, id, token) = (shared.clone(), task.id.clone(), cancel.clone());
             let key = id.clone();
@@ -116,10 +179,17 @@ async fn schedule(shared: Arc<Shared>) {
                 }) {
                     cleanup(&shared, &id).await;
                 }
-                // 空出了一个位置：看看有没有排着队的。
+                // 空出了一个位置（或解除了目录写锁）：叫醒调度器看有没有排着队的。
                 shared.works.wake.notify_one();
             });
-            running.insert(key, (cancel, handle));
+            running.insert(
+                key,
+                RunningWork {
+                    cancel,
+                    handle,
+                    slot,
+                },
+            );
         }
     }
 }
@@ -132,7 +202,7 @@ pub(crate) async fn shutdown(shared: &Arc<Shared>) {
     }
     let handles: Vec<JoinHandle<()>> = {
         let mut running = shared.works.running.lock().unwrap();
-        running.drain().map(|(_, (_, handle))| handle).collect()
+        running.drain().map(|(_, entry)| entry.handle).collect()
     };
     for handle in handles {
         let _ = handle.await;
@@ -143,7 +213,7 @@ pub(crate) async fn shutdown(shared: &Arc<Shared>) {
 pub(crate) fn halt(shared: &Shared, id: &TaskId, reason: String) -> bool {
     let running = shared.works.running.lock().unwrap();
     match running.get(id) {
-        Some((cancel, _)) => {
+        Some(entry) => {
             shared
                 .works
                 .halted
@@ -151,7 +221,7 @@ pub(crate) fn halt(shared: &Shared, id: &TaskId, reason: String) -> bool {
                 .unwrap()
                 .entry(id.clone())
                 .or_insert(reason);
-            cancel.cancel();
+            entry.cancel.cancel();
             true
         }
         None => false,
@@ -1805,9 +1875,9 @@ impl Orchestrator {
     pub fn stop_task(&self, id: &TaskId) -> bool {
         let running = self.shared.works.running.lock().unwrap();
         match running.get(id) {
-            Some((cancel, _)) => {
+            Some(entry) => {
                 self.shared.works.stopped.lock().unwrap().insert(id.clone());
-                cancel.cancel();
+                entry.cancel.cancel();
                 true
             }
             None => false,

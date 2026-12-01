@@ -127,6 +127,14 @@ pub(crate) async fn daily_exhausted(shared: &Shared) -> bool {
     matches!(daily_spent(shared).await, Ok(Some((spent, limit))) if spent >= limit)
 }
 
+/// 今天还剩多少可用额度（货币单位）；未设每日上限或查询失败时返回 `None`（不限）。
+pub(crate) async fn daily_remaining(shared: &Shared) -> Option<f64> {
+    match daily_spent(shared).await {
+        Ok(Some((spent, limit))) => Some(micros_to_cost((limit - spent).max(0))),
+        _ => None,
+    }
+}
+
 fn daily_text(shared: &Shared, spent: i64, limit: i64) -> String {
     format!(
         "今天的花费到上限了（已花 {} / 上限 {} {}），模型调用已暂停，排着队的任务也先不开工。明天自动恢复；要现在继续，调高 config.toml 里 [budget] 的 daily_limit 再重启服务。",
