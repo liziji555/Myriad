@@ -475,6 +475,26 @@ pub async fn task_nodes(
     Ok(Json(nodes))
 }
 
+/// 查询任务最新一张结构化结果卡（01 主控与执行 第 6 节）。
+pub async fn task_result(
+    State(state): State<AppState>,
+    Path(task_id): Path<TaskId>,
+) -> Result<Json<Option<sa_protocol::ResultCard>>, AppError> {
+    let card = blocking(&state, move |engine| engine.task_result_card(&task_id)).await?;
+    Ok(Json(card))
+}
+
+/// 查看任务独立目录里某个改动文件的 Unified Diff，供结果卡「看修改」使用。
+pub async fn task_diff(
+    State(state): State<AppState>,
+    Path(task_id): Path<TaskId>,
+    Query(query): Query<DiffQuery>,
+) -> Result<Json<sa_protocol::DeskDiff>, AppError> {
+    Ok(Json(
+        state.orchestrator.task_diff(&task_id, &query.path).await?,
+    ))
+}
+
 pub async fn get_node(
     State(state): State<AppState>,
     Path(node_id): Path<sa_protocol::NodeId>,

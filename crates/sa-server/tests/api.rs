@@ -1647,3 +1647,88 @@ async fn task_nodes_and_node_detail_endpoints_work_over_http() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn task_result_and_diff_endpoints_expose_result_card_and_errors() {
+    let (app, engine) = app();
+    let room = engine.list_rooms().unwrap().remove(0);
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = engine
+        .create_task(sa_engine::NewTask {
+            room_id: room.id.clone(),
+            title: "结果卡接口测试".into(),
+            scope: "测试 /api/tasks/{id}/result 与 /api/tasks/{id}/diff".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(bot.id.clone()),
+            created_by: sa_protocol::Sender::User,
+            workspace: String::new(),
+        })
+        .unwrap();
+
+    // 交付前返回 null
+    let before: Option<sa_protocol::ResultCard> = json(
+        app.clone()
+            .oneshot(get(&format!("/api/tasks/{}/result", task.id)))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(before.is_none());
+
+    // 通过 deliver_task 生成结果卡
+    engine
+        .deliver_task(
+            &room.id,
+            &bot.id,
+            &task.id,
+            "接口交付完毕，检查全部通过",
+            &[sa_protocol::ResultCardCheck {
+                command: "cargo test".into(),
+                passed: 10,
+                failed: 0,
+                status: "passed".into(),
+                detail: "10 passed; 0 failed".into(),
+            }],
+            "CNY",
+        )
+        .unwrap();
+
+    let after: Option<sa_protocol::ResultCard> = json(
+        app.clone()
+            .oneshot(get(&format!("/api/tasks/{}/result", task.id)))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let card = after.expect("交付后 /api/tasks/{id}/result 应返回结果卡");
+    assert_eq!(card.conclusion, "接口交付完毕，检查全部通过");
+    assert_eq!(card.checks.len(), 1);
+    assert_eq!(card.checks[0].passed, 10);
+
+    // 未建独立目录的任务查 diff 返回 409 Conflict
+    assert_eq!(
+        app.clone()
+            .oneshot(get(&format!("/api/tasks/{}/diff?path=README.md", task.id)))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    // 不存在的任务返回 404
+    assert_eq!(
+        app.clone()
+            .oneshot(get("/api/tasks/tsk_nope/result"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.oneshot(get("/api/tasks/tsk_nope/diff?path=README.md"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}

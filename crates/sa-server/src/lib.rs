@@ -192,6 +192,8 @@ pub fn router(state: AppState) -> Router {
         .route("/tasks/{task_id}", get(routes::get_task))
         .route("/tasks/{task_id}/plan", get(routes::task_plan))
         .route("/tasks/{task_id}/nodes", get(routes::task_nodes))
+        .route("/tasks/{task_id}/result", get(routes::task_result))
+        .route("/tasks/{task_id}/diff", get(routes::task_diff))
         .route("/nodes/{node_id}", get(routes::get_node))
         .route("/tasks/{task_id}/resume", post(routes::resume_task))
         .route("/tasks/{task_id}/accept", post(routes::accept_task))

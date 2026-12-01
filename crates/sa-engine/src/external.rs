@@ -426,6 +426,7 @@ fn build(
         task_id: None,
         run_id: None,
         origin: Some(origin),
+        result_card: None,
         steps: vec![],
         state: MessageState::Complete,
         error: None,

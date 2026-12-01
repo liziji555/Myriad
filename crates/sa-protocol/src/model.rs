@@ -489,6 +489,84 @@ pub struct Pairing {
     pub bot_username: Option<String>,
 }
 
+/// 结果卡里列出的生成或修改的文件（点击可查看 Diff）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ResultCardFile {
+    /// 相对工作目录的文件路径。
+    pub path: String,
+    /// 变动说明（如「新增」「修改」「删除」）。
+    pub change: String,
+}
+
+/// 结果卡里记录的一条验收/自测检查命令及其通过/失败数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ResultCardCheck {
+    pub command: String,
+    pub passed: u32,
+    pub failed: u32,
+    /// `passed` | `failed` | `pending`。
+    pub status: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// 结果卡里的实际花费/耗时与事前预估的对比（01 主控与执行 第 6 节）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ResultCardEstimateComparison {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub estimated_cost: Option<f64>,
+    pub actual_cost: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub estimated_minutes: Option<u32>,
+    #[ts(type = "number")]
+    pub actual_seconds: u64,
+    pub summary: String,
+}
+
+/// 任务进入交付（`Review`）时生成的结构化结果卡（01 主控与执行 第 6 节）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ResultCard {
+    /// 一句话结论。
+    pub conclusion: String,
+    /// 生成和修改的文件（点击可打开 Diff）。
+    #[serde(default)]
+    pub files: Vec<ResultCardFile>,
+    /// 跑过的检查和结果（命令、通过/失败数）。
+    #[serde(default)]
+    pub checks: Vec<ResultCardCheck>,
+    /// 任务累计花费。
+    pub cost: f64,
+    /// 货币单位（如 `CNY` / `USD`）。
+    pub currency: String,
+    /// 累计执行耗时（毫秒）。
+    #[ts(type = "number")]
+    pub duration_ms: u64,
+    /// 用了几个节点。
+    pub node_count: u32,
+    /// 重试次数。
+    pub retry_count: u32,
+    /// 与预估的对比。
+    pub estimate_comparison: ResultCardEstimateComparison,
+    /// 任务分支名（git 仓库任务）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub branch: Option<String>,
+    /// 已开启的 PR 链接（如有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pr_url: Option<String>,
+    /// 任务独立目录路径（如有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workdir: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Message {
@@ -523,6 +601,10 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub origin: Option<Origin>,
+    /// 交付卡携带的结构化结果卡（01 第 6 节）；其他类型消息为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub result_card: Option<ResultCard>,
     pub steps: Vec<ToolStep>,
     pub state: MessageState,
     pub error: Option<String>,

@@ -48,6 +48,18 @@ pub enum TaskCommand {
         /// 任务 ID（可以只写开头几位）
         task: String,
     },
+    /// 看一个任务最新生成的结构化结果卡
+    Result {
+        /// 任务 ID（可以只写开头几位）
+        task: String,
+    },
+    /// 看一个任务独立目录里某个改动文件的 Diff
+    Diff {
+        /// 任务 ID（可以只写开头几位）
+        task: String,
+        /// 相对工作目录的文件路径
+        path: String,
+    },
     /// 开一个任务，并等它做到需要你处理的地方
     Add {
         /// 一句话的标题
@@ -145,6 +157,30 @@ async fn execute(app: &App, command: TaskCommand, out: &mut impl Write) -> Resul
         TaskCommand::Nodes { task } => {
             let task = find_task(app, &task)?;
             show_nodes(app, &task, out)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        TaskCommand::Result { task } => {
+            let task = find_task(app, &task)?;
+            show_result_card(app, &task, out)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        TaskCommand::Diff { task, path } => {
+            let task = find_task(app, &task)?;
+            let diff = app.orchestrator.task_diff(&task.id, &path).await?;
+            writeln!(out, "文件：{}", crate::chat::printable(&diff.path))?;
+            if diff.binary {
+                writeln!(out, "（二进制文件，无法展示文本差异）")?;
+            } else if diff.patch.trim().is_empty() {
+                writeln!(out, "（无文本差异）")?;
+            } else {
+                write!(out, "{}", diff.patch)?;
+                if !diff.patch.ends_with('\n') {
+                    writeln!(out)?;
+                }
+            }
+            if diff.truncated {
+                writeln!(out, "（Diff 较长，已截断）")?;
+            }
             return Ok(ExitCode::SUCCESS);
         }
         TaskCommand::Add {
@@ -516,6 +552,71 @@ fn show_nodes(app: &App, task: &Task, out: &mut impl Write) -> Result<()> {
                 sig.code.as_str(),
                 sig.detail_hash,
                 crate::chat::printable(&sig.detail)
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn show_result_card(app: &App, task: &Task, out: &mut impl Write) -> Result<()> {
+    writeln!(
+        out,
+        "{}  [{}]  {}",
+        task.id,
+        state_label(task.state),
+        crate::chat::printable(&task.title)
+    )?;
+    let Some(card) = app.engine.task_result_card(&task.id)? else {
+        writeln!(out, "  还没有生成结果卡。")?;
+        return Ok(());
+    };
+    writeln!(out, "  结论：{}", crate::chat::printable(&card.conclusion))?;
+    writeln!(
+        out,
+        "  开销：{:.3} {} · 耗时 {:.1}s · 节点 {} 个 · 重试 {} 次",
+        card.cost,
+        crate::chat::printable(&card.currency),
+        card.duration_ms as f64 / 1000.0,
+        card.node_count,
+        card.retry_count
+    )?;
+    writeln!(
+        out,
+        "  预估对比：{}",
+        crate::chat::printable(&card.estimate_comparison.summary)
+    )?;
+    if let Some(branch) = &card.branch {
+        writeln!(out, "  分支：{}", crate::chat::printable(branch))?;
+    }
+    if let Some(pr) = &card.pr_url {
+        writeln!(out, "  PR：{}", crate::chat::printable(pr))?;
+    }
+    if !card.files.is_empty() {
+        writeln!(out, "  改动文件（{}）：", card.files.len())?;
+        for f in &card.files {
+            writeln!(
+                out,
+                "    - [{}] {}",
+                crate::chat::printable(&f.change),
+                crate::chat::printable(&f.path)
+            )?;
+        }
+    }
+    if !card.checks.is_empty() {
+        writeln!(out, "  检查结果（{}）：", card.checks.len())?;
+        for c in &card.checks {
+            writeln!(
+                out,
+                "    - [{}] {}（通过 {} / 失败 {}）{}",
+                crate::chat::printable(&c.status),
+                crate::chat::printable(&c.command),
+                c.passed,
+                c.failed,
+                if c.detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", crate::chat::printable(&c.detail))
+                }
             )?;
         }
     }

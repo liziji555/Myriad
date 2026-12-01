@@ -1275,7 +1275,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 .as_ref()
                 .is_some_and(|r| r.status == ReportStatus::Done),
         };
-    let (acceptance_run, step_check_updates) = if should_run_checks {
+    let (acceptance_run, step_check_updates, mut card_checks) = if should_run_checks {
         run_acceptance_checks(
             shared,
             &task.id,
@@ -1287,7 +1287,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         )
         .await
     } else {
-        (None, vec![])
+        (None, vec![], vec![])
     };
     // 若在验收命令审批或槽位准入等待期间收到停止/看门狗/关闭信号，必须按取消或中断收尾，
     // 绝不允许绕过未执行的验收命令直接进入 Review。
@@ -1466,9 +1466,25 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         }
     });
 
+    // 同时收集本轮 Bot 自己跑过的测试/构建/检查类 shell 工具调用，补充进结果卡检查列表。
+    let observed_calls_for_card = observer.observed_tool_calls();
+    collect_observed_shell_checks(&observed_calls_for_card, &mut card_checks);
+
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
+    let currency = if shared.settings.budget.currency.trim().is_empty() {
+        sa_engine::DEFAULT_CURRENCY.to_string()
+    } else {
+        shared.settings.budget.currency.clone()
+    };
     match db(move || {
-        engine.finish_run_with_node(&run_id, outcome, node_finish, &step_check_updates)
+        engine.finish_run_with_delivery(
+            &run_id,
+            outcome,
+            node_finish,
+            &step_check_updates,
+            &card_checks,
+            &currency,
+        )
     })
     .await
     {
@@ -1642,10 +1658,15 @@ async fn run_acceptance_checks(
     fence: &sa_tools::Fence,
     cancel: CancellationToken,
     groups: &[CheckGroup],
-) -> (Option<AcceptanceRun>, Vec<(String, String, String)>) {
+) -> (
+    Option<AcceptanceRun>,
+    Vec<(String, String, String)>,
+    Vec<sa_protocol::ResultCardCheck>,
+) {
     use sa_kernel::Observer as _;
     let mut last_outcome = None;
     let mut statuses: Vec<(String, String, String)> = vec![];
+    let mut card_checks: Vec<sa_protocol::ResultCardCheck> = vec![];
     for (idx, group) in groups.iter().enumerate() {
         let cmd = &group.command;
         let call_id = format!("observer_check:{idx}");
@@ -1688,7 +1709,7 @@ async fn run_acceptance_checks(
                     ));
                 }
             }
-            return (Some(AcceptanceRun::Cancelled), statuses);
+            return (Some(AcceptanceRun::Cancelled), statuses, card_checks);
         }
         if !approved {
             observer
@@ -1715,6 +1736,7 @@ async fn run_acceptance_checks(
                     command: cmd.clone(),
                 }),
                 statuses,
+                card_checks,
             );
         }
         if let Some(slot) = check_slot {
@@ -1735,7 +1757,7 @@ async fn run_acceptance_checks(
                         ));
                     }
                 }
-                return (Some(AcceptanceRun::Cancelled), statuses);
+                return (Some(AcceptanceRun::Cancelled), statuses, card_checks);
             }
         }
         let mut check_ctx = ToolCtx::new(fence.clone());
@@ -1748,6 +1770,23 @@ async fn run_acceptance_checks(
                 for sid in &group.step_ids {
                     statuses.push((sid.clone(), "passed".to_string(), cmd.clone()));
                 }
+                let (passed, failed) = sa_engine::extract_check_counts(&out, true);
+                let detail = out
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("通过")
+                    .chars()
+                    .take(160)
+                    .collect();
+                card_checks.push(sa_protocol::ResultCardCheck {
+                    command: cmd.clone(),
+                    passed,
+                    failed,
+                    status: "passed".into(),
+                    detail,
+                });
                 last_outcome = Some(crate::observer::CheckOutcome {
                     command: cmd.clone(),
                     exit_code: Some(0),
@@ -1778,6 +1817,23 @@ async fn run_acceptance_checks(
                         ));
                     }
                 }
+                let (passed, failed) = sa_engine::extract_check_counts(&err.0, false);
+                let detail = err
+                    .0
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("失败")
+                    .chars()
+                    .take(160)
+                    .collect();
+                card_checks.push(sa_protocol::ResultCardCheck {
+                    command: cmd.clone(),
+                    passed,
+                    failed,
+                    status: "failed".into(),
+                    detail,
+                });
                 return (
                     Some(AcceptanceRun::Outcome(crate::observer::CheckOutcome {
                         command: cmd.clone(),
@@ -1786,11 +1842,92 @@ async fn run_acceptance_checks(
                         timed_out,
                     })),
                     statuses,
+                    card_checks,
                 );
             }
         }
     }
-    (last_outcome.map(AcceptanceRun::Outcome), statuses)
+    (
+        last_outcome.map(AcceptanceRun::Outcome),
+        statuses,
+        card_checks,
+    )
+}
+
+/// 从执行过程里的 shell 工具调用提取测试/构建/检查类命令的结果（若同一命令多次执行，保留最后一次）。
+fn collect_observed_shell_checks(
+    calls: &[crate::observer::ObservedToolCall],
+    out: &mut Vec<sa_protocol::ResultCardCheck>,
+) {
+    let acceptance_len = out.len();
+    let mut existing: HashMap<String, usize> = out
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.command.clone(), i))
+        .collect();
+    for call in calls {
+        if call.tool != "shell"
+            || !matches!(
+                call.state,
+                sa_protocol::StepState::Ok | sa_protocol::StepState::Error
+            )
+        {
+            continue;
+        }
+        let cmd = call.command.trim();
+        if cmd.is_empty() || !looks_like_check_command(cmd) {
+            continue;
+        }
+        let ok = call.state == sa_protocol::StepState::Ok;
+        let (passed, failed) = sa_engine::extract_check_counts(&call.output, ok);
+        let detail = call
+            .output
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(if ok { "通过" } else { "失败" })
+            .chars()
+            .take(160)
+            .collect();
+        let entry = sa_protocol::ResultCardCheck {
+            command: cmd.to_string(),
+            passed,
+            failed,
+            status: if ok { "passed" } else { "failed" }.into(),
+            detail,
+        };
+        if let Some(&idx) = existing.get(cmd) {
+            // 若客观验收命令列表（前 acceptance_len 项）已有该命令，保留更权威的客观验收结果；
+            // 否则为同一观察命令的多次执行，保留最后一次。
+            if idx >= acceptance_len {
+                out[idx] = entry;
+            }
+        } else {
+            existing.insert(cmd.to_string(), out.len());
+            out.push(entry);
+        }
+    }
+}
+
+fn looks_like_check_command(cmd: &str) -> bool {
+    let low = cmd.to_lowercase();
+    low.contains("cargo test")
+        || low.contains("cargo check")
+        || low.contains("cargo clippy")
+        || low.contains("cargo build")
+        || low.contains("npm test")
+        || low.contains("npm run test")
+        || low.contains("npm run build")
+        || low.contains("npm run typecheck")
+        || low.contains("pnpm test")
+        || low.contains("vitest")
+        || low.contains("jest")
+        || low.contains("pytest")
+        || low.contains("go test")
+        || low.contains("tsc ")
+        || low.ends_with("tsc")
+        || low.contains("eslint")
 }
 
 fn parse_shell_exit_code(output: &str) -> Option<i32> {
@@ -2348,6 +2485,29 @@ impl Orchestrator {
     /// 启动时调用：让上次没做完的任务接着排队。
     pub fn resume_tasks(&self) {
         kick(&self.shared);
+    }
+
+    /// 查看任务独立目录里某个改动文件的 Unified Diff，供结果卡「看修改」和 `sa task diff` 使用。
+    pub async fn task_diff(
+        &self,
+        id: &TaskId,
+        rel_path: &str,
+    ) -> Result<sa_protocol::DeskDiff, OrchestratorError> {
+        let engine = self.shared.engine.clone();
+        let task_id = id.clone();
+        let workdir = db(move || {
+            let _ = engine.get_task(&task_id)?;
+            engine.task_workdir(&task_id)
+        })
+        .await?
+        .ok_or_else(|| {
+            OrchestratorError::Conflict(
+                "这个任务没有保留独立工作目录，暂时无法查看文件 Diff".into(),
+            )
+        })?;
+        workdir::diff_file(&workdir, rel_path)
+            .await
+            .map_err(OrchestratorError::Conflict)
     }
 
     /// 计划发生外部变更后通知调度器：唤醒排队任务以及处于启动准入等待的任务重载最新计划。

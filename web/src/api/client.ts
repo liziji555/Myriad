@@ -41,6 +41,7 @@ import type {
   Link,
   LinkId,
   Pairing,
+  ResultCard,
   RewindReport,
   RewindRequest,
   Routine,
@@ -175,6 +176,11 @@ export const api = {
   taskPlan: (taskId: TaskId) => request<TaskPlan>(taskPath(taskId, "plan")),
   /** 一个任务的全部节点与观察器结论。 */
   taskNodes: (taskId: TaskId) => request<Node[]>(taskPath(taskId, "nodes")),
+  /** 一个任务最新生成的结构化结果卡（01 主控与执行 第 6 节）。 */
+  taskResult: (taskId: TaskId) => request<ResultCard | null>(taskPath(taskId, "result")),
+  /** 查看任务独立目录里某个改动文件的 Unified Diff。 */
+  taskDiff: (taskId: TaskId, path: string) =>
+    request<DeskDiff>(`${taskPath(taskId, "diff")}?path=${encodeURIComponent(path)}`),
   /** 单个节点详情（结论、失败签名、花费等）。 */
   getNode: (nodeId: NodeId) => request<Node>(`/api/nodes/${encodeURIComponent(nodeId)}`),
   /** 让草稿、等回答、卡住的任务继续；任务正在做时只把 `note` 带给它。 */
