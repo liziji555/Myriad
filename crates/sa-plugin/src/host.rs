@@ -1,0 +1,1042 @@
+//! `PluginHost` 宿主核心实现（02 插件协议 第 7、11 节）：
+//!
+//! 统一管理所有插件的安装、锁定（`plugins.lock`）、启用、停用、卸载、能力调用与状态事件广播。
+//! 核心其余层只通过 `PluginHost` 与插件交互；停用或卸载时严格按倒序执行该插件的 `UndoTable`，
+//! 保证其注册的钩子、观察器、工具、界面卡片与纯数据资产全部清零。
+
+use crate::manifest::{copy_plugin_dir, hash_directory, load_lock, load_manifest, save_lock};
+use crate::transport::{default_host_capabilities, HostCallbacks, PluginProcess, ProcessConfig};
+use crate::undo::{DataAssetKind, PluginRegistry, UndoTable};
+use crate::{PluginError, Result};
+use async_trait::async_trait;
+use sa_protocol::plugin::{
+    error_code, is_valid_plugin_name, is_valid_semver, methods, protocol_req_matches, CardKind,
+    CardShowParams, CardShowResult, CardUpdateParams, HookDecision, HookRunParams, HookRunResult,
+    HostConfigGetParams, HostConfigGetResult, HostInfo, HostNotifyParams, LockedPlugin,
+    ObserverJudgeParams, ObserverJudgeResult, PluginCapabilities, PluginManifest, PluginsLock,
+    DEFAULT_HOOK_PRIORITY, DEFAULT_HOOK_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS,
+    HEARTBEAT_INTERVAL_SECS, HEARTBEAT_MAX_MISSES, HEARTBEAT_TIMEOUT_SECS, MAX_HOOK_TIMEOUT_SECS,
+    MAX_MESSAGE_BYTES, PLUGIN_PROTOCOL_MAJOR, PLUGIN_PROTOCOL_MINOR,
+};
+use sa_tools::Tool;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{broadcast, Mutex as AsyncMutex};
+use tokio_util::sync::CancellationToken;
+
+/// 插件运行状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginState {
+    Installed,
+    Running,
+    Disabled,
+    Incompatible,
+    Failed,
+}
+
+/// 对外暴露的单个插件实时状态快照（供 `PluginUpdated` 事件、CLI 与插件页展示）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginStatus {
+    pub name: String,
+    pub version: String,
+    pub state: PluginState,
+    pub capabilities: Vec<String>,
+    pub detail: String,
+}
+
+/// 宿主全局配置。
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    pub host_info: HostInfo,
+    pub locale: String,
+    pub handshake_timeout: Duration,
+    pub heartbeat_interval: Duration,
+    pub heartbeat_timeout: Duration,
+    pub heartbeat_max_misses: u32,
+    pub default_call_timeout: Duration,
+    pub max_message_bytes: usize,
+    pub extra_env: BTreeMap<String, String>,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            host_info: HostInfo {
+                name: "myriad".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+            },
+            locale: "zh-CN".into(),
+            handshake_timeout: Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
+            heartbeat_interval: Duration::from_secs(HEARTBEAT_INTERVAL_SECS),
+            heartbeat_timeout: Duration::from_secs(HEARTBEAT_TIMEOUT_SECS),
+            heartbeat_max_misses: HEARTBEAT_MAX_MISSES,
+            default_call_timeout: Duration::from_secs(DEFAULT_HOOK_TIMEOUT_SECS),
+            max_message_bytes: MAX_MESSAGE_BYTES,
+            extra_env: BTreeMap::new(),
+        }
+    }
+}
+
+struct RunningPlugin {
+    instance_id: u64,
+    active: Arc<AtomicBool>,
+    version: String,
+    manifest: PluginManifest,
+    /// 按能力名映射到实际运行的进程（同 `command` 共享同一 `Arc<PluginProcess>`，符合 02 §6）。
+    processes: BTreeMap<String, Arc<PluginProcess>>,
+    /// 所有不重复进程列表，用于停用时逐一优雅关闭与日志汇总。
+    unique_processes: Vec<Arc<PluginProcess>>,
+    negotiated: PluginCapabilities,
+    undo: Arc<Mutex<UndoTable>>,
+}
+
+struct HostInner {
+    plugins_dir: PathBuf,
+    config: HostConfig,
+    registry: Arc<PluginRegistry>,
+    lifecycle_lock: AsyncMutex<()>,
+    next_instance_id: AtomicU64,
+    running: Mutex<BTreeMap<String, RunningPlugin>>,
+    statuses: Mutex<BTreeMap<String, PluginStatus>>,
+    notifications: Mutex<Vec<(String, HostNotifyParams)>>,
+    events: broadcast::Sender<PluginStatus>,
+}
+
+/// Myriad 插件宿主（02 插件协议 第 11 节）。
+#[derive(Clone)]
+pub struct PluginHost {
+    inner: Arc<HostInner>,
+}
+
+impl PluginHost {
+    pub fn new(plugins_dir: impl Into<PathBuf>, config: HostConfig) -> Self {
+        let (events, _) = broadcast::channel(128);
+        Self {
+            inner: Arc::new(HostInner {
+                plugins_dir: plugins_dir.into(),
+                config,
+                registry: Arc::new(PluginRegistry::new()),
+                lifecycle_lock: AsyncMutex::new(()),
+                next_instance_id: AtomicU64::new(1),
+                running: Mutex::new(BTreeMap::new()),
+                statuses: Mutex::new(BTreeMap::new()),
+                notifications: Mutex::new(Vec::new()),
+                events,
+            }),
+        }
+    }
+
+    pub fn plugins_dir(&self) -> &Path {
+        &self.inner.plugins_dir
+    }
+
+    pub fn registry(&self) -> &Arc<PluginRegistry> {
+        &self.inner.registry
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<PluginStatus> {
+        self.inner.events.subscribe()
+    }
+
+    /// 获取插件通过 `host/notify` 发出的全部通知记录。
+    pub fn notifications(&self) -> Vec<(String, HostNotifyParams)> {
+        self.inner.notifications.lock().unwrap().clone()
+    }
+
+    /// 返回当前已注册的全部插件工具（02 第 11 节 `tools(&self)`）。
+    pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        self.inner.registry.tools()
+    }
+
+    /// 返回所有已知插件的状态列表。
+    pub fn status(&self) -> Vec<PluginStatus> {
+        self.inner
+            .statuses
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// 读取指定运行中插件的 stderr 日志。
+    pub fn logs(&self, name: &str) -> Vec<String> {
+        let running = self.inner.running.lock().unwrap();
+        let Some(entry) = running.get(name) else {
+            return vec![];
+        };
+        entry
+            .unique_processes
+            .iter()
+            .flat_map(|p| p.logs())
+            .collect()
+    }
+
+    /// 从本地目录安装一个插件：校验 `myriad-plugin.toml`、计算 SHA-256、复制到 `<plugins_dir>/<name>/<version>/`、
+    /// 创建共享 `data/` 目录并写入 `plugins.lock`（默认不自动启动，需调用 `enable`）。
+    pub async fn install_dir(&self, source_dir: &Path) -> Result<PluginManifest> {
+        let _guard = self.inner.lifecycle_lock.lock().await;
+        let manifest = load_manifest(source_dir)?;
+        let sha256 = hash_directory(source_dir)?;
+        let plugin_root = self.inner.plugins_dir.join(&manifest.plugin.name);
+        let version_dir = plugin_root.join(&manifest.plugin.version);
+        let data_dir = plugin_root.join("data");
+
+        copy_plugin_dir(source_dir, &version_dir)?;
+        std::fs::create_dir_all(&data_dir)?;
+
+        let mut lock = load_lock(&self.inner.plugins_dir)?;
+        let source_label = format!("path:{}", source_dir.display());
+        if let Some(existing) = lock
+            .plugin
+            .iter_mut()
+            .find(|p| p.name == manifest.plugin.name)
+        {
+            existing.version = manifest.plugin.version.clone();
+            existing.source = source_label;
+            existing.sha256 = sha256;
+        } else {
+            lock.plugin.push(LockedPlugin {
+                name: manifest.plugin.name.clone(),
+                version: manifest.plugin.version.clone(),
+                source: source_label,
+                sha256,
+                enabled: false,
+                config: BTreeMap::new(),
+            });
+        }
+        save_lock(&self.inner.plugins_dir, &lock)?;
+
+        self.set_status(PluginStatus {
+            name: manifest.plugin.name.clone(),
+            version: manifest.plugin.version.clone(),
+            state: PluginState::Installed,
+            capabilities: vec![],
+            detail: "已安装，待启用".into(),
+        });
+
+        Ok(manifest)
+    }
+
+    /// 读取磁盘上的 `plugins.lock` 并加载启用其中标记为 `enabled = true` 的全部插件。
+    pub async fn load(&self) -> Result<Vec<PluginStatus>> {
+        let _guard = self.inner.lifecycle_lock.lock().await;
+        let lock = load_lock(&self.inner.plugins_dir)?;
+        Ok(self.load_lock_locked(&lock).await)
+    }
+
+    /// 按给定的 `PluginsLock` 批量加载插件（单个插件失败不影响其他插件与宿主稳定性）。
+    pub async fn load_lock(&self, lock: &PluginsLock) -> Vec<PluginStatus> {
+        let _guard = self.inner.lifecycle_lock.lock().await;
+        self.load_lock_locked(lock).await
+    }
+
+    async fn load_lock_locked(&self, lock: &PluginsLock) -> Vec<PluginStatus> {
+        let mut results = Vec::new();
+        for item in &lock.plugin {
+            if !item.enabled {
+                let st = PluginStatus {
+                    name: item.name.clone(),
+                    version: item.version.clone(),
+                    state: PluginState::Disabled,
+                    capabilities: vec![],
+                    detail: "已停用".into(),
+                };
+                self.set_status(st.clone());
+                results.push(st);
+                continue;
+            }
+            match self
+                .enable_inner(&item.name, Some(&item.version), false)
+                .await
+            {
+                Ok(st) => results.push(st),
+                Err(err) => {
+                    let st = self
+                        .inner
+                        .statuses
+                        .lock()
+                        .unwrap()
+                        .get(&item.name)
+                        .cloned()
+                        .unwrap_or(PluginStatus {
+                            name: item.name.clone(),
+                            version: item.version.clone(),
+                            state: PluginState::Failed,
+                            capabilities: vec![],
+                            detail: err.to_string(),
+                        });
+                    results.push(st);
+                }
+            }
+        }
+        results
+    }
+
+    /// 启用并启动已安装的插件，完成握手协商并登记撤销表；同时将 `plugins.lock` 更新为 `enabled = true`。
+    pub async fn enable(&self, name: &str, version: Option<&str>) -> Result<PluginStatus> {
+        let _guard = self.inner.lifecycle_lock.lock().await;
+        self.enable_inner(name, version, true).await
+    }
+
+    async fn enable_inner(
+        &self,
+        name: &str,
+        version: Option<&str>,
+        persist_lock: bool,
+    ) -> Result<PluginStatus> {
+        if !is_valid_plugin_name(name) {
+            return Err(PluginError::InvalidManifest(format!(
+                "非法插件名称「{name}」"
+            )));
+        }
+        // 已运行则先干净停用，支持热切换版本。
+        if self.inner.running.lock().unwrap().contains_key(name) {
+            self.disable_inner(name, false).await?;
+        }
+
+        let lock = load_lock(&self.inner.plugins_dir)?;
+        let locked = lock.plugin.iter().find(|p| p.name == name);
+        let ver = version
+            .map(str::to_string)
+            .or_else(|| locked.map(|p| p.version.clone()))
+            .ok_or_else(|| PluginError::NotFound(name.to_string()))?;
+        if !is_valid_semver(&ver) {
+            return Err(PluginError::InvalidManifest(format!(
+                "非法插件版本号「{ver}」"
+            )));
+        }
+
+        let plugin_dir = self.inner.plugins_dir.join(name).join(&ver);
+        if !plugin_dir.is_dir() {
+            return Err(PluginError::NotFound(format!(
+                "{name}@{ver}（目录不存在：{}）",
+                plugin_dir.display()
+            )));
+        }
+        if let Some(item) = locked {
+            if item.version == ver && !item.sha256.is_empty() {
+                let actual = hash_directory(&plugin_dir)?;
+                if actual != item.sha256 {
+                    let reason = format!(
+                        "插件「{name}@{ver}」SHA-256 校验失败：期望 {}，实际 {actual}",
+                        item.sha256
+                    );
+                    self.set_status(PluginStatus {
+                        name: name.to_string(),
+                        version: ver,
+                        state: PluginState::Failed,
+                        capabilities: vec![],
+                        detail: reason.clone(),
+                    });
+                    return Err(PluginError::InvalidManifest(reason));
+                }
+            }
+        }
+        let data_dir = self.inner.plugins_dir.join(name).join("data");
+
+        let manifest = load_manifest(&plugin_dir)?;
+        if manifest.plugin.name != name {
+            return Err(PluginError::InvalidManifest(format!(
+                "目录插件名「{name}」与清单 plugin.name「{}」不一致",
+                manifest.plugin.name
+            )));
+        }
+
+        // 检查 requires.protocol 兼容性（02 第 6 节）
+        if !protocol_req_matches(
+            &manifest.requires.protocol,
+            PLUGIN_PROTOCOL_MAJOR,
+            PLUGIN_PROTOCOL_MINOR,
+        ) {
+            let reason = format!(
+                "插件要求协议「{}」，当前宿主为 {}.{}",
+                manifest.requires.protocol, PLUGIN_PROTOCOL_MAJOR, PLUGIN_PROTOCOL_MINOR
+            );
+            self.set_status(PluginStatus {
+                name: name.to_string(),
+                version: ver,
+                state: PluginState::Incompatible,
+                capabilities: vec![],
+                detail: reason.clone(),
+            });
+            return Err(PluginError::Incompatible(reason));
+        }
+
+        let plugin_cfg = locked.map(|p| p.config.clone()).unwrap_or_default();
+        let instance_id = self.inner.next_instance_id.fetch_add(1, Ordering::Relaxed);
+        let active = Arc::new(AtomicBool::new(true));
+        let undo = Arc::new(Mutex::new(UndoTable::default()));
+
+        // 1. 注册纯数据资产（skills / prompts / strategies），不需要进程
+        {
+            let mut u = undo.lock().unwrap();
+            for (kind, rel) in [
+                (DataAssetKind::Skills, manifest.provides.skills.as_deref()),
+                (DataAssetKind::Prompts, manifest.provides.prompts.as_deref()),
+                (
+                    DataAssetKind::Strategies,
+                    manifest.provides.strategies.as_deref(),
+                ),
+            ] {
+                if let Some(rel_path) = rel {
+                    let abs = plugin_dir.join(rel_path);
+                    self.inner
+                        .registry
+                        .register_data_asset(name, kind, abs, &mut u);
+                }
+            }
+        }
+
+        // 2. 收集进程型能力入口并按相同 command 去重（02 第 6 节：同 command 共享同一子进程）
+        let mut cap_commands: Vec<(&'static str, Vec<String>)> = Vec::new();
+        if let Some(ep) = &manifest.provides.hooks {
+            if let Some(cmd) = &ep.command {
+                cap_commands.push(("hook", cmd.clone()));
+            }
+        }
+        if let Some(ep) = &manifest.provides.observer {
+            if let Some(cmd) = &ep.command {
+                cap_commands.push(("observer", cmd.clone()));
+            }
+        }
+        if let Some(ep) = &manifest.provides.channel {
+            if let Some(cmd) = &ep.command {
+                cap_commands.push(("channel", cmd.clone()));
+            }
+        }
+        if let Some(ep) = &manifest.provides.model {
+            if let Some(cmd) = &ep.command {
+                cap_commands.push(("model", cmd.clone()));
+            }
+        }
+        if let Some(ep) = &manifest.provides.memory {
+            if let Some(cmd) = &ep.command {
+                cap_commands.push(("memory", cmd.clone()));
+            }
+        }
+
+        let callbacks: Arc<dyn HostCallbacks> = Arc::new(HostCallbackBridge {
+            inner: self.inner.clone(),
+            instance_id,
+            active: active.clone(),
+            plugin_name: name.to_string(),
+            plugin_version: ver.clone(),
+            plugin_config: plugin_cfg.clone(),
+            undo: undo.clone(),
+        });
+
+        let mut by_cmd: BTreeMap<Vec<String>, Arc<PluginProcess>> = BTreeMap::new();
+        let mut processes: BTreeMap<String, Arc<PluginProcess>> = BTreeMap::new();
+        let mut unique_processes: Vec<Arc<PluginProcess>> = Vec::new();
+        let mut negotiated = PluginCapabilities::default();
+
+        for (cap_name, cmd) in cap_commands {
+            let proc = if let Some(existing) = by_cmd.get(&cmd) {
+                existing.clone()
+            } else {
+                let proc_cfg = ProcessConfig {
+                    host_info: self.inner.config.host_info.clone(),
+                    host_capabilities: default_host_capabilities(manifest.permissions.trace.read),
+                    locale: self.inner.config.locale.clone(),
+                    handshake_timeout: self.inner.config.handshake_timeout,
+                    heartbeat_interval: self.inner.config.heartbeat_interval,
+                    heartbeat_timeout: self.inner.config.heartbeat_timeout,
+                    heartbeat_max_misses: self.inner.config.heartbeat_max_misses,
+                    max_message_bytes: self.inner.config.max_message_bytes,
+                    extra_env: self.inner.config.extra_env.clone(),
+                };
+                match PluginProcess::spawn_and_handshake(
+                    &plugin_dir,
+                    &data_dir,
+                    &cmd,
+                    &manifest,
+                    plugin_cfg.clone(),
+                    proc_cfg,
+                    callbacks.clone(),
+                )
+                .await
+                {
+                    Ok(p) => {
+                        by_cmd.insert(cmd, p.clone());
+                        unique_processes.push(p.clone());
+                        p
+                    }
+                    Err(err) => {
+                        // 启动或握手失败：在撤销表锁内先置 active=false 再倒序回滚，并关闭已启动进程，确保零残留。
+                        {
+                            let mut u = undo.lock().unwrap();
+                            active.store(false, Ordering::SeqCst);
+                            u.unwind(&self.inner.registry);
+                        }
+                        for p in &unique_processes {
+                            p.shutdown().await;
+                        }
+                        let state = match &err {
+                            PluginError::Incompatible(_) => PluginState::Incompatible,
+                            _ => PluginState::Failed,
+                        };
+                        self.set_status(PluginStatus {
+                            name: name.to_string(),
+                            version: ver,
+                            state,
+                            capabilities: vec![],
+                            detail: err.to_string(),
+                        });
+                        return Err(err);
+                    }
+                }
+            };
+
+            // 合并协商后的能力（仅认双方都声明的能力）
+            let caps = &proc.initialize_result().capabilities;
+            if cap_name == "hook" {
+                if let Some(h) = &caps.hook {
+                    negotiated.hook = Some(h.clone());
+                }
+            } else if cap_name == "observer" && caps.observer.is_some() {
+                negotiated.observer = caps.observer.clone();
+            } else if cap_name == "channel" && caps.channel.is_some() {
+                negotiated.channel = caps.channel.clone();
+            } else if cap_name == "model" && caps.model.is_some() {
+                negotiated.model = caps.model.clone();
+            } else if cap_name == "memory" && caps.memory.is_some() {
+                negotiated.memory = caps.memory.clone();
+            }
+            processes.insert(cap_name.to_string(), proc);
+        }
+
+        // 3. 将协商通过的能力注册进全局注册表与该插件撤销表
+        let mut cap_labels = Vec::new();
+        {
+            let mut u = undo.lock().unwrap();
+            if let Some(hook_cap) = &negotiated.hook {
+                let manifest_hook = manifest.provides.hooks.as_ref();
+                let priority = manifest_hook
+                    .and_then(|h| h.priority)
+                    .unwrap_or(DEFAULT_HOOK_PRIORITY);
+                let events = if !hook_cap.events.is_empty() {
+                    hook_cap.events.clone()
+                } else {
+                    manifest_hook.map(|h| h.events.clone()).unwrap_or_default()
+                };
+                self.inner
+                    .registry
+                    .register_hook(name, events, priority, &mut u);
+                cap_labels.push("hook".to_string());
+            }
+            if negotiated.observer.is_some() {
+                self.inner.registry.register_observer(name, &mut u);
+                cap_labels.push("observer".to_string());
+            }
+            if negotiated.channel.is_some() {
+                cap_labels.push("channel".to_string());
+            }
+            if negotiated.model.is_some() {
+                cap_labels.push("model".to_string());
+            }
+            if negotiated.memory.is_some() {
+                cap_labels.push("memory".to_string());
+            }
+            if manifest.provides.skills.is_some() {
+                cap_labels.push("skills".to_string());
+            }
+            if manifest.provides.prompts.is_some() {
+                cap_labels.push("prompts".to_string());
+            }
+            if manifest.provides.strategies.is_some() {
+                cap_labels.push("strategies".to_string());
+            }
+        }
+
+        {
+            let mut running = self.inner.running.lock().unwrap();
+            running.insert(
+                name.to_string(),
+                RunningPlugin {
+                    instance_id,
+                    active,
+                    version: ver.clone(),
+                    manifest,
+                    processes,
+                    unique_processes,
+                    negotiated,
+                    undo,
+                },
+            );
+        }
+
+        if persist_lock {
+            let mut lock = load_lock(&self.inner.plugins_dir)?;
+            if let Some(entry) = lock.plugin.iter_mut().find(|p| p.name == name) {
+                entry.version = ver.clone();
+                entry.enabled = true;
+                save_lock(&self.inner.plugins_dir, &lock)?;
+            }
+        }
+
+        let st = PluginStatus {
+            name: name.to_string(),
+            version: ver,
+            state: PluginState::Running,
+            capabilities: cap_labels,
+            detail: "运行中".into(),
+        };
+        self.set_status(st.clone());
+        Ok(st)
+    }
+
+    /// 停用插件：按 LIFO 倒序执行撤销表（彻底撤销该插件注册的钩子、观察器、工具、卡片和数据资产），
+    /// 并优雅关闭其子进程（`shutdown` → `exit` → 回收进程树）。
+    pub async fn disable(&self, name: &str) -> Result<()> {
+        let _guard = self.inner.lifecycle_lock.lock().await;
+        self.disable_inner(name, true).await
+    }
+
+    async fn disable_inner(&self, name: &str, persist_lock: bool) -> Result<()> {
+        if !is_valid_plugin_name(name) {
+            return Err(PluginError::InvalidManifest(format!(
+                "非法插件名称「{name}」"
+            )));
+        }
+        let removed = {
+            let mut running = self.inner.running.lock().unwrap();
+            running.remove(name).inspect(|entry| {
+                entry.active.store(false, Ordering::SeqCst);
+            })
+        };
+        let version = if let Some(entry) = removed {
+            {
+                let mut u = entry.undo.lock().unwrap();
+                u.unwind(&self.inner.registry);
+            }
+            for proc in &entry.unique_processes {
+                proc.shutdown().await;
+            }
+            Some(entry.version)
+        } else {
+            None
+        };
+
+        if persist_lock {
+            let mut lock = load_lock(&self.inner.plugins_dir)?;
+            if let Some(item) = lock.plugin.iter_mut().find(|p| p.name == name) {
+                item.enabled = false;
+                let ver = item.version.clone();
+                save_lock(&self.inner.plugins_dir, &lock)?;
+                self.set_status(PluginStatus {
+                    name: name.to_string(),
+                    version: version.unwrap_or(ver),
+                    state: PluginState::Disabled,
+                    capabilities: vec![],
+                    detail: "已停用".into(),
+                });
+                return Ok(());
+            }
+        }
+
+        if let Some(ver) = version {
+            self.set_status(PluginStatus {
+                name: name.to_string(),
+                version: ver,
+                state: PluginState::Disabled,
+                capabilities: vec![],
+                detail: "已停用".into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 卸载插件：先停用并撤销全部注册资源，再从 `plugins.lock` 删除，清理版本目录（`purge_data` 控制是否同时删除 `data/`）。
+    pub async fn remove(&self, name: &str, purge_data: bool) -> Result<()> {
+        let _guard = self.inner.lifecycle_lock.lock().await;
+        if !is_valid_plugin_name(name) {
+            return Err(PluginError::InvalidManifest(format!(
+                "非法插件名称「{name}」"
+            )));
+        }
+        self.disable_inner(name, false).await?;
+
+        let mut lock = load_lock(&self.inner.plugins_dir)?;
+        let before = lock.plugin.len();
+        lock.plugin.retain(|p| p.name != name);
+        let plugin_root = self.inner.plugins_dir.join(name);
+        if before == lock.plugin.len() && !plugin_root.exists() {
+            return Err(PluginError::NotFound(name.to_string()));
+        }
+        save_lock(&self.inner.plugins_dir, &lock)?;
+
+        if plugin_root.exists() {
+            if purge_data {
+                std::fs::remove_dir_all(&plugin_root)?;
+            } else {
+                for entry in std::fs::read_dir(&plugin_root)? {
+                    let entry = entry?;
+                    if entry.file_name() == "data" {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if path.is_dir() {
+                        std::fs::remove_dir_all(&path)?;
+                    } else {
+                        std::fs::remove_file(&path)?;
+                    }
+                }
+            }
+        }
+
+        self.inner.statuses.lock().unwrap().remove(name);
+        Ok(())
+    }
+
+    /// 优雅关闭宿主内全部运行中的插件（核心退出时调用）。
+    pub async fn shutdown_all(&self) {
+        let _guard = self.inner.lifecycle_lock.lock().await;
+        let names: Vec<String> = self.inner.running.lock().unwrap().keys().cloned().collect();
+        for name in names {
+            let _ = self.disable_inner(&name, false).await;
+        }
+    }
+
+    /// 按 `priority` 顺序执行订阅了该事件的全部钩子插件（02 第 4.1 节）：
+    /// 任一返回 `block` 立即拦截；超时按 `allow` 处理；多条 `annotate` 合并消息。
+    pub async fn run_hooks(
+        &self,
+        params: HookRunParams,
+        cancel: CancellationToken,
+    ) -> Result<HookRunResult> {
+        let hooks = self.inner.registry.hooks_for_event(params.event);
+        let mut annotations: Vec<String> = Vec::new();
+        for hook in hooks {
+            let proc = {
+                let running = self.inner.running.lock().unwrap();
+                running
+                    .get(&hook.plugin_name)
+                    .and_then(|r| r.processes.get("hook"))
+                    .cloned()
+            };
+            let Some(proc) = proc else {
+                continue;
+            };
+            let timeout = self.hook_timeout_for(&hook.plugin_name);
+            let res = proc
+                .call(
+                    methods::HOOK_RUN,
+                    serde_json::to_value(&params).unwrap(),
+                    timeout,
+                    cancel.clone(),
+                )
+                .await;
+            match res {
+                Ok(val) => match serde_json::from_value::<HookRunResult>(val) {
+                    Ok(out) => match out.decision {
+                        HookDecision::Block => return Ok(out),
+                        HookDecision::Annotate => {
+                            if let Some(msg) = out.message {
+                                if !msg.trim().is_empty() {
+                                    annotations.push(msg);
+                                }
+                            }
+                        }
+                        HookDecision::Allow | HookDecision::Other => {
+                            if let Some(msg) = out.message {
+                                if !msg.trim().is_empty() {
+                                    annotations.push(msg);
+                                }
+                            }
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(plugin = %hook.plugin_name, "钩子返回值不合法，按 allow 放行：{err}");
+                    }
+                },
+                Err(PluginError::Cancelled(msg)) => return Err(PluginError::Cancelled(msg)),
+                Err(PluginError::Timeout(msg)) => {
+                    tracing::warn!(plugin = %hook.plugin_name, "钩子超时，按 allow 放行：{msg}");
+                }
+                Err(err) => {
+                    tracing::warn!(plugin = %hook.plugin_name, "钩子执行失败，按 allow 放行：{err}");
+                }
+            }
+        }
+        if annotations.is_empty() {
+            Ok(HookRunResult {
+                decision: HookDecision::Allow,
+                message: None,
+            })
+        } else {
+            Ok(HookRunResult {
+                decision: HookDecision::Annotate,
+                message: Some(annotations.join("\n")),
+            })
+        }
+    }
+
+    /// 调用所有已注册的观察器插件对节点给出评审意见（02 第 4.2、11 节）。
+    pub async fn judge(
+        &self,
+        params: ObserverJudgeParams,
+        cancel: CancellationToken,
+    ) -> Vec<(String, ObserverJudgeResult)> {
+        let observers = self.inner.registry.observers();
+        let mut results = Vec::new();
+        for obs in observers {
+            let proc = {
+                let running = self.inner.running.lock().unwrap();
+                running
+                    .get(&obs.plugin_name)
+                    .and_then(|r| r.processes.get("observer"))
+                    .cloned()
+            };
+            let Some(proc) = proc else {
+                continue;
+            };
+            let timeout = self.call_timeout_for(&obs.plugin_name);
+            match proc
+                .call(
+                    methods::OBSERVER_JUDGE,
+                    serde_json::to_value(&params).unwrap(),
+                    timeout,
+                    cancel.clone(),
+                )
+                .await
+            {
+                Ok(val) => match serde_json::from_value::<ObserverJudgeResult>(val) {
+                    Ok(mut judgement) => {
+                        // 02 第 4.2 节硬规则：若客观结论为 failure，插件给 success 无效。
+                        if params.objective.verdict == sa_protocol::plugin::ObserverVerdict::Failure
+                            && judgement.verdict == sa_protocol::plugin::ObserverVerdict::Success
+                        {
+                            judgement.verdict = sa_protocol::plugin::ObserverVerdict::Failure;
+                        }
+                        results.push((obs.plugin_name, judgement));
+                    }
+                    Err(err) => {
+                        tracing::warn!(plugin = %obs.plugin_name, "观察器返回不合法，已忽略：{err}");
+                    }
+                },
+                Err(err) => {
+                    tracing::warn!(plugin = %obs.plugin_name, "观察器调用失败，已忽略：{err}");
+                }
+            }
+        }
+        results
+    }
+
+    /// 直接调用指定插件某能力的任意协议方法（供测试及上层适配器复用）。
+    pub async fn call_plugin(
+        &self,
+        name: &str,
+        capability: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> Result<Value> {
+        let proc = {
+            let running = self.inner.running.lock().unwrap();
+            let entry = running
+                .get(name)
+                .ok_or_else(|| PluginError::NotFound(format!("插件「{name}」未运行")))?;
+            entry.processes.get(capability).cloned().ok_or_else(|| {
+                PluginError::Incompatible(format!("插件「{name}」未提供 {capability} 能力"))
+            })?
+        };
+        proc.call(method, params, timeout, cancel).await
+    }
+
+    /// 主动对运行中插件发一次心跳 `ping`。
+    pub async fn ping_plugin(&self, name: &str, timeout: Duration) -> Result<()> {
+        let proc = {
+            let running = self.inner.running.lock().unwrap();
+            running
+                .get(name)
+                .and_then(|r| r.unique_processes.first().cloned())
+                .ok_or_else(|| PluginError::NotFound(format!("插件「{name}」未运行")))?
+        };
+        proc.ping(timeout).await
+    }
+
+    fn hook_timeout_for(&self, name: &str) -> Duration {
+        let running = self.inner.running.lock().unwrap();
+        let secs = running
+            .get(name)
+            .and_then(|r| r.manifest.limits.timeout_secs)
+            .map(u64::from)
+            .unwrap_or(self.inner.config.default_call_timeout.as_secs().max(1))
+            .clamp(1, MAX_HOOK_TIMEOUT_SECS);
+        Duration::from_secs(secs)
+    }
+
+    fn call_timeout_for(&self, name: &str) -> Duration {
+        let running = self.inner.running.lock().unwrap();
+        let secs = running
+            .get(name)
+            .and_then(|r| r.manifest.limits.timeout_secs)
+            .map(u64::from)
+            .unwrap_or(self.inner.config.default_call_timeout.as_secs().max(1));
+        Duration::from_secs(secs)
+    }
+
+    fn set_status(&self, status: PluginStatus) {
+        self.inner
+            .statuses
+            .lock()
+            .unwrap()
+            .insert(status.name.clone(), status.clone());
+        let _ = self.inner.events.send(status);
+    }
+
+    /// 查询运行中插件已协商的能力（便于调试与测试断言）。
+    pub fn negotiated_capabilities(&self, name: &str) -> Option<PluginCapabilities> {
+        self.inner
+            .running
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(|r| r.negotiated.clone())
+    }
+}
+
+struct HostCallbackBridge {
+    inner: Arc<HostInner>,
+    instance_id: u64,
+    active: Arc<AtomicBool>,
+    plugin_name: String,
+    plugin_version: String,
+    plugin_config: BTreeMap<String, Value>,
+    undo: Arc<Mutex<UndoTable>>,
+}
+
+#[async_trait]
+impl HostCallbacks for HostCallbackBridge {
+    async fn notify(
+        &self,
+        plugin: &str,
+        params: HostNotifyParams,
+    ) -> std::result::Result<(), sa_protocol::plugin::JsonRpcError> {
+        if !self.active.load(Ordering::SeqCst) {
+            return Err(sa_protocol::plugin::JsonRpcError {
+                code: error_code::SHUTTING_DOWN,
+                message: "插件已停用或正在关闭".into(),
+                data: None,
+            });
+        }
+        self.inner
+            .notifications
+            .lock()
+            .unwrap()
+            .push((plugin.to_string(), params));
+        Ok(())
+    }
+
+    async fn config_get(
+        &self,
+        _plugin: &str,
+        params: HostConfigGetParams,
+    ) -> std::result::Result<HostConfigGetResult, sa_protocol::plugin::JsonRpcError> {
+        let config = match params.key {
+            Some(k) => self
+                .plugin_config
+                .get(&k)
+                .map(|v| BTreeMap::from([(k, v.clone())]))
+                .unwrap_or_default(),
+            None => self.plugin_config.clone(),
+        };
+        Ok(HostConfigGetResult { config })
+    }
+
+    async fn card_show(
+        &self,
+        plugin: &str,
+        params: CardShowParams,
+    ) -> std::result::Result<CardShowResult, sa_protocol::plugin::JsonRpcError> {
+        if params.kind == CardKind::Other {
+            return Err(sa_protocol::plugin::JsonRpcError {
+                code: error_code::INVALID_PARAMS,
+                message: "不支持的卡片类型".into(),
+                data: None,
+            });
+        }
+        let mut undo = self.undo.lock().unwrap();
+        if !self.active.load(Ordering::SeqCst) {
+            return Err(sa_protocol::plugin::JsonRpcError {
+                code: error_code::SHUTTING_DOWN,
+                message: "插件已停用或正在关闭，禁止注册新卡片".into(),
+                data: None,
+            });
+        }
+        let card = self.inner.registry.register_card(
+            plugin,
+            params.room,
+            params.kind,
+            params.title,
+            params.data,
+            &mut undo,
+        );
+        Ok(CardShowResult { card: card.id })
+    }
+
+    async fn card_update(
+        &self,
+        plugin: &str,
+        params: CardUpdateParams,
+    ) -> std::result::Result<(), sa_protocol::plugin::JsonRpcError> {
+        if !self.active.load(Ordering::SeqCst) {
+            return Err(sa_protocol::plugin::JsonRpcError {
+                code: error_code::SHUTTING_DOWN,
+                message: "插件已停用或正在关闭".into(),
+                data: None,
+            });
+        }
+        if self
+            .inner
+            .registry
+            .update_card(plugin, &params.card, params.data)
+        {
+            Ok(())
+        } else {
+            Err(sa_protocol::plugin::JsonRpcError {
+                code: error_code::INVALID_PARAMS,
+                message: format!("未找到属于当前插件的卡片「{}」", params.card),
+                data: None,
+            })
+        }
+    }
+
+    async fn on_unhealthy(&self, plugin: &str, reason: String) {
+        let still_current = {
+            let running = self.inner.running.lock().unwrap();
+            if !self.active.load(Ordering::SeqCst) {
+                false
+            } else {
+                match running.get(plugin) {
+                    Some(entry) => entry.instance_id == self.instance_id,
+                    None => true,
+                }
+            }
+        };
+        if !still_current {
+            return;
+        }
+        let status = PluginStatus {
+            name: self.plugin_name.clone(),
+            version: self.plugin_version.clone(),
+            state: PluginState::Failed,
+            capabilities: vec![],
+            detail: reason,
+        };
+        self.inner
+            .statuses
+            .lock()
+            .unwrap()
+            .insert(status.name.clone(), status.clone());
+        let _ = self.inner.events.send(status);
+    }
+}

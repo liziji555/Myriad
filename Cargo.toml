@@ -16,6 +16,7 @@ sa-server = { path = "crates/sa-server" }
 sa-llm = { path = "crates/sa-llm" }
 sa-tools = { path = "crates/sa-tools" }
 sa-kernel = { path = "crates/sa-kernel" }
+sa-plugin = { path = "crates/sa-plugin" }
 sa-orchestrator = { path = "crates/sa-orchestrator" }
 sa-adapters = { path = "crates/sa-adapters" }
 

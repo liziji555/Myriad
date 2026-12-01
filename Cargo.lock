@@ -2074,6 +2074,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "sa-plugin"
+version = "1.1.1"
+dependencies = [
+ "async-trait",
+ "hex",
+ "sa-protocol",
+ "sa-tools",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "sa-protocol"
 version = "1.1.1"
 dependencies = [
