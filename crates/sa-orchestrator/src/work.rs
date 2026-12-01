@@ -1457,12 +1457,11 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     };
 
     if let Some((nid, finish)) = node_finish.as_mut() {
-        if !cancel.is_cancelled()
-            && !shared
-                .plugins
-                .registry()
-                .hooks_for_event(sa_protocol::plugin::HookEvent::NodeEnd)
-                .is_empty()
+        if !shared
+            .plugins
+            .registry()
+            .hooks_for_event(sa_protocol::plugin::HookEvent::NodeEnd)
+            .is_empty()
         {
             let params = sa_protocol::plugin::HookRunParams {
                 event: sa_protocol::plugin::HookEvent::NodeEnd,
@@ -1478,57 +1477,91 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     "note": finish.verdict_note,
                 })),
             };
-            let hook_outcome = shared
-                .plugins
-                .run_hooks_with_workdir(params, Some(fence.root()), cancel.clone())
-                .await;
-            if cancel.is_cancelled()
-                || shared.works.stopped.lock().unwrap().contains(&task.id)
-                || shared.works.halted.lock().unwrap().contains_key(&task.id)
-            {
-                reconcile_late_cancel(shared, &task.id, &mut stopped, &mut outcome, Some(finish));
+            let already_cancelled = cancel.is_cancelled()
+                || matches!(outcome.state, RunState::Cancelled | RunState::Interrupted);
+            if already_cancelled {
+                // 节点在派发 node_end 前已处于取消/中断态：用受限的 shutdown 子令牌补发一次终态通知，
+                // 让订阅清理逻辑收到 Cancelled/Interrupted 状态，并忽略任何试图改写已取消结果的决策。
+                if !shared.shutdown.is_cancelled() {
+                    let notify_token = shared.shutdown.child_token();
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        shared.plugins.run_hooks_with_workdir(
+                            params,
+                            Some(fence.root()),
+                            notify_token.clone(),
+                        ),
+                    )
+                    .await;
+                    notify_token.cancel();
+                }
             } else {
-                match hook_outcome {
-                    Ok(hook_res) => {
-                        let msg = hook_res
-                            .message
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty());
-                        match hook_res.decision {
-                            sa_protocol::plugin::HookDecision::Allow
-                            | sa_protocol::plugin::HookDecision::Other => {}
-                            sa_protocol::plugin::HookDecision::Annotate => {
-                                if let Some(note) = msg {
+                let hook_outcome = shared
+                    .plugins
+                    .run_hooks_with_workdir(params, Some(fence.root()), cancel.clone())
+                    .await;
+                if cancel.is_cancelled()
+                    || shared.works.stopped.lock().unwrap().contains(&task.id)
+                    || shared.works.halted.lock().unwrap().contains_key(&task.id)
+                {
+                    reconcile_late_cancel(
+                        shared,
+                        &task.id,
+                        &mut stopped,
+                        &mut outcome,
+                        Some(finish),
+                    );
+                } else {
+                    match hook_outcome {
+                        Ok(hook_res) => {
+                            let msg = hook_res
+                                .message
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            match hook_res.decision {
+                                sa_protocol::plugin::HookDecision::Allow
+                                | sa_protocol::plugin::HookDecision::Other => {}
+                                sa_protocol::plugin::HookDecision::Annotate => {
+                                    if let Some(note) = msg {
+                                        if !finish.verdict_note.is_empty() {
+                                            finish.verdict_note.push('\n');
+                                        }
+                                        finish.verdict_note.push_str(&format!("[钩子附注] {note}"));
+                                    }
+                                }
+                                sa_protocol::plugin::HookDecision::Block => {
+                                    let reason = msg.unwrap_or("node_end 钩子要求继续补充检查");
+                                    let line =
+                                        format!("{} {reason}", sa_engine::NODE_END_VETO_PREFIX);
                                     if !finish.verdict_note.is_empty() {
                                         finish.verdict_note.push('\n');
                                     }
-                                    finish.verdict_note.push_str(&format!("[钩子附注] {note}"));
-                                }
-                            }
-                            sa_protocol::plugin::HookDecision::Block => {
-                                let reason = msg.unwrap_or("node_end 钩子要求继续补充检查");
-                                let line = format!("[node_end 钩子要求继续] {reason}");
-                                if !finish.verdict_note.is_empty() {
-                                    finish.verdict_note.push('\n');
-                                }
-                                finish.verdict_note.push_str(&line);
-                                if outcome.state == RunState::Succeeded
-                                    || outcome.task_state == Some(TaskState::Review)
-                                {
-                                    outcome.state = RunState::Failed;
-                                    outcome.report = None;
-                                    outcome.error = Some(line.clone());
-                                    outcome.task_state = Some(TaskState::Blocked);
-                                    outcome.note = line;
-                                    finish.state = sa_protocol::NodeState::Failed;
-                                    finish.verdict = sa_protocol::NodeVerdict::Failure;
+                                    finish.verdict_note.push_str(&line);
+                                    if outcome.task_state == Some(TaskState::Waiting) {
+                                        // Worker 通过 needs_input 向用户提问：保留 Waiting 与原问题，
+                                        // 同时附上钩子反馈让用户一并看到，不抹掉提问也不误入失败重试分支。
+                                        if let Some(report) = outcome.report.as_mut() {
+                                            if !report.summary.is_empty() {
+                                                report.summary.push_str("\n\n");
+                                            }
+                                            report.summary.push_str(&line);
+                                        }
+                                    } else if outcome.task_state == Some(TaskState::Review) {
+                                        outcome.state = RunState::Failed;
+                                        outcome.report = None;
+                                        outcome.error = Some(line.clone());
+                                        outcome.task_state = Some(TaskState::Blocked);
+                                        outcome.note = line;
+                                        finish.state = sa_protocol::NodeState::Failed;
+                                        finish.verdict = sa_protocol::NodeVerdict::Failure;
+                                    }
                                 }
                             }
                         }
-                    }
-                    Err(err) => {
-                        tracing::warn!(task = %task.id, "node_end 钩子出错（放行主流程）：{err}");
+                        Err(err) => {
+                            tracing::warn!(task = %task.id, "node_end 钩子出错（放行主流程）：{err}");
+                        }
                     }
                 }
             }
@@ -1700,7 +1733,7 @@ fn reconcile_late_cancel(
         outcome.note = note.clone();
         if let Some(finish) = node_finish {
             finish.state = sa_protocol::NodeState::Interrupted;
-            finish.verdict = sa_protocol::NodeVerdict::Failure;
+            finish.verdict = sa_protocol::NodeVerdict::Partial;
             finish.verdict_note = note;
         }
     }

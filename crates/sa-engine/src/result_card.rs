@@ -27,6 +27,9 @@ use std::collections::HashMap;
 /// 默认货币标签（未配置时按 CNY 展示）。
 pub const DEFAULT_CURRENCY: &str = "CNY";
 
+/// `node_end` 钩子要求继续时写入节点结论的标准前缀，用于交付门禁识别尚未解除的拦截。
+pub const NODE_END_VETO_PREFIX: &str = "[node_end 钩子要求继续]";
+
 /// 从单次检查输出里尽可能提取 `(passed, failed)` 计数（支持 `cargo test` 多 target 累加、
 /// `vitest`/`jest`（忽略 `Test Files` / `Test Suites` 汇总行以免重复累加）、`pytest` 等常见输出）；
 /// 提取不到时按检查成败兜底返回 `(1, 0)` 或 `(0, 1)`。
@@ -544,6 +547,24 @@ impl Engine {
                                 step.id
                             ))));
                         }
+                    }
+                }
+            }
+
+            // node_end 钩子拦截门禁：若任务尚未进入 Review 且最近已结束节点被 node_end 钩子拦截要求继续，
+            // 则在后续新节点通过清除拦截之前，禁止通过 deliver 手动绕过直接进入 Review。
+            if task.state != TaskState::Review {
+                let task_nodes = nodes::list_for_task(tx, &task.id)?;
+                if let Some(latest_finished) =
+                    task_nodes.iter().rev().find(|n| n.state.is_finished())
+                {
+                    if latest_finished.verdict == Some(sa_protocol::NodeVerdict::Failure)
+                        && latest_finished.verdict_note.contains(NODE_END_VETO_PREFIX)
+                    {
+                        return Ok(Err(EngineError::Invalid(format!(
+                            "最近节点（{}）被 node_end 钩子拦截要求继续，请先完成补充检查并通过新节点后再交付：{}",
+                            latest_finished.id, latest_finished.verdict_note
+                        ))));
                     }
                 }
             }

@@ -272,7 +272,7 @@ async fn node_end_block_prevents_review_and_annotate_is_persisted() {
                     title: "node_end block 测试".into(),
                     scope: "测试 node_end 要求继续".into(),
                     acceptance: None,
-                    owner_bot_id: Some(bot.id),
+                    owner_bot_id: Some(bot.id.clone()),
                 },
             )
             .await
@@ -292,6 +292,83 @@ async fn node_end_block_prevents_review_and_annotate_is_persisted() {
         assert!(
             !messages.iter().any(|m| m.kind == MessageKind::Delivery),
             "被 node_end block 拦截的节点不得发出交付卡"
+        );
+
+        // 主控手动调用 deliver_task 也不能绕过尚未解除的 node_end 拦截。
+        let manual_deliver = engine.deliver_task(
+            &room_id,
+            &bot.id,
+            &task.id,
+            "强行交付",
+            &[],
+            &std::collections::HashMap::new(),
+            sa_engine::DEFAULT_CURRENCY,
+        );
+        assert!(
+            manual_deliver.is_err(),
+            "存在未解除的 node_end 拦截时，手动 deliver_task 必须被拒绝"
+        );
+        orch.shutdown().await;
+    }
+
+    // 场景 1b：Worker 汇报 needs_input 且 node_end 返回 block → 保留 Waiting 与用户提问，
+    // 并把钩子反馈附带展示，不抹掉提问也不错改成 Blocked。
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let report =
+            json!({ "status": "needs_input", "summary": "请问要迁移哪个数据库？" }).to_string();
+        let (engine, orch, _mock, room_id) = boot(
+            dir.path(),
+            vec![
+                MockReply::tool_calls("", &[("call_report", "report", &report)]),
+                MockReply::text("等待用户确认数据库名称。"),
+            ],
+        );
+        let plugin_src = write_hook_plugin_dir(
+            dir.path(),
+            "node-end-needs-input-blocker",
+            &["node_end"],
+            &[
+                "--decision".into(),
+                "block".into(),
+                "--message".into(),
+                "请同时确认备份策略".into(),
+            ],
+        );
+        orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+        orch.plugin_host()
+            .enable("node-end-needs-input-blocker", Some("1.0.0"))
+            .await
+            .unwrap();
+
+        let bot = engine.list_bots().unwrap().remove(0);
+        let task = orch
+            .create_task(
+                &room_id,
+                CreateTaskRequest {
+                    title: "needs_input 保留提问测试".into(),
+                    scope: "测试 node_end block 不丢提问".into(),
+                    acceptance: None,
+                    owner_bot_id: Some(bot.id),
+                },
+            )
+            .await
+            .unwrap();
+        wait_task_state(&engine, &task.id, TaskState::Waiting).await;
+        let messages = engine.list_messages(&room_id, None, 100).unwrap().messages;
+        let delivery = messages
+            .iter()
+            .find(|m| m.kind == MessageKind::Delivery)
+            .expect("needs_input 提问消息必须保留");
+        assert!(
+            delivery.content.contains("请问要迁移哪个数据库？"),
+            "原问题不得丢失：{}",
+            delivery.content
+        );
+        assert!(
+            delivery.content.contains("请同时确认备份策略"),
+            "钩子反馈应随问题一起展示：{}",
+            delivery.content
         );
         orch.shutdown().await;
     }
@@ -423,6 +500,64 @@ async fn stop_task_during_slow_node_end_cancels_instead_of_delivering_to_review(
         !messages.iter().any(|m| m.kind == MessageKind::Delivery),
         "已停止的任务绝不能发出交付卡或进入 Review"
     );
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_task_before_node_end_still_notifies_subscribed_plugins_of_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_file = dir.path().join("stopped_node_end.log");
+    let (engine, orch, _mock, room_id) = boot(dir.path(), vec![MockReply::Hang(vec![])]);
+
+    let plugin_src = write_hook_plugin_dir(
+        dir.path(),
+        "cancel-observer",
+        &["node_end"],
+        &[
+            "--log".into(),
+            log_file.display().to_string(),
+            "--decision".into(),
+            "block".into(),
+            "--message".into(),
+            "不应改写取消结果".into(),
+        ],
+    );
+    orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+    orch.plugin_host()
+        .enable("cancel-observer", Some("1.0.0"))
+        .await
+        .unwrap();
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "模型阶段停止通知 node_end".into(),
+                scope: "运行中停止应向插件补发 cancelled node_end".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Working).await;
+
+    assert!(orch.stop_task(&task.id));
+    wait_task_state(&engine, &task.id, TaskState::Blocked).await;
+
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].state, NodeState::Cancelled);
+    let logged = read_hook_log(&log_file);
+    assert_eq!(
+        logged.len(),
+        1,
+        "提前停止的节点也必须收到一次 node_end 终态通知"
+    );
+    assert_eq!(logged[0]["event"], "node_end");
+    assert_eq!(logged[0]["output"]["state"], "cancelled");
+
     orch.shutdown().await;
 }
 
