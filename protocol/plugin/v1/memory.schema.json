@@ -1,0 +1,153 @@
+{
+  "$defs": {
+    "MemoryDeleteParams": {
+      "description": "`→ memory/delete` 请求参数。",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "MemoryItem": {
+      "description": "记忆检索命中的单条结果。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "meta": {
+          "additionalProperties": true,
+          "default": {},
+          "type": "object"
+        },
+        "score": {
+          "format": "double",
+          "type": "number"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "score"
+      ],
+      "type": "object"
+    },
+    "MemoryKind": {
+      "description": "记忆条目分类（02 第 4.5 节）。",
+      "enum": [
+        "strategy",
+        "knowledge",
+        "episode",
+        "other"
+      ],
+      "type": "string"
+    },
+    "MemoryPutParams": {
+      "description": "`→ memory/put` 请求参数。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryKind"
+        },
+        "meta": {
+          "additionalProperties": true,
+          "default": {},
+          "type": "object"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "MemoryQueryParams": {
+      "description": "`→ memory/query` 请求参数。",
+      "properties": {
+        "filter": {
+          "additionalProperties": true,
+          "default": {},
+          "type": "object"
+        },
+        "k": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "k"
+      ],
+      "type": "object"
+    },
+    "MemoryQueryResult": {
+      "description": "`→ memory/query` 响应结果。",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/MemoryItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/memory.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "delete_params": {
+      "$ref": "#/$defs/MemoryDeleteParams"
+    },
+    "kind": {
+      "$ref": "#/$defs/MemoryKind"
+    },
+    "put_params": {
+      "$ref": "#/$defs/MemoryPutParams"
+    },
+    "query_params": {
+      "$ref": "#/$defs/MemoryQueryParams"
+    },
+    "query_result": {
+      "$ref": "#/$defs/MemoryQueryResult"
+    }
+  },
+  "required": [
+    "kind",
+    "put_params",
+    "query_params",
+    "query_result",
+    "delete_params"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Memory Capability",
+  "type": "object"
+}

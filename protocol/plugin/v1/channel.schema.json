@@ -1,0 +1,196 @@
+{
+  "$defs": {
+    "ArtifactHandle": {
+      "description": "产物句柄（02 第 7.3 节）：大于 256 KiB 的内容通过句柄引用，接收方用 `host/artifact/get` 分段读取。",
+      "properties": {
+        "artifact": {
+          "type": "string"
+        },
+        "mime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "artifact"
+      ],
+      "type": "object"
+    },
+    "CardKind": {
+      "description": "宿主允许的固定界面卡片类型（02 第 3.1、4.6 节；插件不能注入自定义网页代码）。",
+      "enum": [
+        "markdown",
+        "table",
+        "kv",
+        "progress",
+        "image",
+        "other"
+      ],
+      "type": "string"
+    },
+    "CardShowParams": {
+      "description": "`← card/show` 请求参数（02 第 4.6 节）。",
+      "properties": {
+        "data": true,
+        "kind": {
+          "$ref": "#/$defs/CardKind"
+        },
+        "room": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "data"
+      ],
+      "type": "object"
+    },
+    "ChannelConnectionState": {
+      "description": "渠道连接状态。",
+      "enum": [
+        "connected",
+        "reconnecting",
+        "failed",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ChannelReceiveNotification": {
+      "description": "`← channel/receive` 通知参数（02 第 4.3 节）。",
+      "properties": {
+        "attachments": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ArtifactHandle"
+          },
+          "type": "array"
+        },
+        "conversation": {
+          "type": "string"
+        },
+        "sender": {
+          "$ref": "#/$defs/ChannelSender"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversation",
+        "sender",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ChannelSendParams": {
+      "description": "`→ channel/send` 请求参数（02 第 4.3 节）。",
+      "properties": {
+        "cards": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CardShowParams"
+          },
+          "type": "array"
+        },
+        "conversation": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversation",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ChannelSendResult": {
+      "description": "`→ channel/send` 响应结果。",
+      "properties": {
+        "message_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id"
+      ],
+      "type": "object"
+    },
+    "ChannelSender": {
+      "description": "渠道消息发送者信息。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ChannelStatusResult": {
+      "description": "`→ channel/status` 响应结果（02 第 4.3 节）。",
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ChannelConnectionState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/channel.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "receive": {
+      "$ref": "#/$defs/ChannelReceiveNotification"
+    },
+    "send_params": {
+      "$ref": "#/$defs/ChannelSendParams"
+    },
+    "send_result": {
+      "$ref": "#/$defs/ChannelSendResult"
+    },
+    "status_result": {
+      "$ref": "#/$defs/ChannelStatusResult"
+    }
+  },
+  "required": [
+    "send_params",
+    "send_result",
+    "receive",
+    "status_result"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Channel Capability",
+  "type": "object"
+}

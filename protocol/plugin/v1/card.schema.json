@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "CardKind": {
+      "description": "宿主允许的固定界面卡片类型（02 第 3.1、4.6 节；插件不能注入自定义网页代码）。",
+      "enum": [
+        "markdown",
+        "table",
+        "kv",
+        "progress",
+        "image",
+        "other"
+      ],
+      "type": "string"
+    },
+    "CardShowParams": {
+      "description": "`← card/show` 请求参数（02 第 4.6 节）。",
+      "properties": {
+        "data": true,
+        "kind": {
+          "$ref": "#/$defs/CardKind"
+        },
+        "room": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "data"
+      ],
+      "type": "object"
+    },
+    "CardShowResult": {
+      "description": "`← card/show` 响应结果。",
+      "properties": {
+        "card": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "card"
+      ],
+      "type": "object"
+    },
+    "CardUpdateParams": {
+      "description": "`← card/update` 请求参数（02 第 4.6 节）。",
+      "properties": {
+        "card": {
+          "type": "string"
+        },
+        "data": true
+      },
+      "required": [
+        "card",
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/card.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/CardKind"
+    },
+    "show_params": {
+      "$ref": "#/$defs/CardShowParams"
+    },
+    "show_result": {
+      "$ref": "#/$defs/CardShowResult"
+    },
+    "update_params": {
+      "$ref": "#/$defs/CardUpdateParams"
+    }
+  },
+  "required": [
+    "kind",
+    "show_params",
+    "show_result",
+    "update_params"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Card Capability",
+  "type": "object"
+}

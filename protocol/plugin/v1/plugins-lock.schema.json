@@ -1,0 +1,52 @@
+{
+  "$defs": {
+    "LockedPlugin": {
+      "description": "`plugins.lock` 里的单个已安装插件锁定记录。",
+      "properties": {
+        "config": {
+          "additionalProperties": true,
+          "default": {},
+          "type": "object"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9-]{1,40}$",
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "source",
+        "sha256"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/plugins-lock.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "完整的 `plugins.lock` 文件结构（作为配置版本的一项随版本回滚）。",
+  "properties": {
+    "plugin": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/LockedPlugin"
+      },
+      "type": "array"
+    }
+  },
+  "title": "Myriad Plugin Protocol v1.0 — Plugins Lockfile (plugins.lock)",
+  "type": "object"
+}

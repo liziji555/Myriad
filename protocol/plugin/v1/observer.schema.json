@@ -1,0 +1,206 @@
+{
+  "$defs": {
+    "ArtifactHandle": {
+      "description": "产物句柄（02 第 7.3 节）：大于 256 KiB 的内容通过句柄引用，接收方用 `host/artifact/get` 分段读取。",
+      "properties": {
+        "artifact": {
+          "type": "string"
+        },
+        "mime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "artifact"
+      ],
+      "type": "object"
+    },
+    "ObjectiveSummary": {
+      "description": "核心传递给观察器插件的客观检查结论（若 `verdict == failure`，插件不可推翻为 `success`）。",
+      "properties": {
+        "exit_code": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tests": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ObjectiveTests"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verdict": {
+          "$ref": "#/$defs/ObserverVerdict"
+        }
+      },
+      "required": [
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "ObjectiveTests": {
+      "description": "客观测试统计。",
+      "properties": {
+        "failed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "passed",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "ObserverJudgeParams": {
+      "description": "`→ observer/judge` 请求参数（02 第 4.2 节）。",
+      "properties": {
+        "check": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "diff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactHandle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "goal": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "objective": {
+          "$ref": "#/$defs/ObjectiveSummary"
+        },
+        "trace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactHandle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "node",
+        "goal",
+        "objective"
+      ],
+      "type": "object"
+    },
+    "ObserverJudgeResult": {
+      "description": "`→ observer/judge` 响应结果（02 第 4.2 节）。",
+      "properties": {
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "description": "可选评分，范围 0.0..=1.0。",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "signatures": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ObserverSignature"
+          },
+          "type": "array"
+        },
+        "verdict": {
+          "$ref": "#/$defs/ObserverVerdict"
+        }
+      },
+      "required": [
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "ObserverSignature": {
+      "description": "观察器返回的失败签名条目。",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "ObserverVerdict": {
+      "description": "观察器结论（02 第 4.2 节）。",
+      "enum": [
+        "success",
+        "failure",
+        "partial",
+        "other"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://myriad.dev/protocol/plugin/v1/observer.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "judge_params": {
+      "$ref": "#/$defs/ObserverJudgeParams"
+    },
+    "judge_result": {
+      "$ref": "#/$defs/ObserverJudgeResult"
+    },
+    "verdict": {
+      "$ref": "#/$defs/ObserverVerdict"
+    }
+  },
+  "required": [
+    "verdict",
+    "judge_params",
+    "judge_result"
+  ],
+  "title": "Myriad Plugin Protocol v1.0 — Observer Capability",
+  "type": "object"
+}
