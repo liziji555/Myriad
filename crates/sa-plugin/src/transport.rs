@@ -7,6 +7,8 @@
 //!   周期心跳 `ping` 检测、插件回调宿主服务及优雅 `shutdown` + `exit` 关闭。
 
 use crate::manifest::resolve_absolute_path;
+use crate::resource::measure_process_tree;
+use crate::supervisor::{DEFAULT_MAX_CONSECUTIVE_PROTOCOL_ERRORS, DEFAULT_RESOURCE_POLL_SECS};
 use crate::{PluginError, Result};
 use async_trait::async_trait;
 use sa_protocol::plugin::{
@@ -120,6 +122,14 @@ pub struct ProcessConfig {
     pub heartbeat_timeout: Duration,
     pub heartbeat_max_misses: u32,
     pub max_message_bytes: usize,
+    /// 可选进程树常驻内存上限（字节，来自清单 `[limits].memory_mb`）。
+    pub memory_limit_bytes: Option<u64>,
+    /// 可选进程树存活进程数上限（来自清单 `[limits].max_processes`）。
+    pub max_processes: Option<u32>,
+    /// 资源监控巡检周期。
+    pub resource_poll_interval: Duration,
+    /// 连续协议违规/超长输出行达到此次数即强杀失控插件进程。
+    pub max_consecutive_protocol_errors: u32,
     /// 宿主显式授权给该插件透传的环境变量名白名单（与清单 `permissions.secrets` 取交集，清单本身不得自我授权）。
     pub approved_secrets: BTreeSet<String>,
     pub extra_env: BTreeMap<String, String>,
@@ -139,6 +149,10 @@ impl Default for ProcessConfig {
             heartbeat_timeout: Duration::from_secs(HEARTBEAT_TIMEOUT_SECS),
             heartbeat_max_misses: HEARTBEAT_MAX_MISSES,
             max_message_bytes: MAX_MESSAGE_BYTES,
+            memory_limit_bytes: None,
+            max_processes: None,
+            resource_poll_interval: Duration::from_secs(DEFAULT_RESOURCE_POLL_SECS),
+            max_consecutive_protocol_errors: DEFAULT_MAX_CONSECUTIVE_PROTOCOL_ERRORS,
             approved_secrets: BTreeSet::new(),
             extra_env: BTreeMap::new(),
         }
@@ -191,6 +205,8 @@ struct SharedState {
     next_id: AtomicI64,
     logs: Mutex<VecDeque<String>>,
     shutting_down: AtomicBool,
+    /// 确保同一进程实例最多向宿主上报一次 `on_unhealthy`，防止资源强杀/心跳/EOF 重复消耗熔断额度。
+    unhealthy_notified: AtomicBool,
     max_message_bytes: usize,
     trace_read_allowed: bool,
     host_capabilities: HostCapabilities,
@@ -200,12 +216,13 @@ struct SharedState {
 pub struct PluginProcess {
     shared: Arc<SharedState>,
     initialize_result: InitializeResult,
-    tree: AsyncMutex<Tree>,
+    tree: Arc<AsyncMutex<Tree>>,
     stop_token: CancellationToken,
     writer_task: Mutex<Option<JoinHandle<()>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
     stderr_task: Mutex<Option<JoinHandle<()>>>,
     heartbeat_task: Mutex<Option<JoinHandle<()>>>,
+    resource_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl PluginProcess {
@@ -267,16 +284,18 @@ impl PluginProcess {
             cmd.env(k, v);
         }
 
-        let mut tree = Tree::spawn(cmd).map_err(|e| {
+        let mut tree_raw = Tree::spawn(cmd).map_err(|e| {
             PluginError::Process(format!("启动插件进程「{}」失败：{e}", program.display()))
         })?;
-        let stdin = tree
+        let root_pid = tree_raw.id();
+        let stdin = tree_raw
             .stdin()
             .ok_or_else(|| PluginError::Process("无法获取插件 stdin 管道".into()))?;
-        let stdout = tree
+        let stdout = tree_raw
             .stdout()
             .ok_or_else(|| PluginError::Process("无法获取插件 stdout 管道".into()))?;
-        let stderr = tree.stderr();
+        let stderr = tree_raw.stderr();
+        let tree = Arc::new(AsyncMutex::new(tree_raw));
 
         let trace_read = manifest.permissions.trace.read;
         let mut host_caps = cfg.host_capabilities.clone();
@@ -294,6 +313,7 @@ impl PluginProcess {
             next_id: AtomicI64::new(1),
             logs: Mutex::new(VecDeque::with_capacity(MAX_STDERR_LOG_LINES)),
             shutting_down: AtomicBool::new(false),
+            unhealthy_notified: AtomicBool::new(false),
             max_message_bytes: cfg.max_message_bytes,
             trace_read_allowed: trace_read,
             host_capabilities: host_caps.clone(),
@@ -342,14 +362,12 @@ impl PluginProcess {
                 if fatal {
                     shared_writer.stdin_broken.store(true, Ordering::SeqCst);
                     drop(stdin);
-                    if !shared_writer.shutting_down.load(Ordering::SeqCst) {
-                        cb_writer
-                            .on_unhealthy(
-                                &shared_writer.plugin_name,
-                                "插件 stdin 写入通道阻塞或中断".into(),
-                            )
-                            .await;
-                    }
+                    notify_unhealthy_once(
+                        &shared_writer,
+                        &cb_writer,
+                        "插件 stdin 写入通道阻塞或中断".into(),
+                    )
+                    .await;
                     break;
                 }
             }
@@ -375,17 +393,21 @@ impl PluginProcess {
             })
         });
 
-        // 2. stdout JSON-RPC 读取与分发任务
+        // 2. stdout JSON-RPC 读取与分发任务（带连续协议违规/狂输出洪水强杀保护）
         let shared_reader = shared.clone();
         let cb_reader = callbacks.clone();
         let reader_stop = stop_token.clone();
+        let tree_reader = tree.clone();
+        let max_proto_errors = cfg.max_consecutive_protocol_errors.max(1);
         let reader_task = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
+            let mut consecutive_proto_errors: u32 = 0;
             loop {
                 let read_res = tokio::select! {
                     _ = reader_stop.cancelled() => break,
                     res = read_bounded_line(&mut reader, shared_reader.max_message_bytes) => res,
                 };
+                let mut had_proto_error = false;
                 match read_res {
                     Ok(LineRead::Eof) => break,
                     Err(e) => {
@@ -393,6 +415,7 @@ impl PluginProcess {
                         break;
                     }
                     Ok(LineRead::TooLong) => {
+                        had_proto_error = true;
                         push_log(
                             &shared_reader,
                             format!(
@@ -400,36 +423,53 @@ impl PluginProcess {
                                 shared_reader.max_message_bytes
                             ),
                         );
-                        continue;
                     }
                     Ok(LineRead::Line(bytes)) => {
                         let line = match String::from_utf8(bytes) {
                             Ok(s) => s,
                             Err(_) => {
+                                had_proto_error = true;
                                 push_log(&shared_reader, "[协议违规] 插件输出非 UTF-8 数据".into());
-                                continue;
+                                String::new()
                             }
                         };
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
+                        if !had_proto_error {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if !handle_incoming_line(&shared_reader, &cb_reader, trimmed).await {
+                                had_proto_error = true;
+                            }
                         }
-                        handle_incoming_line(&shared_reader, &cb_reader, trimmed).await;
                     }
+                }
+                if had_proto_error {
+                    consecutive_proto_errors = consecutive_proto_errors.saturating_add(1);
+                    if consecutive_proto_errors >= max_proto_errors {
+                        let reason = format!(
+                            "插件 stdout 连续 {consecutive_proto_errors} 次超限或协议违规，已强制终止进程"
+                        );
+                        push_log(&shared_reader, format!("[洪水保护] {reason}"));
+                        shared_reader.stdin_broken.store(true, Ordering::SeqCst);
+                        fail_all_pending(&shared_reader, &reason);
+                        tree_reader.lock().await.kill();
+                        notify_unhealthy_once(&shared_reader, &cb_reader, reason).await;
+                        return;
+                    }
+                } else {
+                    consecutive_proto_errors = 0;
                 }
             }
             fail_all_pending(&shared_reader, "插件进程已关闭输出流");
-            if !shared_reader.shutting_down.load(Ordering::SeqCst) {
-                cb_reader
-                    .on_unhealthy(&shared_reader.plugin_name, "插件进程意外退出".into())
-                    .await;
-            }
+            notify_unhealthy_once(&shared_reader, &cb_reader, "插件进程意外退出".into()).await;
         });
 
-        let cleanup_spawn = |tree: &mut Tree,
+        let cleanup_spawn = |tree: &Arc<AsyncMutex<Tree>>,
                              writer: &JoinHandle<()>,
                              reader: &JoinHandle<()>,
                              stderr: &Option<JoinHandle<()>>| {
+            let tree = tree.clone();
             shared.shutting_down.store(true, Ordering::SeqCst);
             stop_token.cancel();
             writer.abort();
@@ -437,7 +477,9 @@ impl PluginProcess {
             if let Some(h) = stderr {
                 h.abort();
             }
-            tree.kill();
+            async move {
+                tree.lock().await.kill();
+            }
         };
 
         // 3. 发送 initialize 并等待握手响应（10 秒超时）
@@ -461,11 +503,11 @@ impl PluginProcess {
         {
             Ok(v) => v,
             Err(PluginError::Timeout(msg)) => {
-                cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
+                cleanup_spawn(&tree, &writer_task, &reader_task, &stderr_task).await;
                 return Err(PluginError::HandshakeTimeout(msg));
             }
             Err(err) => {
-                cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
+                cleanup_spawn(&tree, &writer_task, &reader_task, &stderr_task).await;
                 return Err(err);
             }
         };
@@ -473,7 +515,7 @@ impl PluginProcess {
         let init_result: InitializeResult = match serde_json::from_value(init_val) {
             Ok(r) => r,
             Err(e) => {
-                cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
+                cleanup_spawn(&tree, &writer_task, &reader_task, &stderr_task).await;
                 return Err(PluginError::Incompatible(format!(
                     "插件 initialize 返回格式不合法：{e}"
                 )));
@@ -495,8 +537,11 @@ impl PluginProcess {
             )
             .await;
             let _ = enqueue_notification_best_effort(&shared, methods::EXIT, None);
-            let _ = tokio::time::timeout(Duration::from_millis(500), tree.wait()).await;
-            cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
+            {
+                let mut t = tree.lock().await;
+                let _ = tokio::time::timeout(Duration::from_millis(500), t.wait()).await;
+            }
+            cleanup_spawn(&tree, &writer_task, &reader_task, &stderr_task).await;
             return Err(PluginError::Incompatible(format!(
                 "插件协议版本「{}」与宿主主版本 {}.x 不兼容",
                 init_result.protocol, PLUGIN_PROTOCOL_MAJOR
@@ -523,20 +568,24 @@ impl PluginProcess {
             )
             .await;
             let _ = enqueue_notification_best_effort(&shared, methods::EXIT, None);
-            let _ = tokio::time::timeout(Duration::from_millis(300), tree.wait()).await;
-            cleanup_spawn(&mut tree, &writer_task, &reader_task, &stderr_task);
+            {
+                let mut t = tree.lock().await;
+                let _ = tokio::time::timeout(Duration::from_millis(300), t.wait()).await;
+            }
+            cleanup_spawn(&tree, &writer_task, &reader_task, &stderr_task).await;
             return Err(err);
         }
 
         let proc = Arc::new(Self {
             shared,
             initialize_result: init_result,
-            tree: AsyncMutex::new(tree),
+            tree,
             stop_token,
             writer_task: Mutex::new(Some(writer_task)),
             reader_task: Mutex::new(Some(reader_task)),
             stderr_task: Mutex::new(stderr_task),
             heartbeat_task: Mutex::new(None),
+            resource_task: Mutex::new(None),
         });
 
         // 6. 启动周期心跳任务（02 第 3.2 节：每 30 秒 ping，5 秒超时，连续 3 次失败触发不健康回调）
@@ -544,6 +593,7 @@ impl PluginProcess {
             let hb_shared = proc.shared.clone();
             let hb_stop = proc.stop_token.clone();
             let hb_cb = callbacks.clone();
+            let hb_tree = proc.tree.clone();
             let interval = cfg.heartbeat_interval;
             let hb_timeout = cfg.heartbeat_timeout;
             let max_misses = cfg.heartbeat_max_misses.max(1);
@@ -578,12 +628,10 @@ impl PluginProcess {
                                 format!("[心跳失败 {misses}/{max_misses}] {err}"),
                             );
                             if misses >= max_misses {
-                                hb_cb
-                                    .on_unhealthy(
-                                        &hb_shared.plugin_name,
-                                        format!("连续 {misses} 次心跳超时无响应"),
-                                    )
-                                    .await;
+                                let reason = format!("连续 {misses} 次心跳超时无响应");
+                                hb_shared.stdin_broken.store(true, Ordering::SeqCst);
+                                hb_tree.lock().await.kill();
+                                notify_unhealthy_once(&hb_shared, &hb_cb, reason).await;
                                 break;
                             }
                         }
@@ -591,6 +639,72 @@ impl PluginProcess {
                 }
             });
             *proc.heartbeat_task.lock().unwrap() = Some(handle);
+        }
+
+        // 7. 启动内存与子进程数上限巡检任务（框架总纲 §5.7 / `[limits]`）
+        if (cfg.memory_limit_bytes.is_some() || cfg.max_processes.is_some())
+            && !cfg.resource_poll_interval.is_zero()
+        {
+            if let Some(pid) = root_pid {
+                let res_shared = proc.shared.clone();
+                let res_stop = proc.stop_token.clone();
+                let res_cb = callbacks.clone();
+                let res_tree = proc.tree.clone();
+                let mem_limit = cfg.memory_limit_bytes;
+                let proc_limit = cfg.max_processes;
+                let poll = cfg.resource_poll_interval;
+                let count_children = proc_limit.is_some();
+                let handle = tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            _ = res_stop.cancelled() => break,
+                            _ = tokio::time::sleep(poll) => {}
+                        }
+                        if res_shared.shutting_down.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let usage = tokio::task::spawn_blocking(move || {
+                            measure_process_tree(pid, count_children)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        let Some(usage) = usage else {
+                            break;
+                        };
+                        if let Some(max_bytes) = mem_limit {
+                            if usage.rss_bytes > max_bytes {
+                                let rss_mb = usage.rss_bytes as f64 / (1024.0 * 1024.0);
+                                let limit_mb = max_bytes as f64 / (1024.0 * 1024.0);
+                                let reason = format!(
+                                    "插件进程树内存超限（当前 {rss_mb:.1} MiB > 上限 {limit_mb:.1} MiB），已强制停止"
+                                );
+                                push_log(&res_shared, format!("[资源超限] {reason}"));
+                                res_shared.stdin_broken.store(true, Ordering::SeqCst);
+                                fail_all_pending(&res_shared, &reason);
+                                res_tree.lock().await.kill();
+                                notify_unhealthy_once(&res_shared, &res_cb, reason).await;
+                                break;
+                            }
+                        }
+                        if let Some(max_procs) = proc_limit {
+                            if usage.process_count > max_procs {
+                                let reason = format!(
+                                    "插件进程数超限（当前 {} > 上限 {}），已强制停止",
+                                    usage.process_count, max_procs
+                                );
+                                push_log(&res_shared, format!("[资源超限] {reason}"));
+                                res_shared.stdin_broken.store(true, Ordering::SeqCst);
+                                fail_all_pending(&res_shared, &reason);
+                                res_tree.lock().await.kill();
+                                notify_unhealthy_once(&res_shared, &res_cb, reason).await;
+                                break;
+                            }
+                        }
+                    }
+                });
+                *proc.resource_task.lock().unwrap() = Some(handle);
+            }
         }
 
         Ok(proc)
@@ -602,6 +716,10 @@ impl PluginProcess {
 
     pub fn logs(&self) -> Vec<String> {
         self.shared.logs.lock().unwrap().iter().cloned().collect()
+    }
+
+    pub fn is_unhealthy(&self) -> bool {
+        self.shared.unhealthy_notified.load(Ordering::SeqCst)
     }
 
     /// 发起一次宿主 → 插件 JSON-RPC 请求，支持超时与 `CancellationToken` 自动发送 `$/cancel`。
@@ -650,6 +768,9 @@ impl PluginProcess {
         }
         if let Some(hb) = self.heartbeat_task.lock().unwrap().take() {
             hb.abort();
+        }
+        if let Some(rm) = self.resource_task.lock().unwrap().take() {
+            rm.abort();
         }
         let mut graceful_exit_sent = false;
         if !self.shared.stdin_broken.load(Ordering::SeqCst) {
@@ -722,6 +843,20 @@ pub fn is_protocol_major_supported(protocol: &str) -> bool {
         return false;
     }
     major == PLUGIN_PROTOCOL_MAJOR
+}
+
+async fn notify_unhealthy_once(
+    shared: &SharedState,
+    callbacks: &Arc<dyn HostCallbacks>,
+    reason: String,
+) {
+    if shared.shutting_down.load(Ordering::SeqCst) {
+        return;
+    }
+    if shared.unhealthy_notified.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    callbacks.on_unhealthy(&shared.plugin_name, reason).await;
 }
 
 fn push_log(shared: &SharedState, line: String) {
@@ -982,21 +1117,22 @@ async fn send_call_raw(
     }
 }
 
+/// 返回 `true` 表示收到了语法合法的 JSON-RPC 对象，`false` 表示协议违规（计入洪水强杀计数）。
 async fn handle_incoming_line(
     shared: &Arc<SharedState>,
     callbacks: &Arc<dyn HostCallbacks>,
     line: &str,
-) {
+) -> bool {
     let val: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => {
             push_log(shared, format!("[协议违规] 插件输出非法 JSON：{e}"));
-            return;
+            return false;
         }
     };
     let Some(obj) = val.as_object() else {
         push_log(shared, "[协议违规] 插件输出非 JSON 对象".into());
-        return;
+        return false;
     };
 
     // 1. 响应消息（含 result 或 error）
@@ -1026,12 +1162,13 @@ async fn handle_incoming_line(
                         let _ = call.reply_tx.send(outcome);
                     }
                 }
+                return true;
             }
             Err(e) => {
                 push_log(shared, format!("[协议违规] 插件响应格式不合法：{e}"));
+                return false;
             }
         }
-        return;
     }
 
     // 2. 插件 → 宿主请求（带 id 且带 method）
@@ -1046,23 +1183,34 @@ async fn handle_incoming_line(
                         let _ = enqueue_frame_best_effort(&shared_bg, &resp_val);
                     }
                 });
+                return true;
             }
             Err(e) => {
                 push_log(shared, format!("[协议违规] 插件请求格式不合法：{e}"));
+                return false;
             }
         }
-        return;
     }
 
     // 3. 插件 → 宿主通知（带 method 无 id）
     if obj.contains_key("method") {
         match serde_json::from_value::<JsonRpcNotification>(val) {
-            Ok(notif) => handle_incoming_notification(shared, callbacks, notif).await,
+            Ok(notif) => {
+                handle_incoming_notification(shared, callbacks, notif).await;
+                return true;
+            }
             Err(e) => {
                 push_log(shared, format!("[协议违规] 插件通知格式不合法：{e}"));
+                return false;
             }
         }
     }
+
+    push_log(
+        shared,
+        "[协议违规] 插件发送缺少 method/result/error 的无效消息".into(),
+    );
+    false
 }
 
 async fn handle_incoming_notification(

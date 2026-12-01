@@ -88,6 +88,11 @@ impl PluginRuntime {
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().any(|a| a == "--sleep-child") {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        return;
+    }
+
     let rt = Arc::new(PluginRuntime {
         stdout: AsyncMutex::new(tokio::io::stdout()),
         next_id: AtomicI64::new(1000),
@@ -152,6 +157,14 @@ async fn main() {
                     if let Ok(ms_s) = std::env::var("SA_TEST_PLUGIN_PAUSE_READ_MS") {
                         if let Ok(ms) = ms_s.parse::<u64>() {
                             tokio::time::sleep(Duration::from_millis(ms)).await;
+                        }
+                    }
+                    if let Ok(ms_s) = std::env::var("SA_TEST_PLUGIN_CRASH_AFTER_INIT_MS") {
+                        if let Ok(ms) = ms_s.parse::<u64>() {
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(ms)).await;
+                                std::process::exit(42);
+                            });
                         }
                     }
                     if std::env::var("SA_TEST_PLUGIN_EMIT_ON_INIT").ok().as_deref() == Some("1") {
@@ -413,6 +426,87 @@ async fn handle_request(rt: Arc<PluginRuntime>, req: JsonRpcRequest) {
                     let res = HookRunResult {
                         decision: HookDecision::Annotate,
                         message: Some(msg),
+                    };
+                    rt.reply_ok(id, serde_json::to_value(res).unwrap()).await;
+                }
+                "crash" => {
+                    std::process::exit(42);
+                }
+                "hang" => {
+                    // 故意忽略 $/cancel 并永久挂起，模拟彻底卡死的插件
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                }
+                "flood_stdout" => {
+                    // 连续狂吐非法/超限行，测试宿主洪水强杀保护
+                    let mut out = rt.stdout.lock().await;
+                    let garbage = "NOT_JSON_FLOOD_".repeat(2048);
+                    for _ in 0..32 {
+                        let _ = out.write_all(garbage.as_bytes()).await;
+                        let _ = out.write_all(b"\n").await;
+                    }
+                    let _ = out.flush().await;
+                    drop(out);
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+                "huge_output" => {
+                    let size = hook_params
+                        .input
+                        .as_ref()
+                        .and_then(|v| v.get("bytes"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(512 * 1024) as usize;
+                    let msg = "汉".repeat(size / 3 + 1);
+                    let res = HookRunResult {
+                        decision: HookDecision::Annotate,
+                        message: Some(msg),
+                    };
+                    rt.reply_ok(id, serde_json::to_value(res).unwrap()).await;
+                }
+                "eat_memory" => {
+                    let mb = hook_params
+                        .input
+                        .as_ref()
+                        .and_then(|v| v.get("mb"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(64) as usize;
+                    // 逐页写入非零字节确保操作系统实际提交物理 RSS
+                    let mut hog = vec![0u8; mb * 1024 * 1024];
+                    for chunk in hog.chunks_mut(4096) {
+                        chunk[0] = 0xA5;
+                    }
+                    // 保持内存不释放并先回复 allow，等待宿主资源巡检强杀
+                    std::mem::forget(hog);
+                    let res = HookRunResult {
+                        decision: HookDecision::Allow,
+                        message: None,
+                    };
+                    rt.reply_ok(id, serde_json::to_value(res).unwrap()).await;
+                }
+                "fork_children" => {
+                    let count = hook_params
+                        .input
+                        .as_ref()
+                        .and_then(|v| v.get("count"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(4) as usize;
+                    if let Ok(exe) = std::env::current_exe() {
+                        for _ in 0..count {
+                            if let Ok(child) = std::process::Command::new(&exe)
+                                .arg("--sleep-child")
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .spawn()
+                            {
+                                std::mem::forget(child);
+                            }
+                        }
+                    }
+                    let res = HookRunResult {
+                        decision: HookDecision::Allow,
+                        message: None,
                     };
                     rt.reply_ok(id, serde_json::to_value(res).unwrap()).await;
                 }
