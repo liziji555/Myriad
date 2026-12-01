@@ -61,6 +61,31 @@ interface ActionProps {
   members: readonly Bot[];
 }
 
+export interface DraftResumePlan {
+  /** 草稿上是否挂着主控提问（需要人同时选负责人并作答）。 */
+  hasQuestion: boolean;
+  /** 草稿输入提示：带提问时要求填写回答，普通草稿不强制输入。 */
+  noteHint: string | undefined;
+  /** 按钮文案与是否可提交。 */
+  label: string;
+  canSubmit: boolean;
+  /** 提交给 `actions.resume` 的参数。 */
+  submit(actions: Pick<TaskActions, "resume">): Promise<void>;
+}
+
+/** 计算草稿任务的操作栏状态：带主控提问的草稿同时提交负责人与回答；普通草稿不要求填回答。 */
+export function draftResumePlan(task: Task, note: string, owner: BotId | ""): DraftResumePlan {
+  const hasQuestion = task.state === "draft" && task.note.trim() !== "";
+  const written = note.trim() !== "";
+  return {
+    hasQuestion,
+    noteHint: hasQuestion ? "写下你的回答" : NOTE_HINT[task.state],
+    label: hasQuestion ? "回答并开工" : "开工",
+    canSubmit: owner !== "" && (!hasQuestion || written),
+    submit: (actions) => actions.resume(task.id, hasQuestion ? note : "", owner || undefined),
+  };
+}
+
 /** 一个任务现在能做的操作：验收、打回、回答、继续、停止、取消。结束了的任务没有操作。 */
 export function TaskActionBar({ task, actions, members }: ActionProps) {
   const [note, setNote] = useState("");
@@ -82,6 +107,8 @@ export function TaskActionBar({ task, actions, members }: ActionProps) {
   };
   const { state } = task;
   const written = note.trim() !== "";
+  const draftPlan = draftResumePlan(task, note, owner);
+  const noteHint = draftPlan.noteHint;
   // 草稿要先定负责人；卡住的任务可以顺便换一个。
   const pickOwner = state === "draft" || state === "blocked";
   const changedOwner = owner !== "" && owner !== task.owner_bot_id ? owner : undefined;
@@ -111,12 +138,12 @@ export function TaskActionBar({ task, actions, members }: ActionProps) {
           </select>
         </label>
       )}
-      {NOTE_HINT[state] && (
+      {noteHint && (
         <textarea
           rows={2}
           value={note}
-          placeholder={NOTE_HINT[state]}
-          aria-label={NOTE_HINT[state]}
+          placeholder={noteHint}
+          aria-label={noteHint}
           onChange={(event) => setNote(event.target.value)}
         />
       )}
@@ -141,7 +168,7 @@ export function TaskActionBar({ task, actions, members }: ActionProps) {
         {state === "blocked" &&
           button("resume", "继续", () => actions.resume(task.id, note, changedOwner), owner !== "", false)}
         {state === "draft" &&
-          button("resume", "开工", () => actions.resume(task.id, "", owner || undefined), owner !== "", false)}
+          button("resume", draftPlan.label, () => draftPlan.submit(actions), draftPlan.canSubmit, false)}
         {state === "working" && button("resume", "带话给它", () => actions.resume(task.id, note), written)}
         {state === "working" && button("stop", "停止", () => actions.stop(task.id))}
         <button

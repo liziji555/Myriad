@@ -941,6 +941,24 @@ async fn turn(
                 base_system_prompt.push_str("\n\n");
                 base_system_prompt.push_str(&memory_block);
             }
+            if bot.is_master {
+                base_system_prompt.push_str(crate::master::MASTER_ACTIONS_GUIDE);
+                let (engine, r_id, task_limit) = (
+                    shared.engine.clone(),
+                    room_id.clone(),
+                    shared.settings.budget.task_limit,
+                );
+                let situation = db(move || {
+                    Ok(crate::master::room_situation_block(
+                        &engine, &r_id, task_limit,
+                    ))
+                })
+                .await
+                .unwrap_or_default();
+                if !situation.is_empty() {
+                    base_system_prompt.push_str(&situation);
+                }
+            }
             let hooks = if share.is_none() {
                 shared.hooks.lock().unwrap().clone()
             } else {
@@ -1071,6 +1089,12 @@ async fn turn(
                     tools.register(crate::plan::PlanUpdateTool {
                         shared: shared.clone(),
                         room_id: room_id.clone(),
+                        default_task_id: None,
+                    });
+                    tools.register(crate::master::AskUserTool {
+                        shared: shared.clone(),
+                        room_id: room_id.clone(),
+                        bot_id: bot.id.clone(),
                         default_task_id: None,
                     });
                 }
@@ -2105,11 +2129,14 @@ impl RoomInbox {
                 MessageKind::Run => continue,
                 // 自己开的任务自己知道（工具结果里有）。别人开的任务、所有的交付结果都要看到：
                 // 交付是在任务的工作会话里写的，负责人自己的对话里也没有。
-                MessageKind::Task if mine => {
+                MessageKind::Task | MessageKind::Question | MessageKind::Explanation if mine => {
                     see(message.seq, waiting, &mut next_last_seq, &mut next_ahead);
                     continue;
                 }
-                MessageKind::Task | MessageKind::Delivery => {
+                MessageKind::Task
+                | MessageKind::Delivery
+                | MessageKind::Question
+                | MessageKind::Explanation => {
                     if only_local_chat {
                         if matches!(message.sender, Sender::User) && message.seq > handled {
                             skipped_undispatched_user = true;
@@ -2125,10 +2152,18 @@ impl RoomInbox {
                             self.names.get(bot_id).map_or("另一个 Bot", String::as_str)
                         }
                     };
-                    let content = if message.kind == MessageKind::Task {
-                        format!("【任务】{who}{}", message.content)
-                    } else {
-                        format!("【任务交付】{who}在任务里报告：{}", message.content)
+                    let content = match message.kind {
+                        MessageKind::Task => format!("【任务】{who}{}", message.content),
+                        MessageKind::Delivery => {
+                            format!("【任务交付】{who}在任务里报告：{}", message.content)
+                        }
+                        MessageKind::Question => {
+                            format!("【主控提问卡】{who}发出提问：{}", message.content)
+                        }
+                        MessageKind::Explanation => {
+                            format!("【主控说明卡】{who}发出说明：{}", message.content)
+                        }
+                        _ => message.content.clone(),
                     };
                     inputs.push(UserInput {
                         content,

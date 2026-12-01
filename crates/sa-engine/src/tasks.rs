@@ -237,6 +237,7 @@ impl Engine {
             )));
         }
         let task = self.change_task(id, |tx, task| {
+            let mut queued_input = note.to_string();
             if task.state == TaskState::Working {
                 if owner.is_some() {
                     return Err(EngineError::Invalid("任务正在做，先停下再换负责人".into()));
@@ -247,7 +248,9 @@ impl Engine {
                     ));
                 }
             } else {
-                let was_review = task.state == TaskState::Review;
+                let prev_state = task.state;
+                let prev_note = task.note.trim().to_string();
+                let was_review = prev_state == TaskState::Review;
                 check_move(task, TaskState::Open)?;
                 if let Some(owner) = owner {
                     let room = rooms::get(tx, &task.room_id)?
@@ -259,6 +262,25 @@ impl Engine {
                     return Err(EngineError::Invalid(
                         "这个任务还没有负责人，先指定一个 Bot".into(),
                     ));
+                }
+                // 消费并清除当前任务绑定的待答主控提问卡（含 Waiting 状态的追问卡），
+                // 恢复时连同最新提问卡（含选项）一并送给执行 Bot；执行 Bot 自身 need_user 产生的 Waiting 不带卡片引用。
+                let pending_q_id = sa_store::master::take_pending_question(tx, &task.id)?;
+                if !note.is_empty() && matches!(prev_state, TaskState::Draft | TaskState::Waiting) {
+                    let card = match pending_q_id {
+                        Some(qid) => sa_store::messages::get(tx, &qid)?,
+                        None => None,
+                    };
+                    let question_ctx = card.map(|m| m.content).or_else(|| {
+                        (prev_state == TaskState::Draft && !prev_note.is_empty())
+                            .then_some(prev_note)
+                    });
+                    if let Some(question_ctx) = question_ctx {
+                        let bounded_q: String = question_ctx.trim().chars().take(3000).collect();
+                        queued_input = format!(
+                            "【待确认问题（仅作背景参考）】\n{bounded_q}\n\n【用户回答】\n{note}"
+                        );
+                    }
                 }
                 task.state = TaskState::Open;
                 task.note = note.to_string();
@@ -280,7 +302,7 @@ impl Engine {
                 tasks::set_spend_floor(tx, &task.id, spent)?;
             }
             if !note.is_empty() {
-                tasks::push_input(tx, &task.id, note)?;
+                tasks::push_input(tx, &task.id, &queued_input)?;
             }
             Ok(())
         })?;
@@ -292,6 +314,81 @@ impl Engine {
                 .detail(note),
         );
         Ok(task)
+    }
+
+    /// 主控自动换做法重试：在同一个事务里标记失败节点已回报、写入 `MasterDecision::Retry`、
+    /// 将仍处于 `Blocked` 的任务重新排队（`Open`）并注入有界重试指令。
+    /// 与人工 `resume_task` 的关键区别：**绝不重置 `spend_floor`**（不未经用户同意扩大任务花费额度）。
+    pub fn queue_auto_retry(
+        &self,
+        id: &TaskId,
+        task_note: &str,
+        retry_input: &str,
+        owner: Option<&BotId>,
+        report_node: Option<&sa_protocol::NodeId>,
+        decision: crate::NewMasterDecision,
+    ) -> Result<(Task, sa_protocol::MasterDecision)> {
+        let bounded_note: String = task_note.trim().chars().take(500).collect();
+        let bounded_input: String = retry_input.trim().chars().take(4000).collect();
+        let now = now_ms();
+        let (task, recorded, seq) = self.store.write(|tx| {
+            let Some(mut task) = tasks::get(tx, id)? else {
+                return Ok(Err(EngineError::NotFound("没有这个任务".into())));
+            };
+            if task.state != TaskState::Blocked {
+                return Ok(Err(EngineError::Invalid(
+                    "任务已不在卡住状态，跳过自动重试".into(),
+                )));
+            }
+            if let Some(owner) = owner {
+                let Some(room) = rooms::get(tx, &task.room_id)? else {
+                    return Ok(Err(EngineError::NotFound("没有这个房间".into())));
+                };
+                if let Err(err) = check_owner(tx, &room.member_bot_ids, owner) {
+                    return Ok(Err(err));
+                }
+                task.owner_bot_id = Some(owner.clone());
+            }
+            if task.owner_bot_id.is_none() {
+                return Ok(Err(EngineError::Invalid(
+                    "这个任务还没有负责人，不能自动重试".into(),
+                )));
+            }
+            if let Some(nid) = report_node {
+                if let Some(mut node) = sa_store::nodes::get(tx, nid)? {
+                    if node.state.is_finished() && node.state != sa_protocol::NodeState::Reported {
+                        node.state = sa_protocol::NodeState::Reported;
+                        sa_store::nodes::update(tx, &node)?;
+                        events::append(
+                            tx,
+                            Some(&node.room_id),
+                            EventKind::NodeUpdated,
+                            &to_json(&node),
+                            now,
+                        )?;
+                    }
+                }
+            }
+            let recorded = crate::master::insert_decision_in_tx(tx, decision, now)?;
+            task.state = TaskState::Open;
+            task.note = bounded_note.clone();
+            if !bounded_input.is_empty() {
+                tasks::push_input(tx, &task.id, &bounded_input)?;
+            }
+            let seq = save_task(tx, &mut task, now)?;
+            Ok(Ok((task, recorded, seq)))
+        })??;
+        self.publish(seq);
+        self.audit(
+            crate::Audit::system(
+                "master.decision",
+                format!("主控动作「重试」：{}", recorded.approach_note),
+            )
+            .room(&task.room_id)
+            .task(Some(&task.id))
+            .detail(&recorded.reason),
+        );
+        Ok((task, recorded))
     }
 
     /// 取走人给这个任务的、工作会话还没读到的话。没有时是空字符串。
@@ -493,6 +590,7 @@ impl Engine {
                 }
             }
             let mut seq = save_task(tx, &mut task, now)?;
+            sa_store::master::clear_pending_question(tx, &task.id)?;
             if !step_checks.is_empty() {
                 sa_store::nodes::upsert_step_checks(tx, &task.id, step_checks, now)?;
             }
@@ -699,7 +797,7 @@ impl Engine {
     }
 }
 
-fn save_task(tx: &Transaction<'_>, task: &mut Task, now: i64) -> sa_store::Result<i64> {
+pub(crate) fn save_task(tx: &Transaction<'_>, task: &mut Task, now: i64) -> sa_store::Result<i64> {
     task.rev += 1;
     task.updated_at = now;
     tasks::update(tx, task)?;

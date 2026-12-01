@@ -237,11 +237,24 @@ pub struct ObserverPluginJudgement {
 }
 
 /// 喂给观察器的全部客观事实。
+/// 终端错误（`ObservationInput::error`）的来源：用于隔离模型/Harness 鉴权故障与 Stop 钩子等应用验证反馈。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalErrorSource {
+    /// 未标明来源的终端错误（按通用文本归类，不走模型凭证优先判定）。
+    #[default]
+    Unknown,
+    /// 来自内置模型服务或外部执行 harness（Codex / ClaudeCode 等）的终端错误。
+    ModelOrHarness,
+    /// 来自 Stop 钩子验证失败等应用层测试/校验反馈。
+    VerificationHook,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ObservationInput {
     pub run_state: Option<RunState>,
     pub report_status: Option<ReportStatus>,
     pub error: Option<String>,
+    pub error_source: TerminalErrorSource,
     pub halt_reason: Option<String>,
     pub user_reject_note: Option<String>,
     pub check: Option<CheckOutcome>,
@@ -342,7 +355,13 @@ pub fn observe(input: &ObservationInput) -> ObservationResult {
         .filter(|s| !s.is_empty())
     {
         objective_failed = true;
-        let kind = classify_text_failure(err);
+        let kind = match input.error_source {
+            TerminalErrorSource::ModelOrHarness if is_model_credential_error(err) => {
+                FailureCode::Model
+            }
+            TerminalErrorSource::VerificationHook => classify_command_failure("stop hook", err),
+            _ => classify_text_failure(err),
+        };
         push_sig(
             &mut signatures,
             &mut seen,
@@ -660,6 +679,25 @@ fn classify_tool_call_failure(call: &ObservedToolCall) -> Option<FailureSignatur
         format!("{} ({})：{}", call.tool, cmd_identity, diag)
     };
     Some(make_failure_signature(code, &detail))
+}
+
+/// 判断一段来自模型服务或执行 harness 的终端错误是否属于模型凭证/密钥配置失败。
+/// 仅应用于 `ObservationInput::error`（以及已归类为 `FailureCode::Model` 的签名），
+/// 不应用于验收命令或工具输出，避免应用级 `401 Unauthorized` 误触发模型鉴权放弃。
+pub fn is_model_credential_error(text: &str) -> bool {
+    let low = text.to_lowercase();
+    low.contains("模型服务拒绝了访问凭证")
+        || low.contains("密钥不对")
+        || low.contains("invalid api key")
+        || low.contains("invalid_api_key")
+        || low.contains("authentication failed")
+        || low.contains("http 401")
+        || low.contains("401 unauthorized")
+        || low.contains("没有配置强档模型")
+        || low.contains("没有配置均衡档模型")
+        || low.contains("没有配置轻量档模型")
+        || low.contains("没有配置模型")
+        || (low.contains("模型") && low.contains("密钥") && low.contains("没有配置"))
 }
 
 /// 从错误或看门狗停机文本中归类失败代码（覆盖 14 种签名）。

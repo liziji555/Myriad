@@ -404,6 +404,10 @@ pub enum MessageKind {
     /// 跨房间派活的一句话：别的房间的 Bot 派来的活，或者派出去的活的回报。
     /// `mentions` 是该接这句话的 Bot；内容是「一句话说明、空行、正文」。
     Handoff,
+    /// 主控发出的提问卡（01 第 1.3 节「问你」、`ask_user` 工具）：缺信息、不可逆操作或方案拿不准时请用户定夺。
+    Question,
+    /// 主控发出的说明卡（01 第 1.3 节「放弃」）：同一步失败 3 次无新做法或预算用完时，说明做到哪、卡在哪、建议怎么办。
+    Explanation,
 }
 
 str_enum!(MessageKind {
@@ -414,6 +418,8 @@ str_enum!(MessageKind {
     Routine => "routine",
     Event => "event",
     Handoff => "handoff",
+    Question => "question",
+    Explanation => "explanation",
 });
 
 /// 房间之外的地方。
@@ -1134,6 +1140,144 @@ pub struct Node {
     pub ended_at: Option<Millis>,
     #[serde(default)]
     pub trajectory_path: String,
+}
+
+/// 主控一轮可选的七个动作（01 主控与执行 第 1.3 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MasterActionKind {
+    /// 直接回答用户问题。
+    Answer,
+    /// 新建或修改计划。
+    Plan,
+    /// 派发就绪步骤。
+    Dispatch,
+    /// 节点失败后换做法重试（每步最多 2 次，共 3 次尝试）。
+    Retry,
+    /// 缺信息、不可逆操作或方案分歧时发提问卡。
+    AskUser,
+    /// 所有步骤完成且验收通过后交付结果卡。
+    Deliver,
+    /// 同一步失败 3 次无新做法或预算用完时发说明卡。
+    GiveUp,
+}
+
+str_enum!(MasterActionKind {
+    Answer => "answer",
+    Plan => "plan",
+    Dispatch => "dispatch",
+    Retry => "retry",
+    AskUser => "ask_user",
+    Deliver => "deliver",
+    GiveUp => "give_up",
+});
+
+impl MasterActionKind {
+    pub const ALL: [Self; 7] = [
+        Self::Answer,
+        Self::Plan,
+        Self::Dispatch,
+        Self::Retry,
+        Self::AskUser,
+        Self::Deliver,
+        Self::GiveUp,
+    ];
+}
+
+/// 重试换做法的维度（01 第 1.3 节：每次重试必须换 Bot / 换模型 / 换策略条目之一，不许原样重来）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RetryChangeKind {
+    #[default]
+    Initial,
+    SwitchBot,
+    SwitchModel,
+    SwitchStrategy,
+}
+
+str_enum!(RetryChangeKind {
+    Initial => "initial",
+    SwitchBot => "switch_bot",
+    SwitchModel => "switch_model",
+    SwitchStrategy => "switch_strategy",
+});
+
+/// 主控记录的一条决策与理由（01 第 1.3 节：写进轨迹，供后续进化改进主控决策）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MasterDecision {
+    pub id: String,
+    pub room_id: RoomId,
+    pub task_id: Option<TaskId>,
+    pub step_id: Option<String>,
+    pub node_id: Option<NodeId>,
+    pub action: MasterActionKind,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub approach_kind: RetryChangeKind,
+    #[serde(default)]
+    pub approach_key: String,
+    #[serde(default)]
+    pub approach_note: String,
+    /// 若本次决策为 `Retry` 且指定了目标模型档位（或换模型），持久化档位以便重启后沿用。
+    #[serde(default)]
+    pub model_tier: Option<ModelTier>,
+    #[ts(type = "number")]
+    pub created_at: Millis,
+}
+
+/// 固定格式「局面」中的步骤摘要（01 第 1.3 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SituationStep {
+    pub id: String,
+    pub goal: String,
+    pub status: StepStatus,
+    pub effect: StepEffect,
+    pub check: String,
+    pub fallback: String,
+    pub outcome: String,
+}
+
+/// 固定格式「局面」中的最近节点回报摘要。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SituationNode {
+    pub id: NodeId,
+    pub step_id: Option<String>,
+    pub bot_id: BotId,
+    pub state: NodeState,
+    pub verdict: Option<NodeVerdict>,
+    pub verdict_note: String,
+    pub signatures: Vec<FailureSignature>,
+    pub retry_of: Option<NodeId>,
+    pub cost: f64,
+}
+
+/// 固定格式「局面」中的剩余预算视图。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SituationBudget {
+    pub task_spent: f64,
+    pub task_limit: f64,
+    pub remaining: f64,
+}
+
+/// 主控每一轮看到的固定格式「局面」（01 第 1.3 节）：
+/// 任务目标、计划和每步状态、最近回报的结论和失败签名、剩余预算、相关经验（最多 800 token）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SituationBrief {
+    pub task_id: TaskId,
+    pub task_title: String,
+    pub task_scope: String,
+    pub task_acceptance: String,
+    pub task_state: TaskState,
+    pub steps: Vec<SituationStep>,
+    pub recent_nodes: Vec<SituationNode>,
+    pub tried_approaches: Vec<String>,
+    pub budget: SituationBudget,
+    pub experiences: Vec<String>,
+    pub experience_tokens: usize,
 }
 
 #[cfg(test)]

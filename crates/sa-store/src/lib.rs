@@ -13,6 +13,7 @@ pub mod effects;
 pub mod events;
 pub mod external;
 pub mod handoffs;
+pub mod master;
 pub mod messages;
 pub mod nodes;
 pub mod notices;
