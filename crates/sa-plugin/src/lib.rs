@@ -15,7 +15,7 @@ pub use host::{HostConfig, PluginHost, PluginState, PluginStatus};
 pub use manifest::{
     hash_directory, load_lock, load_manifest, save_lock, LOCK_FILENAME, MANIFEST_FILENAME,
 };
-pub use resource::{measure_process_tree, ProcessTreeUsage};
+pub use resource::{measure_process_tree, measure_process_trees, ProcessTreeUsage};
 pub use supervisor::{
     truncate_json_value, truncate_output_text, CircuitBreaker, FailureAction, FaultPolicy,
     DEFAULT_CALL_TIMEOUT_SECS, DEFAULT_CIRCUIT_THRESHOLD, DEFAULT_CIRCUIT_WINDOW_SECS,

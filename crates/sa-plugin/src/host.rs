@@ -8,6 +8,7 @@ use crate::manifest::{
     copy_plugin_dir, hash_directory, load_installed_versions, load_lock, load_manifest,
     resolve_absolute_path, save_installed_versions, save_lock, InstalledVersionRecord,
 };
+use crate::resource::measure_process_trees;
 use crate::supervisor::{
     truncate_json_value, truncate_output_text, CircuitBreaker, FailureAction, FaultPolicy,
 };
@@ -32,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, oneshot, Mutex as AsyncMutex};
+use tokio::sync::{broadcast, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -114,6 +115,14 @@ struct SupervisorEntry {
     breaker: CircuitBreaker,
     desired: Option<DesiredPluginSpec>,
     restart_task: Option<JoinHandle<()>>,
+    /// 独立追踪所有正在后台停机收尾的退场实例，与重试定时器解耦；
+    /// 任何生命周期操作（enable/restart/disable/remove/shutdown/自动重启）都必须等待其全部完成。
+    retiring: Vec<watch::Receiver<bool>>,
+}
+
+struct SpawnFailure {
+    err: PluginError,
+    post_handshake_crash: bool,
 }
 
 struct RunningPlugin {
@@ -127,6 +136,8 @@ struct RunningPlugin {
     processes: BTreeMap<String, Arc<PluginProcess>>,
     /// 所有不重复进程列表，用于停用时逐一优雅关闭与日志汇总。
     unique_processes: Vec<Arc<PluginProcess>>,
+    /// 插件级聚合资源巡检任务（跨所有不同 `command` 汇总 RSS 与进程数，统一执行清单 `[limits]`）。
+    resource_task: Option<JoinHandle<()>>,
     negotiated: PluginCapabilities,
     undo: Arc<Mutex<UndoTable>>,
 }
@@ -312,6 +323,9 @@ impl PluginHost {
         let mut results = Vec::new();
         for item in &lock.plugin {
             if !item.enabled {
+                // 通过不写盘的停用路径彻底清除监督器与退避定时器，并等待退场进程完全退出，
+                // 防止快照停用后原退避任务复活旧插件。
+                let _ = self.disable_inner(&item.name, false).await;
                 let st = PluginStatus {
                     name: item.name.clone(),
                     version: item.version.clone(),
@@ -507,9 +521,11 @@ impl PluginHost {
             .or_else(|| disk_entry.map(|p| p.config.clone()))
             .unwrap_or_default();
 
-        // 全部前置校验已通过：取消旧监督定时器，若存在旧运行实例则保留回滚快照并优雅停机释放共享 data/ 目录
-        // （支持独占存储锁），若新版本启动/握手失败再自动重启旧实例回滚。
+        // 全部前置校验已通过：取消旧监督定时器，等待任何故障退场实例彻底退出，
+        // 若存在旧运行实例则保留回滚快照并优雅停机释放共享 data/ 目录（支持独占存储锁），
+        // 若新版本启动/握手失败再自动重启旧实例回滚。
         self.cancel_restart_task_only(name);
+        self.wait_for_retiring(name).await;
         let rollback = {
             let previous = {
                 let mut running = self.inner.running.lock().unwrap();
@@ -517,7 +533,10 @@ impl PluginHost {
                     old.active.store(false, Ordering::SeqCst);
                 })
             };
-            if let Some(old) = previous {
+            if let Some(mut old) = previous {
+                if let Some(rm) = old.resource_task.take() {
+                    rm.abort();
+                }
                 old.undo.lock().unwrap().unwind(&self.inner.registry);
                 for proc in &old.unique_processes {
                     proc.shutdown().await;
@@ -543,7 +562,7 @@ impl PluginHost {
             .await
         {
             Ok(st) => st,
-            Err(err) => {
+            Err(fail) => {
                 if let Some((old_ver, old_dir, old_manifest, old_cfg)) = rollback {
                     let rb_gen = self.inner.next_instance_id.fetch_add(1, Ordering::Relaxed);
                     if let Ok(restored) = self
@@ -560,10 +579,35 @@ impl PluginHost {
                         .await
                     {
                         self.set_status(restored);
-                        return Err(err);
+                        return Err(fail.err);
                     }
                 }
-                let state = match &err {
+                // 首次启用时若进程已完成握手但在登记前崩溃退出，纳入监督退避恢复并计入熔断窗口；
+                // 不兼容或前置失败仍直接标 Incompatible/Failed，不自动重试。
+                if fail.post_handshake_crash && self.inner.config.fault_policy.auto_restart {
+                    {
+                        let mut sups = self.inner.supervisors.lock().unwrap();
+                        let entry = sups.entry(name.to_string()).or_default();
+                        entry.desired = Some(DesiredPluginSpec {
+                            name: name.to_string(),
+                            generation: new_generation,
+                            version: ver.clone(),
+                            plugin_dir,
+                            data_dir,
+                            manifest,
+                            plugin_config: plugin_cfg,
+                        });
+                    }
+                    schedule_failure_recovery(
+                        self.inner.clone(),
+                        name.to_string(),
+                        ver,
+                        new_generation,
+                        fail.err.to_string(),
+                    );
+                    return Err(fail.err);
+                }
+                let state = match &fail.err {
                     PluginError::Incompatible(_) => PluginState::Incompatible,
                     _ => PluginState::Failed,
                 };
@@ -572,9 +616,9 @@ impl PluginHost {
                     version: ver,
                     state,
                     capabilities: vec![],
-                    detail: err.to_string(),
+                    detail: fail.err.to_string(),
                 });
-                return Err(err);
+                return Err(fail.err);
             }
         };
 
@@ -622,8 +666,28 @@ impl PluginHost {
         }
     }
 
+    /// 等待指定插件所有正在后台收尾的退场进程全部结束并释放共享资源（如 `data/` 目录锁）。
+    async fn wait_for_retiring(&self, name: &str) {
+        let mut receivers: Vec<watch::Receiver<bool>> = {
+            let mut sups = self.inner.supervisors.lock().unwrap();
+            let Some(entry) = sups.get_mut(name) else {
+                return;
+            };
+            entry.retiring.retain(|rx| !*rx.borrow());
+            entry.retiring.clone()
+        };
+        for rx in &mut receivers {
+            let _ = rx.wait_for(|&done| done).await;
+        }
+        let mut sups = self.inner.supervisors.lock().unwrap();
+        if let Some(entry) = sups.get_mut(name) {
+            entry.retiring.retain(|rx| !*rx.borrow());
+        }
+    }
+
     async fn attempt_supervised_restart(&self, spec: DesiredPluginSpec) {
         let _guard = self.inner.lifecycle_lock.lock().await;
+        self.wait_for_retiring(&spec.name).await;
         let should_run = {
             let sups = self.inner.supervisors.lock().unwrap();
             let running = self.inner.running.lock().unwrap();
@@ -654,14 +718,13 @@ impl PluginHost {
             Ok(st) => {
                 self.set_status(st);
             }
-            Err(err) => {
+            Err(fail) => {
                 schedule_failure_recovery(
                     self.inner.clone(),
                     spec.name,
                     spec.version,
                     spec.generation,
-                    format!("自动重启失败：{err}"),
-                    None,
+                    format!("自动重启失败：{}", fail.err),
                 );
             }
         }
@@ -679,7 +742,7 @@ impl PluginHost {
         plugin_cfg: &BTreeMap<String, Value>,
         generation: u64,
         reset_breaker: bool,
-    ) -> Result<PluginStatus> {
+    ) -> std::result::Result<PluginStatus, SpawnFailure> {
         let instance_id = self.inner.next_instance_id.fetch_add(1, Ordering::Relaxed);
         let active = Arc::new(AtomicBool::new(true));
         let undo = Arc::new(Mutex::new(UndoTable::default()));
@@ -749,12 +812,6 @@ impl PluginHost {
                     heartbeat_timeout: self.inner.config.heartbeat_timeout,
                     heartbeat_max_misses: self.inner.config.heartbeat_max_misses,
                     max_message_bytes: self.inner.config.max_message_bytes,
-                    memory_limit_bytes: manifest
-                        .limits
-                        .memory_mb
-                        .map(|mb| u64::from(mb).saturating_mul(1024 * 1024)),
-                    max_processes: manifest.limits.max_processes,
-                    resource_poll_interval: self.inner.config.fault_policy.resource_poll_interval,
                     max_consecutive_protocol_errors: self
                         .inner
                         .config
@@ -780,6 +837,7 @@ impl PluginHost {
                         p
                     }
                     Err(err) => {
+                        let any_handshook_died = unique_processes.iter().any(|p| p.is_unhealthy());
                         {
                             let mut u = undo.lock().unwrap();
                             active.store(false, Ordering::SeqCst);
@@ -788,7 +846,10 @@ impl PluginHost {
                         for p in &unique_processes {
                             p.shutdown().await;
                         }
-                        return Err(err);
+                        return Err(SpawnFailure {
+                            err,
+                            post_handshake_crash: any_handshook_died,
+                        });
                     }
                 }
             };
@@ -892,10 +953,87 @@ impl PluginHost {
                 for p in &unique_processes {
                     p.shutdown().await;
                 }
-                return Err(PluginError::Process(
-                    "插件进程在握手完成后立即异常退出".into(),
-                ));
+                return Err(SpawnFailure {
+                    err: PluginError::Process("插件进程在握手完成后立即异常退出".into()),
+                    post_handshake_crash: true,
+                });
             }
+
+            // 插件级聚合资源巡检：把同一插件去重后的所有能力进程树汇总到同一 memory_mb / max_processes 预算下执行。
+            let mem_limit = manifest
+                .limits
+                .memory_mb
+                .map(|mb| u64::from(mb).saturating_mul(1024 * 1024));
+            let proc_limit = manifest.limits.max_processes;
+            let poll = self.inner.config.fault_policy.resource_poll_interval;
+            let root_pids: Vec<u32> = unique_processes.iter().filter_map(|p| p.pid()).collect();
+            let resource_task = if (mem_limit.is_some() || proc_limit.is_some())
+                && !poll.is_zero()
+                && !root_pids.is_empty()
+            {
+                let procs_bg = unique_processes.clone();
+                let active_bg = active.clone();
+                let cb_bg = callbacks.clone();
+                let plugin_name_bg = name.to_string();
+                Some(tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(poll).await;
+                        if !active_bg.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let pids_arg = root_pids.clone();
+                        let usage =
+                            tokio::task::spawn_blocking(move || measure_process_trees(&pids_arg))
+                                .await
+                                .ok()
+                                .flatten();
+                        let Some(usage) = usage else {
+                            break;
+                        };
+                        if !active_bg.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Some(max_bytes) = mem_limit {
+                            if usage.rss_bytes > max_bytes {
+                                let rss_mb = usage.rss_bytes as f64 / (1024.0 * 1024.0);
+                                let limit_mb = max_bytes as f64 / (1024.0 * 1024.0);
+                                let reason = format!(
+                                    "插件进程树聚合内存超限（当前 {rss_mb:.1} MiB > 上限 {limit_mb:.1} MiB），已强制停止"
+                                );
+                                for p in &procs_bg {
+                                    p.force_kill(&reason).await;
+                                }
+                                let cb_fire = cb_bg.clone();
+                                let name_fire = plugin_name_bg.clone();
+                                tokio::spawn(async move {
+                                    cb_fire.on_unhealthy(&name_fire, reason).await;
+                                });
+                                break;
+                            }
+                        }
+                        if let Some(max_procs) = proc_limit {
+                            if usage.process_count > max_procs {
+                                let reason = format!(
+                                    "插件聚合进程数超限（当前 {} > 上限 {}），已强制停止",
+                                    usage.process_count, max_procs
+                                );
+                                for p in &procs_bg {
+                                    p.force_kill(&reason).await;
+                                }
+                                let cb_fire = cb_bg.clone();
+                                let name_fire = plugin_name_bg.clone();
+                                tokio::spawn(async move {
+                                    cb_fire.on_unhealthy(&name_fire, reason).await;
+                                });
+                                break;
+                            }
+                        }
+                    }
+                }))
+            } else {
+                None
+            };
+
             // 先更新监督目标规格再写入 running，确保上线后任意时刻触发的 on_unhealthy 都能匹配到一致 generation。
             {
                 let mut sups = self.inner.supervisors.lock().unwrap();
@@ -927,6 +1065,7 @@ impl PluginHost {
                     manifest: manifest.clone(),
                     processes,
                     unique_processes,
+                    resource_task,
                     negotiated,
                     undo,
                 },
@@ -963,7 +1102,10 @@ impl PluginHost {
                 entry.active.store(false, Ordering::SeqCst);
             })
         };
-        let version = if let Some(entry) = removed {
+        let version = if let Some(mut entry) = removed {
+            if let Some(rm) = entry.resource_task.take() {
+                rm.abort();
+            }
             {
                 let mut u = entry.undo.lock().unwrap();
                 u.unwind(&self.inner.registry);
@@ -975,6 +1117,8 @@ impl PluginHost {
         } else {
             None
         };
+        // 即使此前因崩溃已从 running 摘除，停用/卸载/关停也必须等待所有退场进程收尾完毕后再返回。
+        self.wait_for_retiring(name).await;
 
         if persist_lock {
             let mut lock = load_lock(&self.inner.plugins_dir)?;
@@ -1418,20 +1562,27 @@ impl HostCallbacks for HostCallbackBridge {
             }
         };
 
-        let shutdown_done_rx = if let Some(entry) = dead {
+        if let Some(mut entry) = dead {
+            if let Some(rm) = entry.resource_task.take() {
+                rm.abort();
+            }
             entry.undo.lock().unwrap().unwind(&self.inner.registry);
             let procs = entry.unique_processes;
-            let (tx, rx) = oneshot::channel();
+            let (tx, rx) = watch::channel(false);
+            {
+                let mut sups = self.inner.supervisors.lock().unwrap();
+                sups.entry(self.plugin_name.clone())
+                    .or_default()
+                    .retiring
+                    .push(rx);
+            }
             tokio::spawn(async move {
                 for proc in &procs {
                     proc.shutdown().await;
                 }
-                let _ = tx.send(());
+                let _ = tx.send(true);
             });
-            Some(rx)
-        } else {
-            None
-        };
+        }
 
         schedule_failure_recovery(
             self.inner.clone(),
@@ -1439,7 +1590,6 @@ impl HostCallbacks for HostCallbackBridge {
             self.plugin_version.clone(),
             self.generation,
             reason,
-            shutdown_done_rx,
         );
     }
 }
@@ -1450,7 +1600,6 @@ fn schedule_failure_recovery(
     plugin_version: String,
     expected_generation: u64,
     reason: String,
-    shutdown_done_rx: Option<oneshot::Receiver<()>>,
 ) {
     let policy = inner.config.fault_policy.clone();
     let status = {
@@ -1489,9 +1638,6 @@ fn schedule_failure_recovery(
             FailureAction::RestartAfter { delay, attempt } => {
                 let inner_bg = inner.clone();
                 let handle = tokio::spawn(async move {
-                    if let Some(done_rx) = shutdown_done_rx {
-                        let _ = done_rx.await;
-                    }
                     tokio::time::sleep(delay).await;
                     let host = PluginHost { inner: inner_bg };
                     host.attempt_supervised_restart(spec).await;

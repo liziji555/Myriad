@@ -7,8 +7,7 @@
 //!   周期心跳 `ping` 检测、插件回调宿主服务及优雅 `shutdown` + `exit` 关闭。
 
 use crate::manifest::resolve_absolute_path;
-use crate::resource::measure_process_tree;
-use crate::supervisor::{DEFAULT_MAX_CONSECUTIVE_PROTOCOL_ERRORS, DEFAULT_RESOURCE_POLL_SECS};
+use crate::supervisor::DEFAULT_MAX_CONSECUTIVE_PROTOCOL_ERRORS;
 use crate::{PluginError, Result};
 use async_trait::async_trait;
 use sa_protocol::plugin::{
@@ -122,12 +121,6 @@ pub struct ProcessConfig {
     pub heartbeat_timeout: Duration,
     pub heartbeat_max_misses: u32,
     pub max_message_bytes: usize,
-    /// 可选进程树常驻内存上限（字节，来自清单 `[limits].memory_mb`）。
-    pub memory_limit_bytes: Option<u64>,
-    /// 可选进程树存活进程数上限（来自清单 `[limits].max_processes`）。
-    pub max_processes: Option<u32>,
-    /// 资源监控巡检周期。
-    pub resource_poll_interval: Duration,
     /// 连续协议违规/超长输出行达到此次数即强杀失控插件进程。
     pub max_consecutive_protocol_errors: u32,
     /// 宿主显式授权给该插件透传的环境变量名白名单（与清单 `permissions.secrets` 取交集，清单本身不得自我授权）。
@@ -149,9 +142,6 @@ impl Default for ProcessConfig {
             heartbeat_timeout: Duration::from_secs(HEARTBEAT_TIMEOUT_SECS),
             heartbeat_max_misses: HEARTBEAT_MAX_MISSES,
             max_message_bytes: MAX_MESSAGE_BYTES,
-            memory_limit_bytes: None,
-            max_processes: None,
-            resource_poll_interval: Duration::from_secs(DEFAULT_RESOURCE_POLL_SECS),
             max_consecutive_protocol_errors: DEFAULT_MAX_CONSECUTIVE_PROTOCOL_ERRORS,
             approved_secrets: BTreeSet::new(),
             extra_env: BTreeMap::new(),
@@ -216,13 +206,13 @@ struct SharedState {
 pub struct PluginProcess {
     shared: Arc<SharedState>,
     initialize_result: InitializeResult,
+    root_pid: Option<u32>,
     tree: Arc<AsyncMutex<Tree>>,
     stop_token: CancellationToken,
     writer_task: Mutex<Option<JoinHandle<()>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
     stderr_task: Mutex<Option<JoinHandle<()>>>,
     heartbeat_task: Mutex<Option<JoinHandle<()>>>,
-    resource_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl PluginProcess {
@@ -579,13 +569,13 @@ impl PluginProcess {
         let proc = Arc::new(Self {
             shared,
             initialize_result: init_result,
+            root_pid,
             tree,
             stop_token,
             writer_task: Mutex::new(Some(writer_task)),
             reader_task: Mutex::new(Some(reader_task)),
             stderr_task: Mutex::new(stderr_task),
             heartbeat_task: Mutex::new(None),
-            resource_task: Mutex::new(None),
         });
 
         // 6. 启动周期心跳任务（02 第 3.2 节：每 30 秒 ping，5 秒超时，连续 3 次失败触发不健康回调）
@@ -641,77 +631,15 @@ impl PluginProcess {
             *proc.heartbeat_task.lock().unwrap() = Some(handle);
         }
 
-        // 7. 启动内存与子进程数上限巡检任务（框架总纲 §5.7 / `[limits]`）
-        if (cfg.memory_limit_bytes.is_some() || cfg.max_processes.is_some())
-            && !cfg.resource_poll_interval.is_zero()
-        {
-            if let Some(pid) = root_pid {
-                let res_shared = proc.shared.clone();
-                let res_stop = proc.stop_token.clone();
-                let res_cb = callbacks.clone();
-                let res_tree = proc.tree.clone();
-                let mem_limit = cfg.memory_limit_bytes;
-                let proc_limit = cfg.max_processes;
-                let poll = cfg.resource_poll_interval;
-                let count_children = proc_limit.is_some();
-                let handle = tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            _ = res_stop.cancelled() => break,
-                            _ = tokio::time::sleep(poll) => {}
-                        }
-                        if res_shared.shutting_down.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let usage = tokio::task::spawn_blocking(move || {
-                            measure_process_tree(pid, count_children)
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-                        let Some(usage) = usage else {
-                            break;
-                        };
-                        if let Some(max_bytes) = mem_limit {
-                            if usage.rss_bytes > max_bytes {
-                                let rss_mb = usage.rss_bytes as f64 / (1024.0 * 1024.0);
-                                let limit_mb = max_bytes as f64 / (1024.0 * 1024.0);
-                                let reason = format!(
-                                    "插件进程树内存超限（当前 {rss_mb:.1} MiB > 上限 {limit_mb:.1} MiB），已强制停止"
-                                );
-                                push_log(&res_shared, format!("[资源超限] {reason}"));
-                                res_shared.stdin_broken.store(true, Ordering::SeqCst);
-                                fail_all_pending(&res_shared, &reason);
-                                res_tree.lock().await.kill();
-                                notify_unhealthy_once(&res_shared, &res_cb, reason).await;
-                                break;
-                            }
-                        }
-                        if let Some(max_procs) = proc_limit {
-                            if usage.process_count > max_procs {
-                                let reason = format!(
-                                    "插件进程数超限（当前 {} > 上限 {}），已强制停止",
-                                    usage.process_count, max_procs
-                                );
-                                push_log(&res_shared, format!("[资源超限] {reason}"));
-                                res_shared.stdin_broken.store(true, Ordering::SeqCst);
-                                fail_all_pending(&res_shared, &reason);
-                                res_tree.lock().await.kill();
-                                notify_unhealthy_once(&res_shared, &res_cb, reason).await;
-                                break;
-                            }
-                        }
-                    }
-                });
-                *proc.resource_task.lock().unwrap() = Some(handle);
-            }
-        }
-
         Ok(proc)
     }
 
     pub fn initialize_result(&self) -> &InitializeResult {
         &self.initialize_result
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.root_pid
     }
 
     pub fn logs(&self) -> Vec<String> {
@@ -720,6 +648,14 @@ impl PluginProcess {
 
     pub fn is_unhealthy(&self) -> bool {
         self.shared.unhealthy_notified.load(Ordering::SeqCst)
+    }
+
+    /// 供插件级聚合资源巡检调用：记录日志、标记通道损坏并立即终止整棵进程树。
+    pub async fn force_kill(&self, reason: &str) {
+        push_log(&self.shared, format!("[资源超限] {reason}"));
+        self.shared.stdin_broken.store(true, Ordering::SeqCst);
+        fail_all_pending(&self.shared, reason);
+        self.tree.lock().await.kill();
     }
 
     /// 发起一次宿主 → 插件 JSON-RPC 请求，支持超时与 `CancellationToken` 自动发送 `$/cancel`。
@@ -768,9 +704,6 @@ impl PluginProcess {
         }
         if let Some(hb) = self.heartbeat_task.lock().unwrap().take() {
             hb.abort();
-        }
-        if let Some(rm) = self.resource_task.lock().unwrap().take() {
-            rm.abort();
         }
         let mut graceful_exit_sent = false;
         if !self.shared.stdin_broken.load(Ordering::SeqCst) {

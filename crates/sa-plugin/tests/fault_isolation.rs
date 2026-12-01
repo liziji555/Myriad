@@ -11,8 +11,11 @@
 //! 8. 退避等待期间调用 `disable()` 绝不会在定时器到期后复活已停用插件。
 
 use sa_plugin::{FaultPolicy, HostConfig, PluginError, PluginHost, PluginState};
-use sa_protocol::plugin::{methods, HookDecision, HookEvent, HookRunParams};
+use sa_protocol::plugin::{
+    methods, HookDecision, HookEvent, HookRunParams, LockedPlugin, PluginsLock,
+};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -506,6 +509,132 @@ async fn disable_during_backoff_never_revives_plugin() {
         .status()
         .into_iter()
         .find(|s| s.name == "backoff-disable")
+        .unwrap();
+    assert_eq!(st.state, PluginState::Disabled);
+}
+
+#[tokio::test]
+async fn aggregate_max_processes_enforces_limit_across_distinct_capability_commands() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("src-multi-cmd");
+    let plugins_dir = tmp.path().join("plugins");
+    std::fs::create_dir_all(&src).unwrap();
+
+    let bin_escaped = test_plugin_bin().replace('\\', "\\\\");
+    // hook 与 observer 使用不同 command（产生 2 个独立进程），但清单声明 max_processes = 1
+    // 聚合资源监控必须汇总两者（2 > 1）并强杀整个插件实例！
+    std::fs::write(
+        src.join("myriad-plugin.toml"),
+        format!(
+            r#"[plugin]
+name = "multi-proc-plugin"
+version = "0.1.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides.hooks]
+command = ["{bin_escaped}", "--role-hook"]
+events = ["pre_tool_use"]
+
+[provides.observer]
+command = ["{bin_escaped}", "--role-observer"]
+
+[limits]
+max_processes = 1
+"#
+        ),
+    )
+    .unwrap();
+
+    let mut cfg = chaos_host_config();
+    cfg.fault_policy.auto_restart = false;
+    cfg.fault_policy.resource_poll_interval = Duration::from_millis(80);
+
+    let host = PluginHost::new(&plugins_dir, cfg);
+    let mut rx = host.subscribe();
+    host.install_dir(&src).await.unwrap();
+    host.enable("multi-proc-plugin", None).await.unwrap();
+
+    let killed = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let Ok(ev) = rx.recv().await {
+                if ev.name == "multi-proc-plugin" && ev.state == PluginState::Failed {
+                    return ev;
+                }
+            }
+        }
+    })
+    .await
+    .expect("aggregate max_processes = 1 across 2 distinct commands must trigger kill");
+    assert!(
+        killed.detail.contains("进程数超限"),
+        "expected aggregate process count violation, got: {}",
+        killed.detail
+    );
+
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn snapshot_disabling_plugin_in_backoff_never_revives_it() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("src-snap-disable");
+    let plugins_dir = tmp.path().join("plugins");
+    write_plugin(&src, "snap-backoff", Some(5), None, None);
+
+    let mut cfg = chaos_host_config();
+    cfg.fault_policy.initial_backoff = Duration::from_millis(200);
+
+    let host = PluginHost::new(&plugins_dir, cfg);
+    let mut rx = host.subscribe();
+    host.install_dir(&src).await.unwrap();
+    host.enable("snap-backoff", None).await.unwrap();
+
+    let _ = host
+        .call_plugin(
+            "snap-backoff",
+            "hook",
+            methods::HOOK_RUN,
+            json!({ "event": "pre_tool_use", "input": { "action": "crash" } }),
+            Duration::from_secs(2),
+            CancellationToken::new(),
+        )
+        .await;
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(ev) = rx.recv().await {
+                if ev.name == "snap-backoff" && ev.state == PluginState::Degraded {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // 在退避期间通过 load_lock 快照将其停用（enabled = false）
+    let disabled_snap = PluginsLock {
+        plugin: vec![LockedPlugin {
+            name: "snap-backoff".into(),
+            version: "0.1.0".into(),
+            source: "local".into(),
+            sha256: String::new(),
+            enabled: false,
+            config: BTreeMap::new(),
+        }],
+    };
+    let batch = host.load_lock(&disabled_snap).await;
+    assert_eq!(batch[0].state, PluginState::Disabled);
+
+    // 等超过退避时长后，绝不能被旧退避任务复活
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(!host.registry().has_any_for_plugin("snap-backoff"));
+    let st = host
+        .status()
+        .into_iter()
+        .find(|s| s.name == "snap-backoff")
         .unwrap();
     assert_eq!(st.state, PluginState::Disabled);
 }
