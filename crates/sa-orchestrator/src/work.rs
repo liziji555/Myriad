@@ -749,15 +749,26 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
 
     let stopped = shared.works.stopped.lock().unwrap().contains(&task.id);
     let halted = shared.works.halted.lock().unwrap().get(&task.id).cloned();
-    let (message_state, error) = match &end {
-        TurnEnd::Completed => (MessageState::Complete, None),
-        TurnEnd::Cancelled if stopped || halted.is_some() || !shared.shutdown.is_cancelled() => {
-            (MessageState::Cancelled, None)
-        }
-        TurnEnd::Cancelled => (MessageState::Interrupted, None),
+    let (message_state, error, error_source) = match &end {
+        TurnEnd::Completed => (
+            MessageState::Complete,
+            None,
+            crate::observer::TerminalErrorSource::Unknown,
+        ),
+        TurnEnd::Cancelled if stopped || halted.is_some() || !shared.shutdown.is_cancelled() => (
+            MessageState::Cancelled,
+            None,
+            crate::observer::TerminalErrorSource::Unknown,
+        ),
+        TurnEnd::Cancelled => (
+            MessageState::Interrupted,
+            None,
+            crate::observer::TerminalErrorSource::Unknown,
+        ),
         TurnEnd::Truncated => (
             MessageState::Failed,
             Some("回复太长，到了模型单次输出的上限，后面被截断了。".to_string()),
+            crate::observer::TerminalErrorSource::ModelOrHarness,
         ),
         TurnEnd::MaxSteps => (
             MessageState::Failed,
@@ -765,12 +776,25 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 "连续调用了 {} 次模型还没做完，先停在这里。可以让它继续，或者把任务拆小一点。",
                 work_max_steps
             )),
+            crate::observer::TerminalErrorSource::Unknown,
         ),
         TurnEnd::ContextLimit => (
             MessageState::Failed,
             Some("任务的对话太长，已经放不进模型的上下文窗口。".to_string()),
+            crate::observer::TerminalErrorSource::ModelOrHarness,
         ),
-        TurnEnd::Failed(reason) => (MessageState::Failed, Some(reason.clone())),
+        TurnEnd::Failed(reason) => {
+            let source = if reason.starts_with("Stop 钩子验证未通过：") {
+                crate::observer::TerminalErrorSource::VerificationHook
+            } else if reason.starts_with("你没有批准 ")
+                || reason.starts_with("任务的会话记录打不开：")
+            {
+                crate::observer::TerminalErrorSource::Unknown
+            } else {
+                crate::observer::TerminalErrorSource::ModelOrHarness
+            };
+            (MessageState::Failed, Some(reason.clone()), source)
+        }
     };
     // 不管怎么结束的，目录里的改动都记下来：下一次运行、验收都从这里接着。
     let (artifacts, full_cumulative_files) =
@@ -951,6 +975,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             run_state: Some(outcome.state),
             report_status: outcome.report.as_ref().map(|r| r.status),
             error: outcome.error.clone(),
+            error_source,
             halt_reason: halted.filter(|_| !stopped),
             user_reject_note: None,
             check: check_outcome,

@@ -237,6 +237,7 @@ impl Engine {
             )));
         }
         let task = self.change_task(id, |tx, task| {
+            let mut queued_input = note.to_string();
             if task.state == TaskState::Working {
                 if owner.is_some() {
                     return Err(EngineError::Invalid("任务正在做，先停下再换负责人".into()));
@@ -247,7 +248,10 @@ impl Engine {
                     ));
                 }
             } else {
-                let was_review = task.state == TaskState::Review;
+                let prev_state = task.state;
+                let prev_note = task.note.trim().to_string();
+                let prev_updated_at = task.updated_at;
+                let was_review = prev_state == TaskState::Review;
                 check_move(task, TaskState::Open)?;
                 if let Some(owner) = owner {
                     let room = rooms::get(tx, &task.room_id)?
@@ -259,6 +263,34 @@ impl Engine {
                     return Err(EngineError::Invalid(
                         "这个任务还没有负责人，先指定一个 Bot".into(),
                     ));
+                }
+                // 草稿或等待中任务在回答主控提问卡并恢复时，连同原提问卡（含选项）一并送给执行 Bot，
+                // 避免用户回复「选项 2」时新接手的 Bot 看不到问题和选项内容。
+                if !note.is_empty()
+                    && ((prev_state == TaskState::Draft && !prev_note.is_empty())
+                        || prev_state == TaskState::Waiting)
+                {
+                    let card = sa_store::messages::latest_for_task_kind(
+                        tx,
+                        &task.room_id,
+                        &task.id,
+                        sa_protocol::MessageKind::Question,
+                    )?;
+                    let question_ctx = card
+                        .filter(|m| {
+                            prev_state == TaskState::Draft || m.created_at == prev_updated_at
+                        })
+                        .map(|m| m.content)
+                        .or_else(|| {
+                            (prev_state == TaskState::Draft && !prev_note.is_empty())
+                                .then_some(prev_note)
+                        });
+                    if let Some(question_ctx) = question_ctx {
+                        let bounded_q: String = question_ctx.trim().chars().take(3000).collect();
+                        queued_input = format!(
+                            "【待确认问题（仅作背景参考）】\n{bounded_q}\n\n【用户回答】\n{note}"
+                        );
+                    }
                 }
                 task.state = TaskState::Open;
                 task.note = note.to_string();
@@ -280,7 +312,7 @@ impl Engine {
                 tasks::set_spend_floor(tx, &task.id, spent)?;
             }
             if !note.is_empty() {
-                tasks::push_input(tx, &task.id, note)?;
+                tasks::push_input(tx, &task.id, &queued_input)?;
             }
             Ok(())
         })?;

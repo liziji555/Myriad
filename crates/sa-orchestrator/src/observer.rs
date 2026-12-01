@@ -237,11 +237,24 @@ pub struct ObserverPluginJudgement {
 }
 
 /// 喂给观察器的全部客观事实。
+/// 终端错误（`ObservationInput::error`）的来源：用于隔离模型/Harness 鉴权故障与 Stop 钩子等应用验证反馈。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalErrorSource {
+    /// 未标明来源的终端错误（按通用文本归类，不走模型凭证优先判定）。
+    #[default]
+    Unknown,
+    /// 来自内置模型服务或外部执行 harness（Codex / ClaudeCode 等）的终端错误。
+    ModelOrHarness,
+    /// 来自 Stop 钩子验证失败等应用层测试/校验反馈。
+    VerificationHook,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ObservationInput {
     pub run_state: Option<RunState>,
     pub report_status: Option<ReportStatus>,
     pub error: Option<String>,
+    pub error_source: TerminalErrorSource,
     pub halt_reason: Option<String>,
     pub user_reject_note: Option<String>,
     pub check: Option<CheckOutcome>,
@@ -342,10 +355,12 @@ pub fn observe(input: &ObservationInput) -> ObservationResult {
         .filter(|s| !s.is_empty())
     {
         objective_failed = true;
-        let kind = if is_model_credential_error(err) {
-            FailureCode::Model
-        } else {
-            classify_text_failure(err)
+        let kind = match input.error_source {
+            TerminalErrorSource::ModelOrHarness if is_model_credential_error(err) => {
+                FailureCode::Model
+            }
+            TerminalErrorSource::VerificationHook => classify_command_failure("stop hook", err),
+            _ => classify_text_failure(err),
         };
         push_sig(
             &mut signatures,

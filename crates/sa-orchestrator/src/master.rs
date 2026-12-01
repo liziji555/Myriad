@@ -1519,10 +1519,41 @@ mod tests {
         );
         assert!(matches!(app_401_action, PlannedMasterAction::Retry(_)));
 
+        // Stop 钩子验证失败中包含 "invalid API key" 等应用测试文案：
+        // error_source 为 VerificationHook，归类为 Test 而非 Model，必须正常进入重试而非放弃。
+        let stop_hook_obs = crate::observer::observe(&crate::observer::ObservationInput {
+            error: Some(
+                "Stop 钩子验证未通过：test result: FAILED — invalid API key accepted by application"
+                    .into(),
+            ),
+            error_source: crate::observer::TerminalErrorSource::VerificationHook,
+            ..Default::default()
+        });
+        assert!(stop_hook_obs
+            .signatures
+            .iter()
+            .all(|s| s.code != FailureCode::Model));
+        let mut stop_hook_node = sample_failed_node("bot_master", FailureCode::Test);
+        stop_hook_node.signatures = stop_hook_obs.signatures;
+        stop_hook_node.verdict_note = stop_hook_obs.note;
+        let stop_hook_action = pick_next_action(
+            &brief,
+            &stop_hook_node,
+            ModelTier::Strong,
+            &[],
+            &bots,
+            std::slice::from_ref(&initial_key),
+            &["初始尝试".into()],
+            1,
+            DEFAULT_MAX_STEP_RETRIES,
+        );
+        assert!(matches!(stop_hook_action, PlannedMasterAction::Retry(_)));
+
         // Codex 等外部 harness 返回终端错误 `unexpected status 401 Unauthorized`（不带 HTTP 前缀）：
-        // observer 归类为 Model，主控识别为鉴权失败并直接放弃。
+        // error_source 为 ModelOrHarness，observer 归类为 Model，主控识别为鉴权失败并直接放弃。
         let codex_obs = crate::observer::observe(&crate::observer::ObservationInput {
             error: Some("unexpected status 401 Unauthorized".into()),
+            error_source: crate::observer::TerminalErrorSource::ModelOrHarness,
             ..Default::default()
         });
         assert!(codex_obs

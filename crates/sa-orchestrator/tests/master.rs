@@ -361,3 +361,137 @@ async fn reported_blocked_with_long_brief_retries_without_resetting_spend_floor(
 
     orch.shutdown().await;
 }
+
+#[tokio::test]
+async fn draft_question_answer_delivers_question_options_and_reply_to_assigned_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let engine = Arc::new(Engine::new(Store::open_in_memory().unwrap()).unwrap());
+    engine.ensure_defaults().unwrap();
+    let room = engine.list_rooms().unwrap().remove(0);
+    let master_bot = engine.list_bots().unwrap().remove(0);
+    let worker_bot = engine
+        .create_bot("后端工程师", ModelTier::Strong, "负责数据库迁移")
+        .unwrap();
+    engine.add_room_member(&room.id, &worker_bot.id).unwrap();
+
+    // 创建一个未指派负责人的草稿任务。
+    let draft = engine
+        .create_task(sa_engine::NewTask {
+            room_id: room.id.clone(),
+            title: "数据表迁移".into(),
+            scope: "按用户选择的目标表执行迁移".into(),
+            acceptance: String::new(),
+            owner_bot_id: None,
+            created_by: sa_protocol::Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    assert_eq!(draft.state, TaskState::Draft);
+
+    let ask_args = json!({
+        "question": "本次迁移需要处理哪张表？",
+        "context": "两张表结构不同，需要明确目标表名。",
+        "options": ["customers", "customers_archive"],
+        "recommended": "customers_archive",
+        "task_id": draft.id.as_str()
+    })
+    .to_string();
+    let report_done = json!({ "status": "done", "summary": "已按选项 2 处理 customers_archive" }).to_string();
+    let mock = Arc::new(MockProvider::scripted(vec![
+        // 1-2: 主控调用 ask_user 发出提问卡并回复房间
+        MockReply::tool_calls("", &[("ask_draft", "ask_user", &ask_args)]),
+        MockReply::text("已就草稿发出提问卡。"),
+        // 3-4: 被指派的执行 Bot 首轮执行并 report 完成
+        MockReply::tool_calls("", &[("rep_1", "report", &report_done)]),
+        MockReply::text("已完成迁移。"),
+    ]));
+    let settings = Settings {
+        sessions_dir: data.join("sessions"),
+        fence: Fence::new(&work, std::slice::from_ref(&data)).unwrap(),
+        prompt: None,
+        max_steps: 10,
+        max_parallel_bots: 3,
+        max_parallel_harness: sa_orchestrator::DEFAULT_MAX_PARALLEL_HARNESS,
+        allow_private_network: false,
+        approval_timeout: Duration::from_secs(60),
+        work_dir: data.join("tasks"),
+        github: None,
+        budget: Budget::default(),
+        watchdog: Default::default(),
+        routines: Default::default(),
+    };
+    let orch = Orchestrator::new(engine.clone(), Arc::new(FixedModels(mock.clone())), settings);
+
+    // 只点名主控提出带编号选项的提问卡，避免房间内其他成员消费脚本回复。
+    orch.post_message(
+        &room.id,
+        format!("@{} 帮我看一下这个迁移草稿", master_bot.name),
+    )
+    .await
+    .unwrap();
+    for _ in 0..300 {
+        let page = engine.list_messages(&room.id, None, 100).unwrap();
+        let has_q = page
+            .messages
+            .iter()
+            .any(|m| m.kind == MessageKind::Question);
+        let done_reply = page.messages.iter().any(|m| {
+            m.kind == MessageKind::Chat
+                && m.state == sa_protocol::MessageState::Complete
+                && m.content.contains("已就草稿发出提问卡")
+        });
+        if has_q && done_reply {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(engine.get_task(&draft.id).unwrap().state, TaskState::Draft);
+
+    // 用户选定负责人并只回复编号「选项 2」，通过 resume_task 同时启动任务。
+    orch.resume_task(&draft.id, "选项 2".into(), Some(worker_bot.id.clone()))
+        .await
+        .unwrap();
+
+    for _ in 0..300 {
+        let state = engine.get_task(&draft.id).unwrap().state;
+        if state == TaskState::Review {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(engine.get_task(&draft.id).unwrap().state, TaskState::Review);
+
+    // 检查新指派的 Bot 第一轮实际收到的请求里同时包含原问题、两个表名选项和用户的「选项 2」。
+    let seen = mock.requests();
+    let worker_first_turn = seen
+        .iter()
+        .find(|req| {
+            req.messages
+                .iter()
+                .any(|m| m.content.contains("【任务】数据表迁移"))
+        })
+        .expect("应捕获到新指派执行 Bot 的首轮请求");
+    let combined: String = worker_first_turn
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        combined.contains("本次迁移需要处理哪张表"),
+        "执行 Bot 首轮应看到原问题，实际：{combined}"
+    );
+    assert!(
+        combined.contains("customers") && combined.contains("customers_archive"),
+        "执行 Bot 首轮应看到提问卡的完整选项列表，实际：{combined}"
+    );
+    assert!(
+        combined.contains("选项 2"),
+        "执行 Bot 首轮应看到用户的回答，实际：{combined}"
+    );
+
+    orch.shutdown().await;
+}
