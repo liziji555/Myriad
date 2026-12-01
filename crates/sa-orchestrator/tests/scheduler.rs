@@ -1087,3 +1087,270 @@ async fn harness_plan_edited_during_approval_acquires_external_slot_before_launc
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     orch.shutdown().await;
 }
+
+#[tokio::test]
+async fn two_approved_harness_tasks_with_single_permit_and_external_edit_do_not_deadlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let work = dir.path().join("work");
+    init_git_repo(&work);
+    let engine = Arc::new(Engine::new(Store::open_in_memory().unwrap()).unwrap());
+    engine.ensure_defaults().unwrap();
+    let settings = Settings {
+        sessions_dir: data.join("sessions"),
+        fence: Fence::new(&work, std::slice::from_ref(&data)).unwrap(),
+        prompt: None,
+        max_steps: 6,
+        max_parallel_bots: 3,
+        // 仅允许 1 个 harness 进程并发，专门验证双任务审批 + 计划改为 External 时绝不 AB-BA 死锁。
+        max_parallel_harness: 1,
+        allow_private_network: false,
+        approval_timeout: Duration::from_secs(30),
+        work_dir: data.join("tasks"),
+        github: None,
+        budget: Budget::default(),
+        watchdog: Default::default(),
+        routines: Default::default(),
+    };
+    let mock = Arc::new(MockProvider::scripted(vec![]));
+    let orch = Orchestrator::new(engine.clone(), Arc::new(FixedModels(mock)), settings);
+    let room = engine.list_rooms().unwrap().remove(0);
+    let bot_a = engine
+        .create_harness_bot(
+            "工具甲",
+            ModelTier::Mid,
+            "",
+            sa_protocol::Harness::Command,
+            &format!("\"{FAKE_HARNESS}\""),
+        )
+        .unwrap();
+    let bot_b = engine
+        .create_harness_bot(
+            "工具乙",
+            ModelTier::Mid,
+            "",
+            sa_protocol::Harness::Command,
+            &format!("\"{FAKE_HARNESS}\""),
+        )
+        .unwrap();
+    engine.add_room_member(&room.id, &bot_a.id).unwrap();
+    engine.add_room_member(&room.id, &bot_b.id).unwrap();
+
+    let task_a = engine
+        .create_task(NewTask {
+            room_id: room.id.clone(),
+            title: "Harness 任务 A".into(),
+            scope: "写 alpha".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(bot_a.id),
+            created_by: Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    engine
+        .update_plan(
+            &task_a.id,
+            vec![step("wa", StepEffect::Write, &["crates/alpha"], &[])],
+            "写 alpha",
+        )
+        .unwrap();
+
+    let task_b = engine
+        .create_task(NewTask {
+            room_id: room.id.clone(),
+            title: "Harness 任务 B".into(),
+            scope: "写 beta".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(bot_b.id),
+            created_by: Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    engine
+        .update_plan(
+            &task_b.id,
+            vec![step("wb", StepEffect::Write, &["crates/beta"], &[])],
+            "写 beta",
+        )
+        .unwrap();
+
+    orch.resume_tasks();
+
+    // 等两个 harness 任务都发出启动审批卡。
+    let mut approvals: Vec<(TaskId, sa_protocol::ApprovalId)> = Vec::new();
+    for _ in 0..300 {
+        let msgs = engine.list_messages(&room.id, None, 100).unwrap().messages;
+        approvals = msgs
+            .iter()
+            .filter_map(|m| {
+                let tid = m.task_id.clone()?;
+                let aid = m
+                    .steps
+                    .iter()
+                    .find_map(|s| s.approval.as_ref().map(|a| a.id.clone()))?;
+                Some((tid, aid))
+            })
+            .collect();
+        if approvals.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(approvals.len(), 2, "A 和 B 均应发出启动审批卡");
+
+    // 审批前把 A 改成 External（与 B 冲突），再依次批准 A 和 B：二者不得死锁，都应顺利进入 Review。
+    engine
+        .update_plan(
+            &task_a.id,
+            vec![step("ext_a", StepEffect::External, &[], &[])],
+            "改为外部发布",
+        )
+        .unwrap();
+    orch.notify_plan_updated();
+
+    let aid_a = approvals
+        .iter()
+        .find(|(tid, _)| tid == &task_a.id)
+        .unwrap()
+        .1
+        .clone();
+    let aid_b = approvals
+        .iter()
+        .find(|(tid, _)| tid == &task_b.id)
+        .unwrap()
+        .1
+        .clone();
+    assert!(orch.decide(&aid_a, sa_protocol::ApprovalDecision::Once));
+    assert!(orch.decide(&aid_b, sa_protocol::ApprovalDecision::Once));
+
+    wait_for_review(&engine, &[task_a.id, task_b.id]).await;
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn plan_edit_removing_conflict_unblocks_waiting_launch_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(GateProvider {
+        gate: gate.clone(),
+        entered: entered.clone(),
+        calls: calls.clone(),
+        release_first_only: true,
+    });
+    let (engine, orch, work) = boot(dir.path(), provider, 3);
+    let room = engine.list_rooms().unwrap().remove(0);
+    let builtin_bot = engine.list_bots().unwrap().remove(0);
+    let harness_bot = engine
+        .create_harness_bot(
+            "外部执行者",
+            ModelTier::Mid,
+            "",
+            sa_protocol::Harness::Command,
+            &format!("\"{FAKE_HARNESS}\""),
+        )
+        .unwrap();
+    engine.add_room_member(&room.id, &harness_bot.id).unwrap();
+
+    // 任务 B（内置）先占住 crates/beta 写锁并阻塞在 gate 上。
+    let task_b = engine
+        .create_task(NewTask {
+            room_id: room.id.clone(),
+            title: "长耗时写任务 B".into(),
+            scope: "写 beta".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(builtin_bot.id),
+            created_by: Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    engine
+        .update_plan(
+            &task_b.id,
+            vec![step("wb", StepEffect::Write, &["crates/beta"], &[])],
+            "写 beta",
+        )
+        .unwrap();
+
+    // 任务 A（harness）初始计划与 B 不相交（Write alpha），进入启动审批等待。
+    let task_a = engine
+        .create_task(NewTask {
+            room_id: room.id.clone(),
+            title: "待解除冲突的 Harness 任务 A".into(),
+            scope: "等待审批".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(harness_bot.id),
+            created_by: Sender::User,
+            workspace: work.display().to_string(),
+        })
+        .unwrap();
+    engine
+        .update_plan(
+            &task_a.id,
+            vec![step("wa", StepEffect::Write, &["crates/alpha"], &[])],
+            "写 alpha",
+        )
+        .unwrap();
+
+    let entered_wait = entered.notified();
+    tokio::pin!(entered_wait);
+    entered_wait.as_mut().enable();
+    orch.resume_tasks();
+
+    tokio::time::timeout(Duration::from_secs(5), entered_wait)
+        .await
+        .expect("任务 B 应已启动并停在 gate");
+    let mut approval_id = None;
+    for _ in 0..300 {
+        let msgs = engine.list_messages(&room.id, None, 100).unwrap().messages;
+        if let Some(id) = msgs.iter().find_map(|m| {
+            m.steps
+                .iter()
+                .find_map(|s| s.approval.as_ref().map(|a| a.id.clone()))
+        }) {
+            approval_id = Some(id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let approval_id = approval_id.expect("任务 A 应发出启动审批卡");
+
+    // 审批前把 A 改为 External，再批准 A：此时 A 因与正在运行的 B 冲突而停在启动准入等待。
+    engine
+        .update_plan(
+            &task_a.id,
+            vec![step("ext_a", StepEffect::External, &[], &[])],
+            "暂时改为外部步骤",
+        )
+        .unwrap();
+    assert!(orch.decide(&approval_id, sa_protocol::ApprovalDecision::Once));
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        engine.get_task(&task_a.id).unwrap().state,
+        TaskState::Working,
+        "任务 A 应在准入等待中，尚未因旧计划误放行完成"
+    );
+
+    // 在 B 仍未结束时，把 A 改回与 B 无冲突的 Read crates/alpha 并通知调度器：
+    // A 必须立刻重载最新计划并完成，绝不能被过时的 External 计划继续卡住！
+    engine
+        .update_plan(
+            &task_a.id,
+            vec![step("ra", StepEffect::Read, &["crates/alpha"], &[])],
+            "改为只读 alpha 以解除冲突",
+        )
+        .unwrap();
+    orch.notify_plan_updated();
+
+    wait_for_review(&engine, std::slice::from_ref(&task_a.id)).await;
+    assert_eq!(
+        engine.get_task(&task_b.id).unwrap().state,
+        TaskState::Working,
+        "任务 A 应在任务 B 结束前就被新计划解除阻塞并完成"
+    );
+
+    gate.notify_waiters();
+    wait_for_review(&engine, std::slice::from_ref(&task_b.id)).await;
+    orch.shutdown().await;
+}

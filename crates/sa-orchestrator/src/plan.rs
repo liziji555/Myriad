@@ -285,8 +285,6 @@ impl Tool for PlanUpdateTool {
         // 先完整校验候选计划修订是否合法（不合法直接拒绝，绝不释放当前写锁），
         // 校验通过后再阻塞等待目标阶段的冲突准入。
         let is_own_work_session = self.default_task_id.as_ref() == Some(&task_id);
-        let _transition_guard =
-            is_own_work_session.then(|| crate::work::begin_slot_transition(&self.shared, &task_id));
         let mut acquired_prev_slot: Option<Option<crate::scheduler::ActiveSlot>> = None;
         let mut work_ws: Option<String> = None;
         if is_own_work_session {
@@ -424,25 +422,19 @@ impl Tool for PlanUpdateTool {
 
         if let Some(ws) = work_ws {
             // 在 `works.running` 互斥锁下直接核对实时槽位是否仍与落盘后的计划一致；
-            // 若期间有外部编辑导致不一致，则经冲突准入重新获取并推进 plan_revision。
+            // 若期间有外部编辑导致不一致，则经冲突准入重新获取。
             let committed_slot = crate::scheduler::task_slot_from_plan(
                 &self.room_id,
                 &ws,
                 &plan.task_id,
                 Some(&plan),
             );
-            crate::work::ensure_live_slot(
-                &self.shared,
-                &plan.task_id,
-                committed_slot,
-                plan.revision,
-                &ctx.cancel,
-            )
-            .await
-            .map_err(ToolError)?;
+            crate::work::ensure_live_slot(&self.shared, &plan.task_id, committed_slot, &ctx.cancel)
+                .await
+                .map_err(ToolError)?;
         } else {
-            // 房间主控代改计划：仅在工作会话未切换且无冲突时刷新运行槽位，并唤醒调度器。
-            crate::work::refresh_slot_and_kick(&self.shared, &plan.task_id, &plan);
+            // 房间主控代改计划：绝不削弱已在运行任务的活跃槽位，只广播唤醒启动准入等待者与排队调度器。
+            crate::work::notify_plan_updated(&self.shared);
         }
 
         Ok(format!(
