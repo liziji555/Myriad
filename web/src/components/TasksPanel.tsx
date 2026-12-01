@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { STATE_LABEL, groupTasks, isFinished, runsOf, type TaskBoard } from "../api/tasks";
+import {
+  STATE_LABEL,
+  groupTasks,
+  isFinished,
+  planOf,
+  planSummary,
+  runsOf,
+  type TaskBoard,
+} from "../api/tasks";
 import type { TaskActions } from "../api/useWorkspace";
-import type { Bot, BotId, Room, Run, Task, TaskId } from "../api/types";
+import type { Bot, BotId, Room, Run, Task, TaskId, TaskPlan } from "../api/types";
 import { Artifacts, StateBadge, TaskActionBar } from "./TaskCards";
+import { TaskPlanSheet } from "./TaskPlanSheet";
 
 interface Props {
   room: Room;
@@ -28,6 +37,7 @@ export function TasksPanel({ room, board, members, bots, actions, focus, onFocus
       key={task.id}
       task={task}
       runs={runsOf(board, task.id)}
+      plan={planOf(board, task.id)}
       members={members}
       bots={bots}
       actions={actions}
@@ -95,6 +105,7 @@ const NOTE_LABEL: Partial<Record<Task["state"], string>> = {
 function TaskItem({
   task,
   runs,
+  plan,
   members,
   bots,
   actions,
@@ -103,6 +114,7 @@ function TaskItem({
 }: {
   task: Task;
   runs: readonly Run[];
+  plan: TaskPlan | undefined;
   members: readonly Bot[];
   bots: readonly Bot[];
   actions: TaskActions;
@@ -111,29 +123,33 @@ function TaskItem({
 }) {
   const row = useRef<HTMLLIElement>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const { loadRuns } = actions;
-  // 展开时拉一次执行历史；任务每变一次（又跑了一轮）再拉一次。
+  const { loadRuns, loadPlan } = actions;
+  // 展开时拉一次执行历史和落盘计划；任务每变一次再拉一次。
   useEffect(() => {
     if (!open) return;
     let stale = false;
     setLoadError(null);
-    loadRuns(task.id).catch((cause: unknown) => {
+    Promise.all([loadRuns(task.id), loadPlan(task.id)]).catch((cause: unknown) => {
       if (!stale) setLoadError(cause instanceof Error ? cause.message : String(cause));
     });
     return () => {
       stale = true;
     };
-  }, [open, task.id, task.rev, loadRuns]);
+  }, [open, task.id, task.rev, loadRuns, loadPlan]);
   useEffect(() => {
     if (open) row.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
 
   const owner = bots.find((bot) => bot.id === task.owner_bot_id)?.name;
+  const progress = plan?.current ? planSummary(plan.current) : null;
   return (
     <li ref={row} className="sa-task" data-open={open} data-task-id={task.id}>
       <button type="button" className="sa-row" aria-expanded={open} onClick={onToggle}>
         <span className="sa-row-label">{task.title}</span>
-        <span className="sa-row-meta">{owner ?? "没有负责人"}</span>
+        <span className="sa-row-meta">
+          {progress && progress.total > 0 ? `${progress.done}/${progress.total} · ` : ""}
+          {owner ?? "没有负责人"}
+        </span>
       </button>
       {open && (
         <div className="sa-task-detail">
@@ -143,6 +159,7 @@ function TaskItem({
               {NOTE_LABEL[task.state] ?? "说明"}：{task.note}
             </p>
           )}
+          <TaskPlanSheet plan={plan} compact />
           <dl className="sa-task-fields">
             <dt>要做什么</dt>
             <dd>{task.scope}</dd>

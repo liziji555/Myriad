@@ -1067,6 +1067,11 @@ async fn turn(
                         shared: shared.clone(),
                         from: bot.clone(),
                     });
+                    tools.register(crate::plan::PlanUpdateTool {
+                        shared: shared.clone(),
+                        room_id: room_id.clone(),
+                        default_task_id: None,
+                    });
                 }
                 tools.register(AskBotTool {
                     shared: shared.clone(),

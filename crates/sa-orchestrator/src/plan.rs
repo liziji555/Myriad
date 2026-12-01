@@ -6,7 +6,8 @@
 use crate::room::db;
 use crate::Shared;
 use async_trait::async_trait;
-use sa_protocol::{PermissionMode, RoomId, UpdateRoomRequest};
+use sa_engine::{format_plan_brief, PlanStepPatch};
+use sa_protocol::{PermissionMode, PlanStep, RoomId, StepStatus, TaskId, UpdateRoomRequest};
 use sa_tools::{Permission, Tool, ToolCtx, ToolError, ToolResult};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -131,5 +132,188 @@ impl Tool for SubmitPlanTool {
             "用户已批准方案！房间已自动切换为执行模式（Ask）。请简短确认并立即结束当前规划步骤（不要再调用只读工具），系统会立刻为你解锁全部写入与执行工具进入实施阶段。"
                 .into(),
         )
+    }
+}
+
+/// `plan_update`：主控或在任务工作会话里落盘/修改任务步骤计划（01 主控与执行 第 2 节、05 接口 第 6 节）。
+pub(crate) struct PlanUpdateTool {
+    pub shared: Arc<Shared>,
+    pub room_id: RoomId,
+    /// 在任务工作会话里固定绑定当前任务，Bot 不必每次重复填 `task_id`。
+    pub default_task_id: Option<TaskId>,
+}
+
+#[derive(Deserialize)]
+struct StepUpdateInput {
+    id: String,
+    #[serde(default)]
+    status: Option<StepStatus>,
+    #[serde(default)]
+    outcome: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PlanUpdateInput {
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    steps: Option<Vec<PlanStep>>,
+    #[serde(default)]
+    step_updates: Option<Vec<StepUpdateInput>>,
+}
+
+#[async_trait]
+impl Tool for PlanUpdateTool {
+    fn name(&self) -> &'static str {
+        "plan_update"
+    }
+
+    fn description(&self) -> String {
+        "新建或更新任务的落盘计划（结构化步骤表）。计划持久化在数据库里，重启后可从下一个未完成步骤继续。\
+         新建或大改计划时传完整 `steps`；仅推进已有步骤状态或写结论时可传 `step_updates`。\
+         注意：已标记 `done` 的步骤结论不可修改或删除；未填 `effect` 的步骤按 `external` 算。短任务（一步能做完）不必建计划。"
+            .into()
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": {
+                    "type": "string",
+                    "description": "任务 ID（在任务工作会话里可省略，默认当前任务）"
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "本次新建或修改计划的原因"
+                },
+                "steps": {
+                    "type": "array",
+                    "description": "完整的步骤表（新建计划或增删改步骤时使用）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string", "description": "步骤编号，如 s1、s2" },
+                            "goal": { "type": "string", "description": "这一步的目标" },
+                            "role": { "type": "string", "description": "建议的角色（可选）" },
+                            "needs": { "type": "array", "items": { "type": "string" }, "description": "依赖的前置步骤编号" },
+                            "effect": { "type": "string", "enum": ["pure", "read", "write", "external"], "description": "作用范围；不填默认 external" },
+                            "touches": { "type": "array", "items": { "type": "string" }, "description": "预计读写的路径范围" },
+                            "check": { "type": "string", "description": "验收条件（尽量写成命令）" },
+                            "budget": {
+                                "type": "object",
+                                "properties": {
+                                    "cny": { "type": "number" },
+                                    "minutes": { "type": "integer" }
+                                }
+                            },
+                            "fallback": { "type": "string", "description": "备用方案（可选）" },
+                            "status": { "type": "string", "enum": ["pending", "running", "done", "failed", "cancelled"] },
+                            "outcome": { "type": "string", "description": "完成或失败后的简短结论" }
+                        },
+                        "required": ["id", "goal"]
+                    }
+                },
+                "step_updates": {
+                    "type": "array",
+                    "description": "快捷更新已有步骤的状态和结论（无需重传整张表）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "status": { "type": "string", "enum": ["pending", "running", "done", "failed", "cancelled"] },
+                            "outcome": { "type": "string" }
+                        },
+                        "required": ["id"]
+                    }
+                }
+            }
+        })
+    }
+
+    fn title(&self, input: &Value) -> String {
+        let reason = input["reason"].as_str().unwrap_or("").trim();
+        if reason.is_empty() {
+            "更新任务计划".into()
+        } else {
+            let short: String = reason.chars().take(28).collect();
+            format!("更新计划：{short}")
+        }
+    }
+
+    fn is_read_only(&self, _input: &Value) -> bool {
+        true
+    }
+
+    fn finishes_once_started(&self) -> bool {
+        true
+    }
+
+    async fn call(&self, input: Value, _ctx: &ToolCtx) -> ToolResult {
+        let parsed: PlanUpdateInput =
+            serde_json::from_value(input).map_err(|e| ToolError(format!("计划参数不对：{e}")))?;
+        let task_id = match (
+            parsed
+                .task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            &self.default_task_id,
+        ) {
+            (Some(id), Some(bound)) if id != bound.as_str() => {
+                return Err(ToolError::new(format!(
+                    "当前工作会话只能更新本任务（{}）的计划，不能修改其他任务",
+                    bound
+                )));
+            }
+            (Some(id), _) => TaskId::from(id.to_string()),
+            (None, Some(bound)) => bound.clone(),
+            (None, None) => {
+                return Err(ToolError::new("请传入要更新计划的 task_id。"));
+            }
+        };
+        if parsed.steps.is_some() && parsed.step_updates.is_some() {
+            return Err(ToolError::new("steps 和 step_updates 每次只传一个。"));
+        }
+        let engine = self.shared.engine.clone();
+        let room_id = self.room_id.clone();
+        let reason = parsed.reason;
+        let steps = parsed.steps;
+        let updates = parsed.step_updates;
+        let plan = db(move || {
+            let task = engine.get_task(&task_id)?;
+            if task.room_id != room_id {
+                return Err(sa_engine::EngineError::Invalid(
+                    "只能更新当前房间里任务的计划".into(),
+                ));
+            }
+            if let Some(steps) = steps {
+                engine.update_plan(&task_id, steps, &reason)
+            } else if let Some(updates) = updates {
+                let patches = updates
+                    .into_iter()
+                    .map(|u| PlanStepPatch {
+                        id: u.id,
+                        status: u.status,
+                        outcome: u.outcome,
+                    })
+                    .collect();
+                engine.patch_plan_steps(&task_id, patches, &reason)
+            } else {
+                Err(sa_engine::EngineError::Invalid(
+                    "请提供 steps（完整步骤表）或 step_updates（步骤状态更新）".into(),
+                ))
+            }
+        })
+        .await
+        .map_err(|e| ToolError(e.to_string()))?;
+
+        Ok(format!(
+            "计划已落盘（第 {} 版）。\n{}",
+            plan.revision,
+            format_plan_brief(&plan)
+        ))
     }
 }

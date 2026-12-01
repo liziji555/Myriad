@@ -15,6 +15,7 @@ pub mod external;
 pub mod handoffs;
 pub mod messages;
 pub mod notices;
+pub mod plans;
 pub mod queue;
 pub mod rooms;
 pub mod routines;

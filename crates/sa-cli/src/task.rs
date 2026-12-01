@@ -38,6 +38,11 @@ pub enum TaskCommand {
         /// 任务 ID（可以只写开头几位）
         task: String,
     },
+    /// 看一个任务的落盘计划、进度和历次修改
+    Plan {
+        /// 任务 ID（可以只写开头几位）
+        task: String,
+    },
     /// 开一个任务，并等它做到需要你处理的地方
     Add {
         /// 一句话的标题
@@ -125,6 +130,11 @@ async fn execute(app: &App, command: TaskCommand, out: &mut impl Write) -> Resul
         TaskCommand::Show { task } => {
             let task = find_task(app, &task)?;
             show(app, &task, out)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        TaskCommand::Plan { task } => {
+            let task = find_task(app, &task)?;
+            show_plan(app, &task, out)?;
             return Ok(ExitCode::SUCCESS);
         }
         TaskCommand::Add {
@@ -321,6 +331,21 @@ pub(crate) fn show(app: &App, task: &Task, out: &mut impl Write) -> Result<()> {
             crate::chat::printable(&task.acceptance)
         )?;
     }
+    if let Some(plan) = app.engine.latest_plan(&task.id)? {
+        let done = plan
+            .steps
+            .iter()
+            .filter(|s| s.status == sa_protocol::StepStatus::Done)
+            .count();
+        writeln!(
+            out,
+            "  计划进度：第 {} 版，已完成 {}/{} 步（用 sa task plan {} 看明细）",
+            plan.revision,
+            done,
+            plan.steps.len(),
+            task.id
+        )?;
+    }
     for run in app.engine.task_runs(&task.id)? {
         let state = match run.state {
             RunState::Running => "进行中",
@@ -367,6 +392,75 @@ pub(crate) fn show(app: &App, task: &Task, out: &mut impl Write) -> Result<()> {
             task.id
         )?,
         _ => {}
+    }
+    Ok(())
+}
+
+fn show_plan(app: &App, task: &Task, out: &mut impl Write) -> Result<()> {
+    let plan = app.engine.get_task_plan(&task.id)?;
+    writeln!(
+        out,
+        "{}  [{}]  {}",
+        task.id,
+        state_label(task.state),
+        crate::chat::printable(&task.title)
+    )?;
+    let Some(current) = &plan.current else {
+        writeln!(out, "  还没有落盘计划。")?;
+        return Ok(());
+    };
+    let done = current
+        .steps
+        .iter()
+        .filter(|s| s.status == sa_protocol::StepStatus::Done)
+        .count();
+    let running = current
+        .steps
+        .iter()
+        .filter(|s| s.status == sa_protocol::StepStatus::Running)
+        .count();
+    let pending = current
+        .steps
+        .iter()
+        .filter(|s| s.status == sa_protocol::StepStatus::Pending)
+        .count();
+    writeln!(
+        out,
+        "  当前第 {} 版：已完成 {done} · 进行中 {running} · 待处理 {pending}（共 {} 步）",
+        current.revision,
+        current.steps.len()
+    )?;
+    for step in &current.steps {
+        writeln!(
+            out,
+            "  - [{}] {}：{}（{}）",
+            sa_engine::step_status_label(step.status),
+            crate::chat::printable(&step.id),
+            crate::chat::printable(&step.goal),
+            step.effect.as_str()
+        )?;
+        if !step.outcome.is_empty() {
+            writeln!(out, "      结论：{}", crate::chat::printable(&step.outcome))?;
+        }
+        if !step.check.is_empty() {
+            writeln!(out, "      验收：{}", crate::chat::printable(&step.check))?;
+        }
+    }
+    if plan.revisions.len() > 1 {
+        writeln!(out, "  修改记录（共 {} 次）：", plan.revisions.len())?;
+        for rev in &plan.revisions {
+            let reason = if rev.reason.is_empty() {
+                "（无说明）"
+            } else {
+                rev.reason.as_str()
+            };
+            writeln!(
+                out,
+                "    v{}：{}",
+                rev.revision,
+                crate::chat::printable(reason)
+            )?;
+        }
     }
     Ok(())
 }

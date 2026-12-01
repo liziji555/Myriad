@@ -300,6 +300,7 @@ async fn hello_gets_a_streamed_reply_from_the_host_bot() {
             "create_bot",
             "update_bot",
             "create_room",
+            "plan_update",
             "ask_bot",
             "send_to_bot",
             "read_team_activity"

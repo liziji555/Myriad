@@ -188,7 +188,9 @@ pub fn router(state: AppState) -> Router {
             "/rooms/{room_id}/tasks",
             get(routes::list_tasks).post(routes::create_task),
         )
+        .route("/rooms/{room_id}/plans", get(routes::list_room_plans))
         .route("/tasks/{task_id}", get(routes::get_task))
+        .route("/tasks/{task_id}/plan", get(routes::task_plan))
         .route("/tasks/{task_id}/resume", post(routes::resume_task))
         .route("/tasks/{task_id}/accept", post(routes::accept_task))
         .route("/tasks/{task_id}/reject", post(routes::reject_task))

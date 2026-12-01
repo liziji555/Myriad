@@ -783,6 +783,158 @@ pub struct MessageDelta {
     pub text: String,
 }
 
+/// 计划步骤的作用范围（01 主控与执行 第 2.1 节）：决定能否并行以及是否走外部审批。
+/// 没写时按 `External` 算（最保守）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StepEffect {
+    /// 纯计算或推理，不读写外部状态。
+    Pure,
+    /// 只读查询，可并行。
+    Read,
+    /// 修改工作区文件，同目录不可并行。
+    Write,
+    /// 外部副作用（推送、发消息、调外部接口），一律串行并走审批。
+    #[default]
+    External,
+}
+
+str_enum!(StepEffect {
+    Pure => "pure",
+    Read => "read",
+    Write => "write",
+    External => "external",
+});
+
+/// 计划里单个步骤的状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StepStatus {
+    /// 还没轮到或等待前置步骤完成。
+    #[default]
+    Pending,
+    /// 正在执行。
+    Running,
+    /// 已完成；完成后结论不可修改。
+    Done,
+    /// 这一步没做成，允许修改/换做法重试。
+    Failed,
+    /// 不再需要执行。
+    Cancelled,
+}
+
+str_enum!(StepStatus {
+    Pending => "pending",
+    Running => "running",
+    Done => "done",
+    Failed => "failed",
+    Cancelled => "cancelled",
+});
+
+impl StepStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled)
+    }
+}
+
+/// 单个步骤的预算提示（可选）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct StepBudget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cny: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub minutes: Option<u32>,
+}
+
+/// 任务计划里的一步（01 主控与执行 第 2.1 节）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlanStep {
+    /// 步骤编号，同一计划内唯一，例如 `"s1"`。
+    pub id: String,
+    /// 这一步要达成什么目标。
+    pub goal: String,
+    /// 角色提示（路由按角色选 Bot，不写死 Bot 名）。
+    #[serde(default)]
+    pub role: String,
+    /// 依赖的前置步骤编号。
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// 作用范围；不填默认按 `external` 算。
+    #[serde(default)]
+    pub effect: StepEffect,
+    /// 预计读写的文件或目录范围。
+    #[serde(default)]
+    pub touches: Vec<String>,
+    /// 验收条件（代码步骤尽量写成可直接运行的命令）。
+    #[serde(default)]
+    pub check: String,
+    /// 这一步的预算提示（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub budget: Option<StepBudget>,
+    /// 失败时的备用方案（可选）。
+    #[serde(default)]
+    pub fallback: String,
+    /// 当前状态。
+    #[serde(default)]
+    pub status: StepStatus,
+    /// 结束后的结论或说明；一旦状态为 `done`，后续修改计划不可篡改。
+    #[serde(default)]
+    pub outcome: String,
+}
+
+/// 计划修订中某一步发生了哪种变化。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PlanStepChangeKind {
+    Added,
+    Updated,
+    StatusChanged,
+    Removed,
+}
+
+/// 计划相邻两个版本之间某一步的变更摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlanStepDiff {
+    pub step_id: String,
+    pub kind: PlanStepChangeKind,
+    pub summary: String,
+}
+
+/// 计划的一次修订（`plans` 表里的一行，也是 `plan.updated` 事件的 payload）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlanRevision {
+    pub task_id: TaskId,
+    /// 递增版本号，从 1 开始。
+    pub revision: u32,
+    pub steps: Vec<PlanStep>,
+    /// 这次新建或修改计划的原因。
+    pub reason: String,
+    /// 与上一版本相比的变更列表（第 1 版列出全部新增步骤）。
+    #[serde(default)]
+    pub diff: Vec<PlanStepDiff>,
+    #[ts(type = "number")]
+    pub created_at: Millis,
+}
+
+/// `GET /api/tasks/{id}/plan` 的返回：当前计划和历次修改记录。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TaskPlan {
+    pub task_id: TaskId,
+    pub current: Option<PlanRevision>,
+    pub revisions: Vec<PlanRevision>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

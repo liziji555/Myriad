@@ -540,6 +540,11 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 tools.register(ReportTool {
                     reported: reported.clone(),
                 });
+                tools.register(crate::plan::PlanUpdateTool {
+                    shared: shared.clone(),
+                    room_id: task.room_id.clone(),
+                    default_task_id: Some(task.id.clone()),
+                });
                 tools.register(AgentTool {
                     shared: shared.clone(),
                     room_id: task.room_id.clone(),
@@ -767,11 +772,38 @@ impl Inbox for WorkInbox {
                 brief.push_str(&format!("\n\n【用户的新指示】\n{extra}"));
             }
             brief
+        } else if first {
+            // 无论有没有新补充说明（回答、打回意见、重启恢复），每轮首次取输入都带上最新落盘计划，
+            // 确保主控中途修订过的步骤也能被干活的 Bot 看到；用户指示放在最后保持最高优先级。
+            let (engine, task_id) = (self.shared.engine.clone(), self.task.id.clone());
+            let plan = db(move || engine.latest_plan(&task_id))
+                .await
+                .ok()
+                .flatten();
+            if !extra.is_empty() {
+                match plan {
+                    Some(plan) => {
+                        let brief = sa_engine::format_plan_brief(&plan);
+                        if extra.contains("【已落盘的任务计划") {
+                            extra
+                        } else {
+                            format!("{brief}\n\n【用户的新指示】\n{extra}")
+                        }
+                    }
+                    None => format!("【用户的新指示】\n{extra}"),
+                }
+            } else {
+                match plan {
+                    Some(plan) => format!(
+                        "（这个任务上一次没有做完就停了。请严格按以下已落盘计划，从下一个未完成步骤继续执行，不要重复已完成步骤，最后用 report 交结果。）\n\n{}",
+                        sa_engine::format_plan_brief(&plan)
+                    ),
+                    None => "（这个任务上一次没有做完就停了。先看看现在做到哪一步，再接着做，最后用 report 交结果。）"
+                        .to_string(),
+                }
+            }
         } else if !extra.is_empty() {
             format!("【用户的新指示】\n{extra}")
-        } else if first {
-            "（这个任务上一次没有做完就停了。先看看现在做到哪一步，再接着做，最后用 report 交结果。）"
-                .to_string()
         } else {
             return vec![];
         };
@@ -789,6 +821,10 @@ impl WorkInbox {
         let mut brief = format!("【任务】{}\n\n要做什么：\n{}", task.title, task.scope);
         if !task.acceptance.is_empty() {
             brief.push_str(&format!("\n\n验收标准：\n{}", task.acceptance));
+        }
+        let (engine, task_id) = (self.shared.engine.clone(), task.id.clone());
+        if let Ok(Some(plan)) = db(move || engine.latest_plan(&task_id)).await {
+            brief.push_str(&format!("\n\n{}", sa_engine::format_plan_brief(&plan)));
         }
         let (engine, room_id) = (self.shared.engine.clone(), task.room_id.clone());
         // 多取一些：任务卡、运行过程不算对话，要筛掉。
