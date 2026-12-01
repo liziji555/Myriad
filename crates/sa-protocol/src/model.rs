@@ -497,6 +497,10 @@ pub struct ResultCardFile {
     pub path: String,
     /// 变动说明（如「新增」「修改」「删除」）。
     pub change: String,
+    /// 交付当下固化的文件 Diff 快照（受体积上限约束）；存在时历史结果卡和验收清理后仍可原样查看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub diff: Option<DeskDiff>,
 }
 
 /// 结果卡里记录的一条验收/自测检查命令及其通过/失败数。
@@ -504,8 +508,14 @@ pub struct ResultCardFile {
 #[ts(export)]
 pub struct ResultCardCheck {
     pub command: String,
-    pub passed: u32,
-    pub failed: u32,
+    /// 实测通过数；历史未记录计数的旧条目为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub passed: Option<u32>,
+    /// 实测失败数；历史未记录计数的旧条目为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failed: Option<u32>,
     /// `passed` | `failed` | `pending`。
     pub status: String,
     #[serde(default)]

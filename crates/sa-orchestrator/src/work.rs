@@ -1470,6 +1470,28 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     let observed_calls_for_card = observer.observed_tool_calls();
     collect_observed_shell_checks(&observed_calls_for_card, &mut card_checks);
 
+    // 任务即将进入 Review 时，为本次交付固化受体积约束的逐文件 Diff 快照，确保历史结果卡和验收清理后仍可原样查看。
+    let file_diffs = if outcome.task_state == Some(TaskState::Review) {
+        let paths: Vec<String> = outcome
+            .artifacts
+            .as_ref()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|(kind, _, _)| *kind == ArtifactKind::File)
+                    .map(|(_, path, _)| path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if paths.is_empty() {
+            HashMap::new()
+        } else {
+            workdir::snapshot_file_diffs(&workdir, &paths).await
+        }
+    } else {
+        HashMap::new()
+    };
+
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
     let currency = if shared.settings.budget.currency.trim().is_empty() {
         sa_engine::DEFAULT_CURRENCY.to_string()
@@ -1483,6 +1505,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             node_finish,
             &step_check_updates,
             &card_checks,
+            &file_diffs,
             &currency,
         )
     })
@@ -1660,12 +1683,12 @@ async fn run_acceptance_checks(
     groups: &[CheckGroup],
 ) -> (
     Option<AcceptanceRun>,
-    Vec<(String, String, String)>,
+    Vec<sa_engine::StepCheckRecord>,
     Vec<sa_protocol::ResultCardCheck>,
 ) {
     use sa_kernel::Observer as _;
     let mut last_outcome = None;
-    let mut statuses: Vec<(String, String, String)> = vec![];
+    let mut statuses: Vec<sa_engine::StepCheckRecord> = vec![];
     let mut card_checks: Vec<sa_protocol::ResultCardCheck> = vec![];
     for (idx, group) in groups.iter().enumerate() {
         let cmd = &group.command;
@@ -1702,11 +1725,14 @@ async fn run_acceptance_checks(
             observer.settle_steps().await;
             for rem_group in &groups[idx..] {
                 for sid in &rem_group.step_ids {
-                    statuses.push((
-                        sid.clone(),
-                        "pending".to_string(),
-                        rem_group.command.clone(),
-                    ));
+                    statuses.push(sa_engine::StepCheckRecord {
+                        step_id: sid.clone(),
+                        status: "pending".to_string(),
+                        command: rem_group.command.clone(),
+                        passed: None,
+                        failed: None,
+                        detail: "验收命令被取消".into(),
+                    });
                 }
             }
             return (Some(AcceptanceRun::Cancelled), statuses, card_checks);
@@ -1720,15 +1746,25 @@ async fn run_acceptance_checks(
                 )
                 .await;
             for sid in &group.step_ids {
-                statuses.push((sid.clone(), "failed".to_string(), cmd.clone()));
+                statuses.push(sa_engine::StepCheckRecord {
+                    step_id: sid.clone(),
+                    status: "failed".to_string(),
+                    command: cmd.clone(),
+                    passed: Some(0),
+                    failed: Some(1),
+                    detail: "未获批准执行验收命令".into(),
+                });
             }
             for rem_group in &groups[idx + 1..] {
                 for sid in &rem_group.step_ids {
-                    statuses.push((
-                        sid.clone(),
-                        "pending".to_string(),
-                        rem_group.command.clone(),
-                    ));
+                    statuses.push(sa_engine::StepCheckRecord {
+                        step_id: sid.clone(),
+                        status: "pending".to_string(),
+                        command: rem_group.command.clone(),
+                        passed: None,
+                        failed: None,
+                        detail: String::new(),
+                    });
                 }
             }
             return (
@@ -1750,11 +1786,14 @@ async fn run_acceptance_checks(
                 observer.settle_steps().await;
                 for rem_group in &groups[idx..] {
                     for sid in &rem_group.step_ids {
-                        statuses.push((
-                            sid.clone(),
-                            "pending".to_string(),
-                            rem_group.command.clone(),
-                        ));
+                        statuses.push(sa_engine::StepCheckRecord {
+                            step_id: sid.clone(),
+                            status: "pending".to_string(),
+                            command: rem_group.command.clone(),
+                            passed: None,
+                            failed: None,
+                            detail: "验收命令准入被取消".into(),
+                        });
                     }
                 }
                 return (Some(AcceptanceRun::Cancelled), statuses, card_checks);
@@ -1767,11 +1806,8 @@ async fn run_acceptance_checks(
                 observer
                     .tool_finished(&call_id, sa_kernel::StepEnd::Ok, &out)
                     .await;
-                for sid in &group.step_ids {
-                    statuses.push((sid.clone(), "passed".to_string(), cmd.clone()));
-                }
                 let (passed, failed) = sa_engine::extract_check_counts(&out, true);
-                let detail = out
+                let detail: String = out
                     .lines()
                     .rev()
                     .map(str::trim)
@@ -1780,10 +1816,20 @@ async fn run_acceptance_checks(
                     .chars()
                     .take(160)
                     .collect();
+                for sid in &group.step_ids {
+                    statuses.push(sa_engine::StepCheckRecord {
+                        step_id: sid.clone(),
+                        status: "passed".to_string(),
+                        command: cmd.clone(),
+                        passed: Some(passed),
+                        failed: Some(failed),
+                        detail: detail.clone(),
+                    });
+                }
                 card_checks.push(sa_protocol::ResultCardCheck {
                     command: cmd.clone(),
-                    passed,
-                    failed,
+                    passed: Some(passed),
+                    failed: Some(failed),
                     status: "passed".into(),
                     detail,
                 });
@@ -1805,20 +1851,8 @@ async fn run_acceptance_checks(
                 } else {
                     parse_shell_exit_code(&err.0).or(Some(1))
                 };
-                for sid in &group.step_ids {
-                    statuses.push((sid.clone(), "failed".to_string(), cmd.clone()));
-                }
-                for rem_group in &groups[idx + 1..] {
-                    for sid in &rem_group.step_ids {
-                        statuses.push((
-                            sid.clone(),
-                            "pending".to_string(),
-                            rem_group.command.clone(),
-                        ));
-                    }
-                }
                 let (passed, failed) = sa_engine::extract_check_counts(&err.0, false);
-                let detail = err
+                let detail: String = err
                     .0
                     .lines()
                     .map(str::trim)
@@ -1827,10 +1861,32 @@ async fn run_acceptance_checks(
                     .chars()
                     .take(160)
                     .collect();
+                for sid in &group.step_ids {
+                    statuses.push(sa_engine::StepCheckRecord {
+                        step_id: sid.clone(),
+                        status: "failed".to_string(),
+                        command: cmd.clone(),
+                        passed: Some(passed),
+                        failed: Some(failed),
+                        detail: detail.clone(),
+                    });
+                }
+                for rem_group in &groups[idx + 1..] {
+                    for sid in &rem_group.step_ids {
+                        statuses.push(sa_engine::StepCheckRecord {
+                            step_id: sid.clone(),
+                            status: "pending".to_string(),
+                            command: rem_group.command.clone(),
+                            passed: None,
+                            failed: None,
+                            detail: String::new(),
+                        });
+                    }
+                }
                 card_checks.push(sa_protocol::ResultCardCheck {
                     command: cmd.clone(),
-                    passed,
-                    failed,
+                    passed: Some(passed),
+                    failed: Some(failed),
                     status: "failed".into(),
                     detail,
                 });
@@ -1892,8 +1948,8 @@ fn collect_observed_shell_checks(
             .collect();
         let entry = sa_protocol::ResultCardCheck {
             command: cmd.to_string(),
-            passed,
-            failed,
+            passed: Some(passed),
+            failed: Some(failed),
             status: if ok { "passed" } else { "failed" }.into(),
             detail,
         };
@@ -1910,24 +1966,143 @@ fn collect_observed_shell_checks(
     }
 }
 
+/// 判断一条 shell 命令是否真正运行了测试/构建/类型/静态检查（按复合命令拆段并匹配可执行程序和子命令，
+/// 避免把 `pip install pytest`、`npm install vitest`、`echo cargo test` 等安装或打印命令误记为通过检查）。
 fn looks_like_check_command(cmd: &str) -> bool {
-    let low = cmd.to_lowercase();
-    low.contains("cargo test")
-        || low.contains("cargo check")
-        || low.contains("cargo clippy")
-        || low.contains("cargo build")
-        || low.contains("npm test")
-        || low.contains("npm run test")
-        || low.contains("npm run build")
-        || low.contains("npm run typecheck")
-        || low.contains("pnpm test")
-        || low.contains("vitest")
-        || low.contains("jest")
-        || low.contains("pytest")
-        || low.contains("go test")
-        || low.contains("tsc ")
-        || low.ends_with("tsc")
-        || low.contains("eslint")
+    split_shell_segments(cmd).into_iter().any(segment_is_check)
+}
+
+fn split_shell_segments(cmd: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let bytes = cmd.as_bytes();
+    let mut start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b'\\' if !in_single && i + 1 < bytes.len() => {
+                i += 1;
+            }
+            b';' | b'\n' if !in_single && !in_double => {
+                segments.push(&cmd[start..i]);
+                start = i + 1;
+            }
+            b'&' if !in_single && !in_double && i + 1 < bytes.len() && bytes[i + 1] == b'&' => {
+                segments.push(&cmd[start..i]);
+                i += 1;
+                start = i + 1;
+            }
+            b'|' if !in_single && !in_double => {
+                segments.push(&cmd[start..i]);
+                if i + 1 < bytes.len() && bytes[i + 1] == b'|' {
+                    i += 1;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if start < cmd.len() {
+        segments.push(&cmd[start..]);
+    }
+    segments
+}
+
+fn segment_is_check(segment: &str) -> bool {
+    let mut tokens: Vec<&str> = segment
+        .split_whitespace()
+        .map(|t| t.trim_matches(['(', ')']))
+        .filter(|t| !t.is_empty())
+        .collect();
+    // 去掉前导环境变量赋值（如 `RUST_LOG=debug`）和常见包装器（`env`、`npx`、`uv run`、`poetry run` 等）。
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        let tok = tokens[idx];
+        if is_env_assignment(tok) {
+            idx += 1;
+            continue;
+        }
+        let bin = base_command_name(tok);
+        if matches!(
+            bin.as_str(),
+            "env" | "command" | "time" | "npx" | "pnpx" | "bunx"
+        ) {
+            idx += 1;
+            continue;
+        }
+        if matches!(bin.as_str(), "uv" | "poetry" | "pipenv" | "pnpm" | "yarn")
+            && tokens
+                .get(idx + 1)
+                .is_some_and(|next| matches!(*next, "run" | "exec"))
+            && bin != "pnpm"
+            && bin != "yarn"
+        {
+            idx += 2;
+            continue;
+        }
+        if matches!(bin.as_str(), "pnpm" | "yarn")
+            && tokens.get(idx + 1).is_some_and(|next| *next == "exec")
+        {
+            idx += 2;
+            continue;
+        }
+        break;
+    }
+    if idx >= tokens.len() {
+        return false;
+    }
+    tokens.drain(..idx);
+    let bin = base_command_name(tokens[0]);
+    let sub1 = tokens.get(1).copied().unwrap_or("").to_ascii_lowercase();
+    let sub2 = tokens.get(2).copied().unwrap_or("").to_ascii_lowercase();
+
+    match bin.as_str() {
+        "cargo" => matches!(
+            sub1.as_str(),
+            "test" | "check" | "clippy" | "build" | "nextest"
+        ),
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            matches!(sub1.as_str(), "test" | "typecheck" | "lint" | "check")
+                || (sub1 == "run"
+                    && matches!(
+                        sub2.as_str(),
+                        "test" | "build" | "typecheck" | "lint" | "check" | "ci"
+                    ))
+        }
+        "vitest" | "jest" | "pytest" | "tsc" | "eslint" | "mypy" | "pyright" | "ctest" => true,
+        "ruff" => sub1 == "check",
+        "go" => matches!(sub1.as_str(), "test" | "vet" | "build"),
+        "dotnet" => matches!(sub1.as_str(), "test" | "build"),
+        "python" | "python3" | "py" => {
+            sub1 == "-m" && matches!(sub2.as_str(), "pytest" | "unittest" | "mypy" | "ruff")
+        }
+        _ => false,
+    }
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((key, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !key.is_empty()
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !key.chars().next().unwrap().is_ascii_digit()
+}
+
+fn base_command_name(tok: &str) -> String {
+    let stripped = tok.trim_matches(['"', '\'']);
+    let name = stripped.rsplit(['/', '\\']).next().unwrap_or(stripped);
+    let low = name.to_ascii_lowercase();
+    low.strip_suffix(".exe")
+        .or_else(|| low.strip_suffix(".cmd"))
+        .or_else(|| low.strip_suffix(".bat"))
+        .unwrap_or(&low)
+        .to_string()
 }
 
 fn parse_shell_exit_code(output: &str) -> Option<i32> {
@@ -2521,5 +2696,32 @@ impl Orchestrator {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::looks_like_check_command;
+
+    #[test]
+    fn looks_like_check_command_matches_runners_and_ignores_installs() {
+        assert!(looks_like_check_command("cargo test -p sa-engine"));
+        assert!(looks_like_check_command(
+            "RUST_LOG=info cargo clippy --workspace"
+        ));
+        assert!(looks_like_check_command("cd web && npm run typecheck"));
+        assert!(looks_like_check_command("pnpm exec vitest run"));
+        assert!(looks_like_check_command("python -m pytest tests/"));
+        assert!(looks_like_check_command("uv run pytest -q"));
+        assert!(looks_like_check_command("go test ./..."));
+
+        // 安装/准备/打印命令绝不能误判为跑过检查
+        assert!(!looks_like_check_command("pip install pytest"));
+        assert!(!looks_like_check_command("python -m pip install pytest"));
+        assert!(!looks_like_check_command("npm install vitest --save-dev"));
+        assert!(!looks_like_check_command("pnpm add -D eslint"));
+        assert!(!looks_like_check_command("cargo install cargo-nextest"));
+        assert!(!looks_like_check_command("echo 'cargo test passed'"));
+        assert!(!looks_like_check_command("cat pytest.ini"));
     }
 }

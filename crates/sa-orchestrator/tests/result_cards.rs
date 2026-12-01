@@ -194,19 +194,24 @@ async fn worker_delivery_attaches_full_result_card_and_serves_diff() {
 
     // 3. 验证 01 §6 全部固定字段
     assert_eq!(card.conclusion, "已生成 hello.txt 并通过全部 7 项测试");
-    assert!(
-        card.files.iter().any(|f| f.path == "hello.txt"),
-        "结果卡应列出改动文件 hello.txt，实际: {:?}",
-        card.files
-    );
+    let hello_file = card
+        .files
+        .iter()
+        .find(|f| f.path == "hello.txt")
+        .expect("结果卡应列出改动文件 hello.txt");
+    let embedded_diff = hello_file
+        .diff
+        .as_ref()
+        .expect("结果卡应固化文件 Diff 快照");
+    assert!(embedded_diff.patch.contains("+hello myriad result card"));
     let check = card
         .checks
         .iter()
         .find(|c| c.command.contains("7 passed"))
         .expect("结果卡应记录跑过的客观检查命令");
     assert_eq!(check.status, "passed");
-    assert_eq!(check.passed, 7);
-    assert_eq!(check.failed, 0);
+    assert_eq!(check.passed, Some(7));
+    assert_eq!(check.failed, Some(0));
     assert_eq!(card.currency, "CNY");
     assert!(card.node_count >= 1);
     assert_eq!(card.retry_count, 0);
@@ -232,6 +237,99 @@ async fn worker_delivery_attaches_full_result_card_and_serves_diff() {
             .is_err(),
         "非法穿越路径必须被拒绝"
     );
+
+    // 5. 验收通过清理工作目录后，历史结果卡上固化的 Diff 快照依然可读
+    orchestrator.accept_task(&task.id).await.unwrap();
+    let card_after_accept = engine
+        .task_result_card(&task.id)
+        .unwrap()
+        .expect("验收后结果卡仍应可读");
+    assert!(
+        card_after_accept.files[0]
+            .diff
+            .as_ref()
+            .is_some_and(|d| d.patch.contains("+hello myriad result card")),
+        "工作目录清理后固化 Diff 必须依然存在"
+    );
+
+    orchestrator.shutdown().await;
+}
+
+#[tokio::test]
+async fn task_diff_handles_literal_brackets_and_double_dot_filenames() {
+    let dir = tempfile::tempdir().unwrap();
+    let w1 =
+        json!({ "path": "[id]/page.tsx", "content": "export const dynamic = true;\n" }).to_string();
+    let w2 =
+        json!({ "path": "i/page.tsx", "content": "export const sibling = true;\n" }).to_string();
+    let w3 = json!({ "path": "foo..bar.txt", "content": "double dots allowed\n" }).to_string();
+    let report_done = json!({ "status": "done", "summary": "写入特殊文件名完毕" }).to_string();
+
+    let (engine, orchestrator) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("w1", "write", &w1)]),
+            MockReply::tool_calls("", &[("w2", "write", &w2)]),
+            MockReply::tool_calls("", &[("w3", "write", &w3)]),
+            MockReply::tool_calls("", &[("r1", "report", &report_done)]),
+            MockReply::text("已完成。"),
+        ],
+    );
+    let room = engine.list_rooms().unwrap().remove(0);
+    engine
+        .edit_room(
+            &room.id,
+            &UpdateRoomRequest {
+                permission: Some(PermissionMode::Full),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orchestrator
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "特殊文件名 Diff 测试".into(),
+                scope: "创建 [id]/page.tsx、i/page.tsx 和 foo..bar.txt".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    wait_task_state(&engine, &task.id, TaskState::Review).await;
+
+    let card = engine.task_result_card(&task.id).unwrap().unwrap();
+    let bracket_path = card
+        .files
+        .iter()
+        .find(|f| f.path == "[id]/page.tsx")
+        .expect("结果卡应包含 [id]/page.tsx")
+        .path
+        .clone();
+    let bracket_diff = orchestrator
+        .task_diff(&task.id, &bracket_path)
+        .await
+        .unwrap();
+    assert!(bracket_diff.patch.contains("export const dynamic = true;"));
+    assert!(
+        !bracket_diff.patch.contains("export const sibling = true;"),
+        "[id]/page.tsx 的 Diff 不能把同级 i/page.tsx 当成 glob 混进来:\n{}",
+        bracket_diff.patch
+    );
+
+    let dots_diff = orchestrator
+        .task_diff(&task.id, "foo..bar.txt")
+        .await
+        .unwrap();
+    assert!(dots_diff.patch.contains("+double dots allowed"));
+
+    assert!(orchestrator
+        .task_diff(&task.id, "a/../foo..bar.txt")
+        .await
+        .is_err());
 
     orchestrator.shutdown().await;
 }
@@ -292,11 +390,12 @@ async fn master_deliver_tool_transitions_task_and_preserves_prior_checks() {
             &[],
             &[sa_protocol::ResultCardCheck {
                 command: "cargo test -p sa-server".into(),
-                passed: 12,
-                failed: 0,
+                passed: Some(12),
+                failed: Some(0),
                 status: "passed".into(),
                 detail: "12 passed; 0 failed".into(),
             }],
+            &std::collections::HashMap::new(),
             "CNY",
         )
         .unwrap();
@@ -355,14 +454,14 @@ async fn master_deliver_tool_transitions_task_and_preserves_prior_checks() {
                 assert!(
                     card.checks
                         .iter()
-                        .any(|c| c.command == "cargo test -p sa-server" && c.passed == 12),
+                        .any(|c| c.command == "cargo test -p sa-server" && c.passed == Some(12)),
                     "应保留前一轮收集的 cargo test 检查记录: {:?}",
                     card.checks
                 );
                 assert!(
                     card.checks
                         .iter()
-                        .any(|c| c.command == "npm run typecheck" && c.passed == 1),
+                        .any(|c| c.command == "npm run typecheck" && c.passed == Some(1)),
                     "应包含主控补充的 typecheck 检查记录: {:?}",
                     card.checks
                 );
@@ -394,22 +493,35 @@ async fn master_deliver_tool_transitions_task_and_preserves_prior_checks() {
 #[tokio::test]
 async fn retried_task_reports_accurate_node_and_retry_counts() {
     let dir = tempfile::tempdir().unwrap();
-    let check_cmd = if cfg!(windows) {
-        "if exist ok.txt (echo 4 passed; 0 failed) else (echo 1 failed & exit /b 1)"
+    // 注意 Windows 端 shell 使用 PowerShell，且 extract_executable_check 要求以白名单命令（如 powershell）开头。
+    let check_cmd_step1 = "echo \"test result: ok. 18 passed; 0 failed; 0 ignored\"";
+    let check_cmd_step2 = if cfg!(windows) {
+        "powershell -NoProfile -Command \"if (Test-Path ok.txt) { Write-Output '4 passed; 0 failed' } else { Write-Output '1 failed'; exit 1 }\""
     } else {
         "test -f ok.txt && echo '4 passed; 0 failed' || (echo '1 failed' && exit 1)"
     };
     let plan = json!({
-        "reason": "重试测试计划",
+        "reason": "两步重试测试计划：s1 首次 18 passed 后不重跑，s2 失败后重试通过 4 passed",
         "steps": [
             {
                 "id": "s1",
-                "goal": "生成 ok.txt",
+                "goal": "先完成基础模块并通过 18 项单测",
                 "role": "开发",
                 "needs": [],
                 "effect": "write",
+                "touches": ["wrong.txt", "ok.txt"],
+                "check": check_cmd_step1,
+                "status": "done",
+                "outcome": "基础模块就绪"
+            },
+            {
+                "id": "s2",
+                "goal": "生成 ok.txt",
+                "role": "开发",
+                "needs": ["s1"],
+                "effect": "write",
                 "touches": ["ok.txt", "wrong.txt"],
-                "check": check_cmd,
+                "check": check_cmd_step2,
                 "fallback": "检查目标文件名并写入 ok.txt",
                 "status": "running"
             }
@@ -423,12 +535,12 @@ async fn retried_task_reports_accurate_node_and_retry_counts() {
         json!({ "status": "done", "summary": "重试后修复成功并全部通过" }).to_string();
 
     let replies = vec![
-        // 第一次尝试：只写 wrong.txt 并 report done -> 客观验收失败
+        // 第一次尝试：s1 18 passed，s2 缺 ok.txt -> 客观验收失败（未生成结果卡，但 s1 计数持久化到 step_checks）
         MockReply::tool_calls("", &[("p1", "plan_update", &plan)]),
         MockReply::tool_calls("", &[("w1", "write", &write_wrong)]),
         MockReply::tool_calls("", &[("r1", "report", &report_first)]),
         MockReply::text("第一次完成"),
-        // 第二次尝试（主控自动换做法重试）：写入 ok.txt 并 report done -> 客观验收通过
+        // 第二次尝试（主控自动换做法重试）：跳过已通过的 s1，写入 ok.txt 后 s2 通过 -> 最终结果卡保留 s1 的 18 passed 与 s2 的 4 passed
         MockReply::tool_calls("", &[("w2", "write", &write_ok)]),
         MockReply::tool_calls("", &[("r2", "report", &report_second)]),
         MockReply::text("第二次完成"),
@@ -481,7 +593,14 @@ async fn retried_task_reports_accurate_node_and_retry_counts() {
     assert!(
         card.checks
             .iter()
-            .any(|c| c.status == "passed" && c.passed == 4 && c.failed == 0),
+            .any(|c| c.status == "passed" && c.passed == Some(18) && c.failed == Some(0)),
+        "重试跳过前序步骤时，结果卡必须完整保留前序步骤持久化的 18 passed，实际 {:?}",
+        card.checks
+    );
+    assert!(
+        card.checks
+            .iter()
+            .any(|c| c.status == "passed" && c.passed == Some(4) && c.failed == Some(0)),
         "结果卡应反映最终通过的 4 passed 检查，实际 {:?}",
         card.checks
     );

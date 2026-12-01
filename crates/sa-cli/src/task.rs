@@ -173,8 +173,10 @@ async fn execute(app: &App, command: TaskCommand, out: &mut impl Write) -> Resul
             } else if diff.patch.trim().is_empty() {
                 writeln!(out, "（无文本差异）")?;
             } else {
-                write!(out, "{}", diff.patch)?;
-                if !diff.patch.ends_with('\n') {
+                // 过滤终端控制字符和 ANSI 转义序列，防止改动文件里的不可信内容劫持终端显示。
+                let safe = crate::chat::printable(&diff.patch);
+                write!(out, "{safe}")?;
+                if !safe.ends_with('\n') {
                     writeln!(out)?;
                 }
             }
@@ -605,13 +607,16 @@ fn show_result_card(app: &App, task: &Task, out: &mut impl Write) -> Result<()> 
     if !card.checks.is_empty() {
         writeln!(out, "  检查结果（{}）：", card.checks.len())?;
         for c in &card.checks {
+            let counts = match (c.passed, c.failed) {
+                (Some(p), Some(f)) => format!("通过 {p} / 失败 {f}"),
+                _ => "未记录用例数".into(),
+            };
             writeln!(
                 out,
-                "    - [{}] {}（通过 {} / 失败 {}）{}",
+                "    - [{}] {}（{}）{}",
                 crate::chat::printable(&c.status),
                 crate::chat::printable(&c.command),
-                c.passed,
-                c.failed,
+                counts,
                 if c.detail.is_empty() {
                     String::new()
                 } else {

@@ -46,7 +46,10 @@ pub use master::{
     DEFAULT_MAX_STEP_RETRIES,
 };
 pub use messages::UsageRecord;
-pub use nodes::{make_failure_signature, normalize_signature_detail, NewNode, NodeFinish};
+pub use nodes::{
+    extract_executable_check, make_failure_signature, normalize_signature_detail, NewNode,
+    NodeFinish,
+};
 pub use plans::{
     format_plan_brief, next_plan_steps, step_status_label, validate_plan_revision, PlanStepPatch,
     MAX_PLAN_REASON_CHARS, MAX_PLAN_STEPS, MAX_STEP_ID_CHARS, MAX_STEP_TEXT_CHARS,
@@ -56,6 +59,7 @@ pub use routines::{
     RoutinePatch, MAX_ROOM_ROUTINES, MAX_ROUTINE_FAILURES, MAX_ROUTINE_TITLE_CHARS,
 };
 pub use sa_store::external::Outbound;
+pub use sa_store::nodes::StepCheckRecord;
 pub use sa_store::tasks::Workdir;
 pub use tasks::{
     state_label, NewTask, RunOutcome, MAX_ACTIVE_TASKS, MAX_TASK_TEXT_CHARS, MAX_TASK_TITLE_CHARS,

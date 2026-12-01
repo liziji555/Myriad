@@ -1344,8 +1344,8 @@ impl Tool for DeliverTool {
                     .to_string();
                 extra_checks.push(sa_protocol::ResultCardCheck {
                     command: cmd.to_string(),
-                    passed,
-                    failed,
+                    passed: Some(passed),
+                    failed: Some(failed),
                     status,
                     detail,
                 });
@@ -1357,11 +1357,32 @@ impl Tool for DeliverTool {
         } else {
             self.shared.settings.budget.currency.clone()
         };
-        let (engine, room_id, bot_id, task_id, conclusion_owned) = (
+        let task_id = TaskId::from(task_id_raw.to_string());
+        // 若任务仍保留独立工作目录，顺带固化受体积上限约束的文件 Diff 快照到结果卡。
+        let (engine_pre, tid_pre) = (self.shared.engine.clone(), task_id.clone());
+        let pre = db(move || {
+            let task = engine_pre.get_task(&tid_pre)?;
+            let wd = engine_pre.task_workdir(&tid_pre)?;
+            let paths: Vec<String> = task
+                .artifacts
+                .iter()
+                .filter(|a| a.kind == sa_protocol::ArtifactKind::File)
+                .map(|a| a.reference.clone())
+                .collect();
+            Ok((wd, paths))
+        })
+        .await;
+        let file_diffs = match pre {
+            Ok((Some(wd), paths)) if !paths.is_empty() => {
+                crate::workdir::snapshot_file_diffs(&wd, &paths).await
+            }
+            _ => std::collections::HashMap::new(),
+        };
+
+        let (engine, room_id, bot_id, conclusion_owned) = (
             self.shared.engine.clone(),
             self.room_id.clone(),
             self.bot_id.clone(),
-            TaskId::from(task_id_raw.to_string()),
             conclusion.to_string(),
         );
         let (task, msg) = db(move || {
@@ -1371,6 +1392,7 @@ impl Tool for DeliverTool {
                 &task_id,
                 &conclusion_owned,
                 &extra_checks,
+                &file_diffs,
                 &currency,
             )
         })

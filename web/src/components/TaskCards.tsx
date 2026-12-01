@@ -303,7 +303,14 @@ export function ResultCardView({
     }
     setOpenPath(path);
     setDiffError(null);
-    if (diffCache[path] || !resolvedTaskId) return;
+    const matched = card.files.find((f) => f.path === path);
+    // 优先使用交付当下固化在结果卡里的 Diff 快照（不受后续重做或验收清理影响）。
+    if (matched?.diff || diffCache[path]) return;
+    if (!latest) {
+      setDiffError("该历史交付未缓存此文件 Diff 快照");
+      return;
+    }
+    if (!resolvedTaskId) return;
     setDiffLoading(true);
     try {
       const diff = await api.taskDiff(resolvedTaskId, path);
@@ -363,7 +370,9 @@ export function ResultCardView({
     setActionError(null);
   };
 
-  const activeDiff = openPath ? diffCache[openPath] : undefined;
+  const activeDiff = openPath
+    ? (card.files.find((f) => f.path === openPath)?.diff ?? diffCache[openPath])
+    : undefined;
 
   return (
     <div className="sa-result-card" aria-label="任务结果卡">
@@ -496,7 +505,9 @@ export function ResultCardView({
                   {check.command}
                 </code>
                 <span className="sa-result-check-counts">
-                  通过 {check.passed} / 失败 {check.failed}
+                  {check.passed != null && check.failed != null
+                    ? `通过 ${check.passed} / 失败 ${check.failed}`
+                    : "未记录用例数"}
                 </span>
                 {check.detail && <span className="sa-result-check-detail">{check.detail}</span>}
               </li>

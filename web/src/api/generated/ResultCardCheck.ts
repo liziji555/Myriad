@@ -3,7 +3,15 @@
 /**
  * 结果卡里记录的一条验收/自测检查命令及其通过/失败数。
  */
-export type ResultCardCheck = { command: string, passed: number, failed: number, 
+export type ResultCardCheck = { command: string, 
+/**
+ * 实测通过数；历史未记录计数的旧条目为 `None`。
+ */
+passed?: number, 
+/**
+ * 实测失败数；历史未记录计数的旧条目为 `None`。
+ */
+failed?: number, 
 /**
  * `passed` | `failed` | `pending`。
  */

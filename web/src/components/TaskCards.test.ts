@@ -131,6 +131,11 @@ describe("ResultCardView", () => {
         status: "passed",
         detail: "18 passed; 0 failed",
       },
+      {
+        command: "cargo clippy",
+        status: "passed",
+        detail: "步骤客观验收通过",
+      },
     ],
     cost: 0.42,
     currency: "CNY",
@@ -174,6 +179,8 @@ describe("ResultCardView", () => {
     expect(html).toContain("web/src/components/TaskCards.tsx");
     expect(html).toContain("cargo test -p sa-engine");
     expect(html).toContain("通过 18 / 失败 0");
+    expect(html).toContain("cargo clippy");
+    expect(html).toContain("未记录用例数");
     expect(html).toContain("¥0.42");
     expect(html).toContain("1 分 35 秒");
     expect(html).toContain("3 个");

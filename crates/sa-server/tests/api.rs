@@ -1684,11 +1684,12 @@ async fn task_result_and_diff_endpoints_expose_result_card_and_errors() {
             "接口交付完毕，检查全部通过",
             &[sa_protocol::ResultCardCheck {
                 command: "cargo test".into(),
-                passed: 10,
-                failed: 0,
+                passed: Some(10),
+                failed: Some(0),
                 status: "passed".into(),
                 detail: "10 passed; 0 failed".into(),
             }],
+            &std::collections::HashMap::new(),
             "CNY",
         )
         .unwrap();
@@ -1703,7 +1704,7 @@ async fn task_result_and_diff_endpoints_expose_result_card_and_errors() {
     let card = after.expect("交付后 /api/tasks/{id}/result 应返回结果卡");
     assert_eq!(card.conclusion, "接口交付完毕，检查全部通过");
     assert_eq!(card.checks.len(), 1);
-    assert_eq!(card.checks[0].passed, 10);
+    assert_eq!(card.checks[0].passed, Some(10));
 
     // 未建独立目录的任务查 diff 返回 409 Conflict
     assert_eq!(

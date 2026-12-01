@@ -147,6 +147,17 @@ pub fn list_signatures(
     rows.map(|row| row?).collect()
 }
 
+/// 单个计划步骤持久化的客观验收检查结果（含实测通过/失败数与摘要；旧记录计数为 `None`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepCheckRecord {
+    pub step_id: String,
+    pub status: String,
+    pub command: String,
+    pub passed: Option<u32>,
+    pub failed: Option<u32>,
+    pub detail: String,
+}
+
 /// 批量记录任务各计划步骤的客观验收命令执行状态（`step_id`, `status`, `command`）。
 pub fn upsert_step_checks(
     conn: &Connection,
@@ -154,15 +165,48 @@ pub fn upsert_step_checks(
     checks: &[(String, String, String)],
     now: i64,
 ) -> Result<()> {
-    for (step_id, status, command) in checks {
+    let records: Vec<StepCheckRecord> = checks
+        .iter()
+        .map(|(step_id, status, command)| StepCheckRecord {
+            step_id: step_id.clone(),
+            status: status.clone(),
+            command: command.clone(),
+            passed: None,
+            failed: None,
+            detail: String::new(),
+        })
+        .collect();
+    upsert_step_check_records(conn, task_id, &records, now)
+}
+
+/// 批量记录任务各计划步骤的客观验收结果（含实测通过/失败计数与摘要）。
+pub fn upsert_step_check_records(
+    conn: &Connection,
+    task_id: &TaskId,
+    records: &[StepCheckRecord],
+    now: i64,
+) -> Result<()> {
+    for rec in records {
         conn.execute(
-            "INSERT INTO step_checks (task_id, step_id, status, command, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO step_checks (task_id, step_id, status, command, passed, failed, detail, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(task_id, step_id) DO UPDATE SET
                  status = excluded.status,
                  command = excluded.command,
+                 passed = excluded.passed,
+                 failed = excluded.failed,
+                 detail = excluded.detail,
                  updated_at = excluded.updated_at",
-            params![task_id.as_str(), step_id, status, command, now],
+            params![
+                task_id.as_str(),
+                rec.step_id,
+                rec.status,
+                rec.command,
+                rec.passed.map(i64::from),
+                rec.failed.map(i64::from),
+                rec.detail,
+                now
+            ],
         )?;
     }
     Ok(())
@@ -173,18 +217,42 @@ pub fn list_step_checks(
     conn: &Connection,
     task_id: &TaskId,
 ) -> Result<std::collections::HashMap<String, (String, String)>> {
-    let mut stmt =
-        conn.prepare("SELECT step_id, status, command FROM step_checks WHERE task_id = ?1")?;
+    let records = list_step_check_records(conn, task_id)?;
+    Ok(records
+        .into_iter()
+        .map(|(k, v)| (k, (v.status, v.command)))
+        .collect())
+}
+
+/// 查询任务各计划步骤最近一次持久化的客观验收完整记录（含实测计数与摘要）。
+pub fn list_step_check_records(
+    conn: &Connection,
+    task_id: &TaskId,
+) -> Result<std::collections::HashMap<String, StepCheckRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT step_id, status, command, passed, failed, detail
+         FROM step_checks WHERE task_id = ?1",
+    )?;
     let rows = stmt.query_map([task_id.as_str()], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            (row.get::<_, String>(1)?, row.get::<_, String>(2)?),
-        ))
+        let step_id: String = row.get(0)?;
+        let status: String = row.get(1)?;
+        let command: String = row.get(2)?;
+        let passed: Option<i64> = row.get(3)?;
+        let failed: Option<i64> = row.get(4)?;
+        let detail: String = row.get(5)?;
+        Ok(StepCheckRecord {
+            step_id,
+            status,
+            command,
+            passed: passed.and_then(|v| u32::try_from(v).ok()),
+            failed: failed.and_then(|v| u32::try_from(v).ok()),
+            detail,
+        })
     })?;
     let mut out = std::collections::HashMap::new();
     for row in rows {
-        let (step_id, pair) = row?;
-        out.insert(step_id, pair);
+        let rec = row?;
+        out.insert(rec.step_id.clone(), rec);
     }
     Ok(out)
 }

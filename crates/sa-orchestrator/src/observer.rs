@@ -148,85 +148,8 @@ pub fn extract_call_identity(tool: &str, title: &str, arguments: &str) -> String
     title.trim().chars().take(120).collect()
 }
 
-/// 从计划步骤的 `check` 字段提取可执行命令；纯文字验收标准返回 `None`。
-pub fn extract_executable_check(check: &str) -> Option<String> {
-    let trimmed = check.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // 1. 显式用反引号包裹的命令（如 `` `cargo test -p sa-engine` 通过 ``）。
-    if let Some(start) = trimmed.find('`') {
-        if let Some(rel_end) = trimmed[start + 1..].find('`') {
-            let inner = trimmed[start + 1..start + 1 + rel_end].trim();
-            if looks_like_shell_command(inner) {
-                return Some(inner.to_string());
-            }
-        }
-    }
-    // 2. 去掉常见中文/英文结尾词（如 01 第 2.1 节示例 `cargo test -p sa-engine handoffs 通过`）。
-    let mut candidate = trimmed;
-    for suffix in [" 通过", " 成功", " passes", " pass", " succeeds"] {
-        if let Some(stripped) = candidate.strip_suffix(suffix) {
-            candidate = stripped.trim_end();
-            break;
-        }
-    }
-    if looks_like_shell_command(candidate) && !contains_cjk(candidate) {
-        return Some(candidate.to_string());
-    }
-    None
-}
-
-fn looks_like_shell_command(s: &str) -> bool {
-    let s = s.trim();
-    if s.is_empty() || s.contains('\n') {
-        return false;
-    }
-    let first = s.split_whitespace().next().unwrap_or("");
-    let bin = first.rsplit(['/', '\\']).next().unwrap_or(first);
-    let bin_lower = bin.to_ascii_lowercase();
-    matches!(
-        bin_lower.as_str(),
-        "cargo"
-            | "npm"
-            | "pnpm"
-            | "yarn"
-            | "npx"
-            | "bun"
-            | "pytest"
-            | "python"
-            | "python3"
-            | "go"
-            | "make"
-            | "just"
-            | "sh"
-            | "bash"
-            | "cmd"
-            | "pwsh"
-            | "powershell"
-            | "ctest"
-            | "mvn"
-            | "gradle"
-            | "dotnet"
-            | "tsc"
-            | "eslint"
-            | "vitest"
-            | "jest"
-            | "rustc"
-            | "git"
-            | "true"
-            | "false"
-            | "test"
-            | "echo"
-            | "exit"
-    ) || first.starts_with("./")
-        || first.starts_with(".\\")
-}
-
-fn contains_cjk(s: &str) -> bool {
-    s.chars()
-        .any(|c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3000..=0x303F))
-}
+/// 从计划步骤的 `check` 字段提取可执行命令；纯文字验收标准返回 `None`（单一实现位于 `sa_engine`）。
+pub use sa_engine::extract_executable_check;
 
 /// 观察器插件（P2-9 接入）返回的补充评审结果。
 #[derive(Debug, Clone)]
