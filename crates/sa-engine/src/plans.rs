@@ -196,6 +196,19 @@ impl Engine {
     }
 }
 
+/// 在落盘之前独立校验一份候选计划修订是否合法（原因长度、步骤格式、DAG、已完成步骤不可变等），
+/// 供调度器在释放旧槽位前预先拦截非法更新。
+pub fn validate_plan_revision(
+    prev: Option<&PlanRevision>,
+    steps: Vec<PlanStep>,
+    reason: &str,
+) -> Result<Vec<PlanStep>> {
+    let _ = normalize_reason(reason)?;
+    let normalized = normalize_steps(steps)?;
+    check_immutable_done(prev, &normalized)?;
+    Ok(normalized)
+}
+
 /// 在已有写事务内校验不可变规则、计算差异并写入新修订与 `plan.updated` 事件。
 fn write_plan_in_tx(
     tx: &Transaction<'_>,

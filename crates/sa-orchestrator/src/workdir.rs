@@ -116,10 +116,49 @@ pub async fn provision(
     work_root: &Path,
     task_id: &TaskId,
 ) -> Result<Workdir, String> {
+    let slot = task_id.as_str();
+    let branch = format!("sa/{}", task_id.as_str().replace('_', "-"));
+    provision_named(workspace, work_root, slot, &branch).await
+}
+
+/// 给并行的单个写步骤准备独立目录与分支（01 主控与执行 第 2.2 节）。
+pub async fn provision_step(
+    workspace: &Path,
+    work_root: &Path,
+    task_id: &TaskId,
+    step_id: &str,
+) -> Result<Workdir, String> {
+    let safe_step: String = step_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let safe_step = safe_step.trim_matches('-');
+    let safe_step = if safe_step.is_empty() {
+        "step"
+    } else {
+        safe_step
+    };
+    let slot = format!("{}__{safe_step}", task_id.as_str());
+    let branch = format!("sa/{}-{safe_step}", task_id.as_str().replace('_', "-"));
+    provision_named(workspace, work_root, &slot, &branch).await
+}
+
+async fn provision_named(
+    workspace: &Path,
+    work_root: &Path,
+    slot_name: &str,
+    branch_name: &str,
+) -> Result<Workdir, String> {
     git(workspace, &["--version"]).await?;
     // git 按工作目录解析相对路径，之后的查找按本服务的当前目录：先变成绝对路径。
     let work_root = &std::path::absolute(work_root).map_err(|e| format!("建不了任务目录：{e}"))?;
-    let target = work_root.join(task_id.as_str());
+    let target = work_root.join(slot_name);
     if target.exists() {
         return Err(format!("任务目录 {} 已经存在", target.display()));
     }
@@ -131,7 +170,7 @@ pub async fn provision(
     if let Ok(head) = git(workspace, &["rev-parse", "--verify", "HEAD"]).await {
         let head = head.trim().to_string();
         let prefix = git(workspace, &["rev-parse", "--show-prefix"]).await?;
-        let branch = format!("sa/{}", task_id.as_str().replace('_', "-"));
+        let branch = branch_name.to_string();
         git(workspace, &["worktree", "add", "-b", &branch, &root, &head]).await?;
         // 这时任务还没开始，目录里的 `.git` 是 git 刚写的，可以信。
         let git_dir = git(&target, &["rev-parse", "--absolute-git-dir"]).await?;
@@ -153,7 +192,7 @@ pub async fn provision(
         git(workspace, &["branch", "-D", &branch]).await?;
     }
 
-    let git_dir = work_root.join(format!("{}.git", task_id.as_str()));
+    let git_dir = work_root.join(format!("{slot_name}.git"));
     let mut workdir = Workdir {
         path: root.clone(),
         kind: KIND_COPY.into(),

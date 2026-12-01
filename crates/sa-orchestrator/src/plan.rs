@@ -251,7 +251,7 @@ impl Tool for PlanUpdateTool {
         true
     }
 
-    async fn call(&self, input: Value, _ctx: &ToolCtx) -> ToolResult {
+    async fn call(&self, input: Value, ctx: &ToolCtx) -> ToolResult {
         let parsed: PlanUpdateInput =
             serde_json::from_value(input).map_err(|e| ToolError(format!("计划参数不对：{e}")))?;
         let task_id = match (
@@ -277,20 +277,114 @@ impl Tool for PlanUpdateTool {
         if parsed.steps.is_some() && parsed.step_updates.is_some() {
             return Err(ToolError::new("steps 和 step_updates 每次只传一个。"));
         }
-        let engine = self.shared.engine.clone();
-        let room_id = self.room_id.clone();
         let reason = parsed.reason;
         let steps = parsed.steps;
         let updates = parsed.step_updates;
-        let plan = db(move || {
-            let task = engine.get_task(&task_id)?;
+
+        // 若是正在执行的任务会话自身在推进计划阶段（例如从 Read 切入 Write 或 External），
+        // 先完整校验候选计划修订是否合法（不合法直接拒绝，绝不释放当前写锁），
+        // 校验通过后再阻塞等待目标阶段的冲突准入。
+        let is_own_work_session = self.default_task_id.as_ref() == Some(&task_id);
+        let mut acquired_prev_slot: Option<Option<crate::scheduler::ActiveSlot>> = None;
+        let mut work_ws: Option<String> = None;
+        if is_own_work_session {
+            let engine = self.shared.engine.clone();
+            let room_id = self.room_id.clone();
+            let tid = task_id.clone();
+            let default_ws = self.shared.settings.fence.root().display().to_string();
+            let (existing_plan, ws) = db(move || {
+                let task = engine.get_task(&tid)?;
+                if task.room_id != room_id {
+                    return Err(sa_engine::EngineError::Invalid(
+                        "只能更新当前房间里任务的计划".into(),
+                    ));
+                }
+                let latest = engine.latest_plan(&tid)?;
+                let ws = engine
+                    .task_source(&tid)?
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(default_ws);
+                Ok((latest, ws))
+            })
+            .await
+            .map_err(|e| ToolError(e.to_string()))?;
+
+            let preview_steps = if let Some(ref s) = steps {
+                Some(s.clone())
+            } else if let Some(ref u) = updates {
+                if u.is_empty() {
+                    return Err(ToolError::new("至少要提供一条步骤更新"));
+                }
+                let Some(ref prev) = existing_plan else {
+                    return Err(ToolError::new(
+                        "这个任务还没有落盘计划，请先提供完整 steps 建计划",
+                    ));
+                };
+                let mut merged = prev.steps.clone();
+                for patch in u {
+                    let id = patch.id.trim();
+                    let Some(step) = merged.iter_mut().find(|s| s.id == id) else {
+                        return Err(ToolError::new(format!("计划里没有编号为「{id}」的步骤")));
+                    };
+                    if let Some(status) = patch.status {
+                        step.status = status;
+                    }
+                    if let Some(outcome) = &patch.outcome {
+                        step.outcome = outcome.clone();
+                    }
+                }
+                Some(merged)
+            } else {
+                None
+            };
+
+            if let Some(preview_steps) = preview_steps {
+                // 在释放当前槽位之前先跑完与写库完全一致的计划校验（含 outcome 必填、DAG、已完成步骤不可变）。
+                let validated_steps = sa_engine::validate_plan_revision(
+                    existing_plan.as_ref(),
+                    preview_steps,
+                    &reason,
+                )
+                .map_err(|e| ToolError(e.to_string()))?;
+                let preview = sa_protocol::PlanRevision {
+                    task_id: task_id.clone(),
+                    revision: existing_plan.as_ref().map_or(1, |p| p.revision + 1),
+                    reason: reason.clone(),
+                    steps: validated_steps,
+                    diff: vec![],
+                    created_at: 0,
+                };
+                let target_slot = crate::scheduler::task_slot_from_plan(
+                    &self.room_id,
+                    &ws,
+                    &task_id,
+                    Some(&preview),
+                );
+                let prev_slot = crate::work::acquire_plan_slot(
+                    &self.shared,
+                    &task_id,
+                    target_slot,
+                    &ctx.cancel,
+                )
+                .await
+                .map_err(ToolError)?;
+                acquired_prev_slot = Some(prev_slot);
+                work_ws = Some(ws);
+            }
+        }
+
+        let engine = self.shared.engine.clone();
+        let room_id = self.room_id.clone();
+        let tid = task_id.clone();
+        let commit_res = db(move || {
+            let task = engine.get_task(&tid)?;
             if task.room_id != room_id {
                 return Err(sa_engine::EngineError::Invalid(
                     "只能更新当前房间里任务的计划".into(),
                 ));
             }
             if let Some(steps) = steps {
-                engine.update_plan(&task_id, steps, &reason)
+                engine.update_plan(&tid, steps, &reason)
             } else if let Some(updates) = updates {
                 let patches = updates
                     .into_iter()
@@ -300,15 +394,48 @@ impl Tool for PlanUpdateTool {
                         outcome: u.outcome,
                     })
                     .collect();
-                engine.patch_plan_steps(&task_id, patches, &reason)
+                engine.patch_plan_steps(&tid, patches, &reason)
             } else {
                 Err(sa_engine::EngineError::Invalid(
                     "请提供 steps（完整步骤表）或 step_updates（步骤状态更新）".into(),
                 ))
             }
         })
-        .await
-        .map_err(|e| ToolError(e.to_string()))?;
+        .await;
+
+        let plan = match commit_res {
+            Ok(plan) => plan,
+            Err(err) => {
+                // 若并发变更导致落盘仍失败，绝不直接覆写旧写锁，而是通过冲突准入重新获取旧槽位。
+                if let Some(prev_slot) = acquired_prev_slot {
+                    crate::work::reacquire_or_release_slot(
+                        &self.shared,
+                        &task_id,
+                        prev_slot,
+                        &ctx.cancel,
+                    )
+                    .await;
+                }
+                return Err(ToolError(err.to_string()));
+            }
+        };
+
+        if let Some(ws) = work_ws {
+            // 在 `works.running` 互斥锁下直接核对实时槽位是否仍与落盘后的计划一致；
+            // 若期间有外部编辑导致不一致，则经冲突准入重新获取。
+            let committed_slot = crate::scheduler::task_slot_from_plan(
+                &self.room_id,
+                &ws,
+                &plan.task_id,
+                Some(&plan),
+            );
+            crate::work::ensure_live_slot(&self.shared, &plan.task_id, committed_slot, &ctx.cancel)
+                .await
+                .map_err(ToolError)?;
+        } else {
+            // 房间主控代改计划：绝不削弱已在运行任务的活跃槽位，只广播唤醒启动准入等待者与排队调度器。
+            crate::work::notify_plan_updated(&self.shared);
+        }
 
         Ok(format!(
             "计划已落盘（第 {} 版）。\n{}",

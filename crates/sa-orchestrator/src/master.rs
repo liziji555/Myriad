@@ -340,7 +340,35 @@ pub fn room_situation_block(engine: &Engine, room_id: &RoomId, task_limit_usd: f
     let mut blocks = vec![];
     for task in active {
         if let Ok(brief) = build_situation_brief(engine, task_limit_usd, &task.id, &[]) {
-            blocks.push(format_situation_brief(&brief));
+            let mut text = format_situation_brief(&brief);
+            if let Ok(Some(plan)) = engine.latest_plan(&task.id) {
+                let ws = engine
+                    .task_source(&task.id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let limits = crate::scheduler::SchedulerLimits {
+                    remaining_budget: (brief.budget.task_limit > 0.0)
+                        .then_some(brief.budget.remaining.max(0.0)),
+                    ..Default::default()
+                };
+                let (_, summary) =
+                    crate::scheduler::evaluate_plan_schedule(&plan, room_id, &ws, &[], &limits);
+                if !summary.runnable_step_ids.is_empty() || !summary.deferred_by_conflict.is_empty()
+                {
+                    text.push_str("\n【调度视图】");
+                    if !summary.runnable_step_ids.is_empty() {
+                        text.push_str(&format!(
+                            "\n- 可立即并行派发：{}",
+                            summary.runnable_step_ids.join(", ")
+                        ));
+                    }
+                    for (sid, why) in &summary.deferred_by_conflict {
+                        text.push_str(&format!("\n- 需串行等待：{sid}（{why}）"));
+                    }
+                }
+            }
+            blocks.push(text);
         }
     }
     if blocks.is_empty() {

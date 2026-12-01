@@ -27,6 +27,7 @@ mod project_docs;
 mod room;
 mod router;
 mod routines;
+pub mod scheduler;
 mod serial;
 pub mod share_desk;
 pub mod shares;

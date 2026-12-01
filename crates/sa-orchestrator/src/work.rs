@@ -42,12 +42,31 @@ const PR_NOTE: &str = "改动在 PR 里，没有合进本地的工作目录。";
 const UNPUSHED_NOTE: &str =
     "开了 PR 之后任务目录里又有改动还没推送，PR 里看不到。打回并让它再推送一次，或者取消任务。";
 
+struct RunningWork {
+    room_id: RoomId,
+    cancel: CancellationToken,
+    handle: JoinHandle<()>,
+    /// 当前实际持有的活跃调度槽位；`None` 表示任务正停在审批/准入边界等待，不占用写锁/外部锁。
+    slot: Option<crate::scheduler::ActiveSlot>,
+    /// 任务停在准入边界时正在等待获取的目标槽位（防止排队新任务插队导致饥饿）。
+    pending_slot: Option<crate::scheduler::ActiveSlot>,
+}
+
+impl RunningWork {
+    /// 用于队列冲突检测：任务停在边界等待升级时以其待获取的目标槽位参与防插队。
+    fn effective_slot(&self) -> Option<&crate::scheduler::ActiveSlot> {
+        self.slot.as_ref().or(self.pending_slot.as_ref())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Works {
     wake: Arc<Notify>,
+    /// 任一运行任务的槽位释放、切换、退出或计划变更时广播，唤醒所有在边界等待准入的任务。
+    slot_changed: Arc<Notify>,
     scheduler: Mutex<Option<JoinHandle<()>>>,
-    /// 正在跑的任务，和停下它用的开关。
-    running: Mutex<HashMap<TaskId, (CancellationToken, JoinHandle<()>)>>,
+    /// 正在跑的任务、停下它用的开关以及当前占用的调度槽位（`effect` / `touches`）。
+    running: Mutex<HashMap<TaskId, RunningWork>>,
     /// 人点了「停止」的任务。用来区分「被人停下」和「服务在关闭」。
     stopped: Mutex<HashSet<TaskId>>,
     /// 被看门狗停下的任务，和停下它的原因（写在任务卡上）。
@@ -57,6 +76,291 @@ pub(crate) struct Works {
     /// 验收一次只做一个：把改动带回工作目录不能并发。打回、继续、取消和 harness 工位带回也拿这把锁，
     /// 这样验收从检查状态到标成完成的中间，任务不会被别的操作挪走。
     pub(crate) accepting: tokio::sync::Mutex<()>,
+}
+
+/// 暂停/释放任务当前持有的调度槽位（例如等待人工审批或等待 harness 进程配额前调用），
+/// 避免尚未真正执行的任务长期占住冲突槽位引发死锁。
+fn release_slot(shared: &Arc<Shared>, task_id: &TaskId) {
+    let changed = {
+        let mut running = shared.works.running.lock().unwrap();
+        match running.get_mut(task_id) {
+            Some(entry) => entry.slot.take().is_some() || entry.pending_slot.take().is_some(),
+            None => false,
+        }
+    };
+    if changed {
+        shared.works.slot_changed.notify_waiters();
+        shared.works.wake.notify_one();
+    }
+}
+
+/// 正在运行的任务切换到新计划阶段（如 Read -> External 或进入重叠 Write）前，
+/// 先释放旧活跃槽位并等待直至与所有其他活跃任务无冲突后再原子占用新槽位：
+/// - 释放旧槽位避免两个并发 Read 任务同时升级为 External/Write 时互相死锁；
+/// - 保留 `pending_slot` 防止排队中的新 Open 任务插队饿死正在等待升级的运行任务。
+pub(crate) async fn acquire_plan_slot(
+    shared: &Arc<Shared>,
+    task_id: &TaskId,
+    new_slot: crate::scheduler::ActiveSlot,
+    cancel: &CancellationToken,
+) -> Result<Option<crate::scheduler::ActiveSlot>, String> {
+    let original_slot = {
+        let running = shared.works.running.lock().unwrap();
+        running
+            .get(task_id)
+            .and_then(|entry| entry.effective_slot().cloned())
+    };
+    loop {
+        if cancel.is_cancelled() || shared.shutdown.is_cancelled() {
+            {
+                let mut running = shared.works.running.lock().unwrap();
+                if let Some(entry) = running.get_mut(task_id) {
+                    entry.pending_slot = None;
+                }
+            }
+            shared.works.slot_changed.notify_waiters();
+            shared.works.wake.notify_one();
+            return Err("等待阶段调度准入时被取消".into());
+        }
+
+        // 在拿锁前注册等待者，避免检查冲突与 .await 之间发生广播导致唤醒丢失。
+        let notified = shared.works.slot_changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let acquired = {
+            let mut running = shared.works.running.lock().unwrap();
+            let released_old = match running.get_mut(task_id) {
+                Some(entry) => {
+                    let released = entry.slot.take().is_some();
+                    entry.pending_slot = Some(new_slot.clone());
+                    released
+                }
+                None => return Ok(None),
+            };
+
+            let conflicts_other = running.iter().any(|(other_id, other)| {
+                other_id != task_id
+                    && other
+                        .slot
+                        .as_ref()
+                        .is_some_and(|s| crate::scheduler::slots_conflict(s, &new_slot))
+            });
+
+            if !conflicts_other {
+                if let Some(entry) = running.get_mut(task_id) {
+                    entry.slot = Some(new_slot.clone());
+                    entry.pending_slot = None;
+                }
+                true
+            } else {
+                if released_old {
+                    // 刚释放了旧槽位，立刻通知其他可能因我们旧槽位而等待的任务。
+                    shared.works.slot_changed.notify_waiters();
+                }
+                false
+            }
+        };
+
+        if acquired {
+            shared.works.slot_changed.notify_waiters();
+            shared.works.wake.notify_one();
+            return Ok(original_slot);
+        }
+
+        tokio::select! {
+            _ = notified => {}
+            _ = cancel.cancelled() => {}
+            _ = shared.shutdown.cancelled() => {}
+        }
+    }
+}
+
+/// 当计划写库校验失败时，通过冲突准入重新获取先前槽位（或无旧槽位时直接释放），
+/// 绝不绕过冲突检查直接覆写旧写锁。
+pub(crate) async fn reacquire_or_release_slot(
+    shared: &Arc<Shared>,
+    task_id: &TaskId,
+    slot: Option<crate::scheduler::ActiveSlot>,
+    cancel: &CancellationToken,
+) {
+    match slot {
+        Some(prev) => {
+            if acquire_plan_slot(shared, task_id, prev, cancel)
+                .await
+                .is_err()
+            {
+                let mut running = shared.works.running.lock().unwrap();
+                if let Some(entry) = running.get_mut(task_id) {
+                    entry.slot = None;
+                    entry.pending_slot = None;
+                }
+                shared.works.slot_changed.notify_waiters();
+                shared.works.wake.notify_one();
+            }
+        }
+        None => {
+            {
+                let mut running = shared.works.running.lock().unwrap();
+                if let Some(entry) = running.get_mut(task_id) {
+                    entry.slot = None;
+                    entry.pending_slot = None;
+                }
+            }
+            shared.works.slot_changed.notify_waiters();
+            shared.works.wake.notify_one();
+        }
+    }
+}
+
+/// 在 `running` 互斥锁下校验实时槽位是否与已落盘计划一致；若不一致则经冲突准入重新获取。
+pub(crate) async fn ensure_live_slot(
+    shared: &Arc<Shared>,
+    task_id: &TaskId,
+    committed_slot: crate::scheduler::ActiveSlot,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let matches_live = {
+        let mut running = shared.works.running.lock().unwrap();
+        match running.get_mut(task_id) {
+            Some(entry) if entry.slot.as_ref() == Some(&committed_slot) => {
+                entry.pending_slot = None;
+                true
+            }
+            Some(_) => false,
+            None => true,
+        }
+    };
+    if !matches_live {
+        acquire_plan_slot(shared, task_id, committed_slot, cancel).await?;
+    }
+    shared.works.slot_changed.notify_waiters();
+    kick(shared);
+    Ok(())
+}
+
+/// 在启动 harness 或内置任务会话前，以无死锁、修订感知的方式联合获取（可选的）harness 进程配额与
+/// 最新计划对应的实时调度槽位，并返回与已获准槽位严格一致的 `PlanRevision` 快照：
+/// - 等待 harness 进程配额前先释放旧调度槽位，若槽位冲突则释放刚拿到的 harness 配额再睡，彻底杜绝 AB-BA 死锁；
+/// - 每次被计划更新或任务退出唤醒时都会重新读取数据库最新计划并刷新 `pending_slot`，
+///   确保在等待期间被改成无冲突计划的审批任务立即启动，不会被过时计划卡住；
+/// - 返回的计划快照与实时槽位绑定，运行期间不会被房间主控的异步编辑悄悄削弱冲突保护。
+async fn acquire_launch_admission(
+    shared: &Arc<Shared>,
+    task: &Task,
+    need_harness_permit: bool,
+    cancel: &CancellationToken,
+) -> Result<
+    (
+        Option<sa_protocol::PlanRevision>,
+        Option<tokio::sync::OwnedSemaphorePermit>,
+    ),
+    String,
+> {
+    loop {
+        if cancel.is_cancelled() || shared.shutdown.is_cancelled() {
+            release_slot(shared, &task.id);
+            return Err("启动准入等待期间被取消".into());
+        }
+
+        // 若需要 harness 进程配额，先确保自己不占着调度槽位（避免与其他等待配额的任务互锁），再等配额。
+        let permit = if need_harness_permit {
+            match shared.harness_slots.clone().try_acquire_owned() {
+                Ok(p) => Some(p),
+                Err(_) => {
+                    release_slot(shared, &task.id);
+                    let slots = shared.harness_slots.clone();
+                    let acquired = tokio::select! {
+                        _ = cancel.cancelled() => return Err("等待 harness 配额时被取消".into()),
+                        _ = shared.shutdown.cancelled() => return Err("服务正在关闭".into()),
+                        res = slots.acquire_owned() => res.map_err(|_| "harness 配额已关闭".to_string())?,
+                    };
+                    Some(acquired)
+                }
+            }
+        } else {
+            None
+        };
+
+        // 在拿槽位前先注册 slot_changed 监听，再读最新计划：即便在读取 DB 期间主控又改了计划，
+        // 唤醒信号也不会丢失，下一轮会立即重载最新修订。
+        let notified = shared.works.slot_changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let engine = shared.engine.clone();
+        let tid = task.id.clone();
+        let default_ws = shared.settings.fence.root().display().to_string();
+        let (plan, ws) = db(move || {
+            let plan = engine.latest_plan(&tid)?;
+            let ws = engine
+                .task_source(&tid)?
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(default_ws);
+            Ok((plan, ws))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let target_slot =
+            crate::scheduler::task_slot_from_plan(&task.room_id, &ws, &task.id, plan.as_ref());
+
+        let acquired = {
+            let mut running = shared.works.running.lock().unwrap();
+            let released_old = match running.get_mut(&task.id) {
+                Some(entry) => {
+                    let released = entry.slot.take().is_some();
+                    entry.pending_slot = Some(target_slot.clone());
+                    released
+                }
+                None => true,
+            };
+
+            let conflicts_other = running.iter().any(|(other_id, other)| {
+                other_id != &task.id
+                    && other
+                        .slot
+                        .as_ref()
+                        .is_some_and(|s| crate::scheduler::slots_conflict(s, &target_slot))
+            });
+
+            if !conflicts_other {
+                if let Some(entry) = running.get_mut(&task.id) {
+                    entry.slot = Some(target_slot.clone());
+                    entry.pending_slot = None;
+                }
+                true
+            } else {
+                if released_old {
+                    shared.works.slot_changed.notify_waiters();
+                }
+                false
+            }
+        };
+
+        if acquired {
+            shared.works.slot_changed.notify_waiters();
+            shared.works.wake.notify_one();
+            return Ok((plan, permit));
+        }
+
+        // 发生槽位冲突：在休眠前释放刚拿到的 harness 进程配额，让持有冲突槽位的其他任务能够顺利跑完！
+        drop(permit);
+
+        tokio::select! {
+            _ = notified => {}
+            _ = cancel.cancelled() => {}
+            _ = shared.shutdown.cancelled() => {}
+        }
+    }
+}
+
+/// 计划变更通知（供房间主控代改计划或外部调用使用）：
+/// 不直接覆写已在运行任务的活跃槽位（运行中任务始终受其启动/阶段快照保护，直到下次阶段切换或运行结束），
+/// 仅广播唤醒等待启动准入的任务和排队任务调度器重新读取最新计划。
+pub(crate) fn notify_plan_updated(shared: &Arc<Shared>) {
+    shared.works.slot_changed.notify_waiters();
+    kick(shared);
 }
 
 /// 有任务可能要开工了：叫醒调度（没有就先启动它）。
@@ -78,35 +382,84 @@ async fn schedule(shared: Arc<Shared>) {
             _ = shared.shutdown.cancelled() => return,
         }
         let engine = shared.engine.clone();
-        let open = match db(move || engine.tasks_in_state(TaskState::Open)).await {
+        let default_ws = shared.settings.fence.root().display().to_string();
+        let open = match db(move || {
+            let tasks = engine.tasks_in_state(TaskState::Open)?;
+            let mut entries = Vec::with_capacity(tasks.len());
+            for task in tasks {
+                let plan = engine.latest_plan(&task.id)?;
+                let ws = engine
+                    .task_source(&task.id)?
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| default_ws.clone());
+                let slot = crate::scheduler::task_slot_from_plan(
+                    &task.room_id,
+                    &ws,
+                    &task.id,
+                    plan.as_ref(),
+                );
+                entries.push((task, slot));
+            }
+            Ok(entries)
+        })
+        .await
+        {
             Ok(open) => open,
             Err(error) => {
                 tracing::error!("查不到等着开工的任务：{error}");
                 continue;
             }
         };
-        // 今天的额度用完了：排着队的先不开工（开了也是立刻卡住）。看门狗每隔一阵会再叫醒这里。
-        if !open.is_empty() && crate::budget::daily_exhausted(&shared).await {
+        if open.is_empty() {
             continue;
         }
-        // 在同一把锁里「看有没有空位」和「占位」：任务结束时也要拿这把锁才能把自己去掉。
+        // 今天的额度用完了：排着队的先不开工（开了也是立刻卡住）。看门狗每隔一阵会再叫醒这里。
+        let remaining_budget = crate::budget::daily_remaining(&shared).await;
+        if remaining_budget.is_some_and(|rem| rem <= 0.0) {
+            continue;
+        }
+        let limits = crate::scheduler::SchedulerLimits {
+            room_max_parallel: shared.settings.max_parallel_bots.max(1),
+            global_max_parallel: MAX_PARALLEL_RUNS,
+            remaining_budget,
+        };
+        // 在同一把锁里按「房间并行上限 + 全局并行上限 + 预算 + effect/touches 冲突」做准入和占位：
+        // 任务结束时也要拿这把锁把自己去掉，再叫醒调度器放行后续排队的任务。
         let mut running = shared.works.running.lock().unwrap();
-        for task in open {
-            if running.len() >= MAX_PARALLEL_RUNS || shared.shutdown.is_cancelled() {
+        let mut active_slots: Vec<crate::scheduler::ActiveSlot> = running
+            .values()
+            .filter_map(|r| r.effective_slot().cloned())
+            .collect();
+        for (task, slot) in open {
+            if running.len() >= limits.global_max_parallel || shared.shutdown.is_cancelled() {
                 break;
             }
             if running.contains_key(&task.id) {
                 continue;
             }
+            let room_running = running
+                .values()
+                .filter(|r| r.room_id == task.room_id)
+                .count();
+            if room_running >= limits.room_max_parallel {
+                continue;
+            }
+            if !crate::scheduler::can_admit_task_slot(&slot, &active_slots, &limits) {
+                continue;
+            }
+            active_slots.push(slot.clone());
             let cancel = shared.shutdown.child_token();
             let (shared, id, token) = (shared.clone(), task.id.clone(), cancel.clone());
             let key = id.clone();
+            let task_room_id = task.room_id.clone();
             let handle = tokio::spawn(async move {
                 run_task(&shared, task, &token).await;
                 shared.works.running.lock().unwrap().remove(&id);
                 shared.works.stopped.lock().unwrap().remove(&id);
                 shared.works.halted.lock().unwrap().remove(&id);
                 shared.works.pulses.lock().unwrap().remove(&id);
+                // 通知所有停在阶段边界等待槽位的运行任务立即重新评估。
+                shared.works.slot_changed.notify_waiters();
                 // 任务到此为止（不用做了，或者被取消）：独立目录不留。
                 // 要在把自己从表里去掉之后再看：之前来的取消指望这里删目录，之后来的取消会自己删。
                 let (engine, task_id) = (shared.engine.clone(), id.clone());
@@ -116,10 +469,19 @@ async fn schedule(shared: Arc<Shared>) {
                 }) {
                     cleanup(&shared, &id).await;
                 }
-                // 空出了一个位置：看看有没有排着队的。
+                // 空出了一个位置（或解除了目录写锁）：叫醒调度器看有没有排着队的。
                 shared.works.wake.notify_one();
             });
-            running.insert(key, (cancel, handle));
+            running.insert(
+                key,
+                RunningWork {
+                    room_id: task_room_id,
+                    cancel,
+                    handle,
+                    slot: Some(slot),
+                    pending_slot: None,
+                },
+            );
         }
     }
 }
@@ -132,7 +494,7 @@ pub(crate) async fn shutdown(shared: &Arc<Shared>) {
     }
     let handles: Vec<JoinHandle<()>> = {
         let mut running = shared.works.running.lock().unwrap();
-        running.drain().map(|(_, (_, handle))| handle).collect()
+        running.drain().map(|(_, entry)| entry.handle).collect()
     };
     for handle in handles {
         let _ = handle.await;
@@ -143,7 +505,7 @@ pub(crate) async fn shutdown(shared: &Arc<Shared>) {
 pub(crate) fn halt(shared: &Shared, id: &TaskId, reason: String) -> bool {
     let running = shared.works.running.lock().unwrap();
     match running.get(id) {
-        Some((cancel, _)) => {
+        Some(entry) => {
             shared
                 .works
                 .halted
@@ -151,7 +513,7 @@ pub(crate) fn halt(shared: &Shared, id: &TaskId, reason: String) -> bool {
                 .unwrap()
                 .entry(id.clone())
                 .or_insert(reason);
-            cancel.cancel();
+            entry.cancel.cancel();
             true
         }
         None => false,
@@ -492,6 +854,8 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         if !command.is_empty() {
             reason.push_str(&format!("\n启动的命令：{command}"));
         }
+        // 等待人工审批期间尚未启动 harness，先释放占用的调度槽位，避免与其他正在跑的任务或后续审批形成互锁。
+        release_slot(shared, &task.id);
         let asked = observer.request_approval(ApprovalRequest {
             call_id: "harness-start",
             tool: "harness",
@@ -520,73 +884,78 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             match Transcript::open(&path) {
                 Err(error) => TurnEnd::Failed(format!("任务的会话记录打不开：{error}")),
                 Ok(mut transcript) => {
-                    let prior_exists = !transcript.entries().is_empty();
-                    let mut inbox = WorkInbox {
-                        shared: shared.clone(),
-                        task: task.clone(),
-                        fresh: !prior_exists,
-                        first: true,
-                    };
-                    let inputs = inbox.drain().await;
-                    let latest = inputs
-                        .iter()
-                        .map(|i| i.content.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    // 任务续跑时新启动的 CLI 没有上次内存上下文：附带完整任务说明与前轮摘录，避免丢失上下文。
-                    let prompt = if prior_exists {
-                        let brief = inbox.brief().await;
-                        let prior_summary = recent_transcript_excerpt(&transcript);
-                        if prior_summary.is_empty() {
-                            format!("{brief}\n\n【本轮继续/新指示】\n{latest}")
-                        } else {
-                            format!(
-                                "{brief}\n\n【此前执行摘要】\n{prior_summary}\n\n【本轮继续/新指示】\n{latest}"
-                            )
+                    // 联合获取 harness 进程配额与最新计划对应的实时调度槽位（无 AB-BA 死锁，且等待期间修订计划立即重载）。
+                    match acquire_launch_admission(shared, &task, true, cancel).await {
+                        Err(_) if cancel.is_cancelled() || shared.shutdown.is_cancelled() => {
+                            observer.settle_steps().await;
+                            TurnEnd::Cancelled
                         }
-                    } else {
-                        latest
-                    };
-                    for input in inputs {
-                        let _ = transcript.append(sa_kernel::EntryBody::User {
-                            content: input.content,
-                            message_id: input.message_id,
-                            message_seq: input.message_seq,
-                        });
-                    }
-                    let slots = shared.harness_slots.clone();
-                    let slot = tokio::select! {
-                        _ = cancel.cancelled() => None,
-                        permit = slots.acquire_owned() => permit.ok(),
-                    };
-                    if let Some(_permit) = slot {
-                        let mcp_servers = shared.mcp_specs.lock().unwrap().clone();
-                        let launch = crate::harness::Launch {
-                            harness: bot.harness,
-                            command: &bot.harness_command,
-                            dir: Path::new(&workdir.path),
-                            prompt: &prompt,
-                            session: None,
-                            permission,
-                            mcp_servers: &mcp_servers,
-                            acp_pool: None,
-                            codex_pool: None,
-                            claude_pool: None,
-                            acp_scope: None,
-                            interactive_approvals: true,
-                        };
-                        let finished = crate::harness::run(&launch, &observer, cancel).await;
-                        if !finished.text.is_empty() {
-                            let _ = transcript.append(sa_kernel::EntryBody::Assistant {
-                                content: finished.text,
-                                reasoning: finished.reasoning,
-                                tool_calls: vec![],
-                            });
+                        Err(reason) => {
+                            observer.settle_steps().await;
+                            TurnEnd::Failed(reason)
                         }
-                        observer.settle_steps().await;
-                        finished.end
-                    } else {
-                        TurnEnd::Cancelled
+                        Ok((launch_plan, _permit)) => {
+                            let prior_exists = !transcript.entries().is_empty();
+                            let mut inbox = WorkInbox {
+                                shared: shared.clone(),
+                                task: task.clone(),
+                                fresh: !prior_exists,
+                                first: true,
+                                pinned_plan: Some(launch_plan),
+                            };
+                            let inputs = inbox.drain().await;
+                            let latest = inputs
+                                .iter()
+                                .map(|i| i.content.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n\n");
+                            // 任务续跑时新启动的 CLI 没有上次内存上下文：附带完整任务说明与前轮摘录，避免丢失上下文。
+                            let prompt = if prior_exists {
+                                let brief = inbox.brief().await;
+                                let prior_summary = recent_transcript_excerpt(&transcript);
+                                if prior_summary.is_empty() {
+                                    format!("{brief}\n\n【本轮继续/新指示】\n{latest}")
+                                } else {
+                                    format!(
+                                        "{brief}\n\n【此前执行摘要】\n{prior_summary}\n\n【本轮继续/新指示】\n{latest}"
+                                    )
+                                }
+                            } else {
+                                latest
+                            };
+                            for input in inputs {
+                                let _ = transcript.append(sa_kernel::EntryBody::User {
+                                    content: input.content,
+                                    message_id: input.message_id,
+                                    message_seq: input.message_seq,
+                                });
+                            }
+                            let mcp_servers = shared.mcp_specs.lock().unwrap().clone();
+                            let launch = crate::harness::Launch {
+                                harness: bot.harness,
+                                command: &bot.harness_command,
+                                dir: Path::new(&workdir.path),
+                                prompt: &prompt,
+                                session: None,
+                                permission,
+                                mcp_servers: &mcp_servers,
+                                acp_pool: None,
+                                codex_pool: None,
+                                claude_pool: None,
+                                acp_scope: None,
+                                interactive_approvals: true,
+                            };
+                            let finished = crate::harness::run(&launch, &observer, cancel).await;
+                            if !finished.text.is_empty() {
+                                let _ = transcript.append(sa_kernel::EntryBody::Assistant {
+                                    content: finished.text,
+                                    reasoning: finished.reasoning,
+                                    tool_calls: vec![],
+                                });
+                            }
+                            observer.settle_steps().await;
+                            finished.end
+                        }
                     }
                 }
             }
@@ -722,34 +1091,50 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                         tools.register(OpenPrTool(delivery));
                     }
                 }
-                let mut inbox = WorkInbox {
-                    shared: shared.clone(),
-                    task: task.clone(),
-                    fresh: transcript.entries().is_empty(),
-                    first: true,
-                };
-                let provider =
-                    crate::budget::guard(shared, model.provider.clone(), Some(task.id.clone()));
-                let outcome = run_turn(
-                    &mut transcript,
-                    provider.as_ref(),
-                    &tools,
-                    &ctx,
-                    &config,
-                    &mut inbox,
-                    &observer,
-                    cancel,
-                )
-                .await;
-                observer.settle_steps().await;
-                outcome.end
+                match acquire_launch_admission(shared, &task, false, cancel).await {
+                    Ok((launch_plan, _)) => {
+                        let mut inbox = WorkInbox {
+                            shared: shared.clone(),
+                            task: task.clone(),
+                            fresh: transcript.entries().is_empty(),
+                            first: true,
+                            pinned_plan: Some(launch_plan),
+                        };
+                        let provider = crate::budget::guard(
+                            shared,
+                            model.provider.clone(),
+                            Some(task.id.clone()),
+                        );
+                        let outcome = run_turn(
+                            &mut transcript,
+                            provider.as_ref(),
+                            &tools,
+                            &ctx,
+                            &config,
+                            &mut inbox,
+                            &observer,
+                            cancel,
+                        )
+                        .await;
+                        observer.settle_steps().await;
+                        outcome.end
+                    }
+                    Err(_) if cancel.is_cancelled() || shared.shutdown.is_cancelled() => {
+                        observer.settle_steps().await;
+                        TurnEnd::Cancelled
+                    }
+                    Err(reason) => {
+                        observer.settle_steps().await;
+                        TurnEnd::Failed(reason)
+                    }
+                }
             }
         }
     };
 
-    let stopped = shared.works.stopped.lock().unwrap().contains(&task.id);
-    let halted = shared.works.halted.lock().unwrap().get(&task.id).cloned();
-    let (message_state, error, error_source) = match &end {
+    let mut stopped = shared.works.stopped.lock().unwrap().contains(&task.id);
+    let mut halted = shared.works.halted.lock().unwrap().get(&task.id).cloned();
+    let (mut message_state, mut error, error_source) = match &end {
         TurnEnd::Completed => (
             MessageState::Complete,
             None,
@@ -831,40 +1216,49 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     };
 
     // 拉取本轮实际执行步骤的范围（touches）与可执行验收命令（check），用于客观检查与范围检查。
-    let (obs_touches, acceptance_checks, end_cost) =
+    let (obs_touches, acceptance_checks, check_slot, end_cost) =
         if let Some((_, ref node_step_id, _, ref initial_statuses, prior_unresolved_failure, _)) =
             node_meta
         {
-            let (engine, task_id, step_id, init) = (
+            let (engine, task_id, room_id, step_id, init) = (
                 shared.engine.clone(),
                 task.id.clone(),
+                task.room_id.clone(),
                 node_step_id.clone(),
                 initial_statuses.clone(),
             );
+            let default_ws = shared.settings.fence.root().display().to_string();
             db(move || {
                 let plan = engine.latest_plan(&task_id)?;
                 let saved_checks = engine.list_step_checks(&task_id)?;
-                let (touches, checks) = plan
+                let ws = engine
+                    .task_source(&task_id)?
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(default_ws);
+                let (touches, checks, slot) = plan
                     .map(|p| {
-                        resolve_run_step_scope_and_checks(
+                        let (touches, checks) = resolve_run_step_scope_and_checks(
                             &p,
                             step_id.as_deref(),
                             &init,
                             &saved_checks,
                             prior_unresolved_failure,
-                        )
+                        );
+                        let slot = (!checks.is_empty())
+                            .then(|| check_slot_from_groups(&room_id, &ws, &task_id, &p, &checks));
+                        (touches, checks, slot)
                     })
                     .unwrap_or_default();
                 let spend = engine
                     .task_spend(&task_id)
                     .map(|s| sa_engine::micros_to_cost(s.total))
                     .unwrap_or(0.0);
-                Ok((touches, checks, spend))
+                Ok((touches, checks, slot, spend))
             })
             .await
             .unwrap_or_default()
         } else {
-            (vec![], vec![], 0.0)
+            (vec![], vec![], None, 0.0)
         };
 
     // 决定是否应当执行步骤的客观验收命令：仅在正常完结（或已交 Done 结果）且未被停止时执行。
@@ -882,10 +1276,31 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 .is_some_and(|r| r.status == ReportStatus::Done),
         };
     let (acceptance_run, step_check_updates) = if should_run_checks {
-        run_acceptance_checks(&observer, &fence, cancel.clone(), &acceptance_checks).await
+        run_acceptance_checks(
+            shared,
+            &task.id,
+            check_slot.as_ref(),
+            &observer,
+            &fence,
+            cancel.clone(),
+            &acceptance_checks,
+        )
+        .await
     } else {
         (None, vec![])
     };
+    // 若在验收命令审批或槽位准入等待期间收到停止/看门狗/关闭信号，必须按取消或中断收尾，
+    // 绝不允许绕过未执行的验收命令直接进入 Review。
+    if matches!(acceptance_run, Some(AcceptanceRun::Cancelled)) {
+        stopped = stopped || shared.works.stopped.lock().unwrap().contains(&task.id);
+        halted = halted.or_else(|| shared.works.halted.lock().unwrap().get(&task.id).cloned());
+        message_state = if stopped || halted.is_some() || !shared.shutdown.is_cancelled() {
+            MessageState::Cancelled
+        } else {
+            MessageState::Interrupted
+        };
+        error = None;
+    }
 
     let (engine, id, failure) = (shared.engine.clone(), draft.id.clone(), error.clone());
     let said = match db(move || engine.finish_message(&id, message_state, failure)).await {
@@ -966,7 +1381,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     made_progress: false,
                 });
             }
-            None => {}
+            Some(AcceptanceRun::Cancelled) | None => {}
         }
         let check_failed = check_outcome
             .as_ref()
@@ -1186,9 +1601,43 @@ fn resolve_run_step_scope_and_checks(
 enum AcceptanceRun {
     Outcome(crate::observer::CheckOutcome),
     Denied { command: String },
+    Cancelled,
+}
+
+/// 从即将执行的验收命令所属步骤快照构造调度槽位，确保 `External` 或冲突范围的验收命令
+/// 在真正执行前必须通过冲突准入（绝不在旧 Read 槽位下并发跑 External 验收命令）。
+fn check_slot_from_groups(
+    room_id: &RoomId,
+    workspace: &str,
+    task_id: &TaskId,
+    plan: &sa_protocol::PlanRevision,
+    groups: &[CheckGroup],
+) -> crate::scheduler::ActiveSlot {
+    let ids: HashSet<&str> = groups
+        .iter()
+        .flat_map(|g| g.step_ids.iter().map(String::as_str))
+        .collect();
+    let check_steps: Vec<&sa_protocol::PlanStep> = plan
+        .steps
+        .iter()
+        .filter(|s| ids.contains(s.id.as_str()))
+        .collect();
+    let mut synthetic = plan.clone();
+    synthetic.steps = check_steps
+        .into_iter()
+        .cloned()
+        .map(|mut s| {
+            s.status = sa_protocol::StepStatus::Running;
+            s
+        })
+        .collect();
+    crate::scheduler::task_slot_from_plan(room_id, workspace, task_id, Some(&synthetic))
 }
 
 async fn run_acceptance_checks(
+    shared: &Arc<Shared>,
+    task_id: &TaskId,
+    check_slot: Option<&crate::scheduler::ActiveSlot>,
     observer: &RoomObserver,
     fence: &sa_tools::Fence,
     cancel: CancellationToken,
@@ -1209,15 +1658,38 @@ async fn run_acceptance_checks(
         observer
             .tool_started(&call_id, "shell", &title, &args_json)
             .await;
-        let approved = observer
-            .request_approval(sa_kernel::ApprovalRequest {
-                call_id: &call_id,
-                tool: "shell",
-                title: &title,
-                input: &args,
-                reason: &format!("要执行步骤验收命令：{cmd}"),
-            })
-            .await;
+        // 审批等待前释放旧槽位，防止审批阻塞期间占住冲突锁；审批通过后立刻按验收步骤快照重新准入。
+        if check_slot.is_some() {
+            release_slot(shared, task_id);
+        }
+        let reason = format!("要执行步骤验收命令：{cmd}");
+        let asked = observer.request_approval(sa_kernel::ApprovalRequest {
+            call_id: &call_id,
+            tool: "shell",
+            title: &title,
+            input: &args,
+            reason: &reason,
+        });
+        let approved = tokio::select! {
+            ok = asked => ok,
+            _ = cancel.cancelled() => false,
+        };
+        if cancel.is_cancelled() || shared.shutdown.is_cancelled() {
+            observer
+                .tool_finished(&call_id, sa_kernel::StepEnd::Stopped, "验收命令被取消")
+                .await;
+            observer.settle_steps().await;
+            for rem_group in &groups[idx..] {
+                for sid in &rem_group.step_ids {
+                    statuses.push((
+                        sid.clone(),
+                        "pending".to_string(),
+                        rem_group.command.clone(),
+                    ));
+                }
+            }
+            return (Some(AcceptanceRun::Cancelled), statuses);
+        }
         if !approved {
             observer
                 .tool_finished(
@@ -1244,6 +1716,27 @@ async fn run_acceptance_checks(
                 }),
                 statuses,
             );
+        }
+        if let Some(slot) = check_slot {
+            if ensure_live_slot(shared, task_id, slot.clone(), &cancel)
+                .await
+                .is_err()
+            {
+                observer
+                    .tool_finished(&call_id, sa_kernel::StepEnd::Stopped, "验收命令准入被取消")
+                    .await;
+                observer.settle_steps().await;
+                for rem_group in &groups[idx..] {
+                    for sid in &rem_group.step_ids {
+                        statuses.push((
+                            sid.clone(),
+                            "pending".to_string(),
+                            rem_group.command.clone(),
+                        ));
+                    }
+                }
+                return (Some(AcceptanceRun::Cancelled), statuses);
+            }
         }
         let mut check_ctx = ToolCtx::new(fence.clone());
         check_ctx.cancel = cancel.clone();
@@ -1365,6 +1858,8 @@ struct WorkInbox {
     /// 会话记录是空的：这是任务的第一次运行。
     fresh: bool,
     first: bool,
+    /// 启动准入时固定的计划快照，保证本轮启动提示词与实时调度槽位完全一致。
+    pinned_plan: Option<Option<sa_protocol::PlanRevision>>,
 }
 
 #[async_trait]
@@ -1384,11 +1879,16 @@ impl Inbox for WorkInbox {
         } else if first {
             // 无论有没有新补充说明（回答、打回意见、重启恢复），每轮首次取输入都带上最新落盘计划，
             // 确保主控中途修订过的步骤也能被干活的 Bot 看到；用户指示放在最后保持最高优先级。
-            let (engine, task_id) = (self.shared.engine.clone(), self.task.id.clone());
-            let plan = db(move || engine.latest_plan(&task_id))
-                .await
-                .ok()
-                .flatten();
+            let plan = match &self.pinned_plan {
+                Some(pinned) => pinned.clone(),
+                None => {
+                    let (engine, task_id) = (self.shared.engine.clone(), self.task.id.clone());
+                    db(move || engine.latest_plan(&task_id))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+            };
             if !extra.is_empty() {
                 match plan {
                     Some(plan) => {
@@ -1431,8 +1931,17 @@ impl WorkInbox {
         if !task.acceptance.is_empty() {
             brief.push_str(&format!("\n\n验收标准：\n{}", task.acceptance));
         }
-        let (engine, task_id) = (self.shared.engine.clone(), task.id.clone());
-        if let Ok(Some(plan)) = db(move || engine.latest_plan(&task_id)).await {
+        let plan = match &self.pinned_plan {
+            Some(pinned) => pinned.clone(),
+            None => {
+                let (engine, task_id) = (self.shared.engine.clone(), task.id.clone());
+                db(move || engine.latest_plan(&task_id))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        };
+        if let Some(plan) = plan {
             brief.push_str(&format!("\n\n{}", sa_engine::format_plan_brief(&plan)));
         }
         let (engine, room_id) = (self.shared.engine.clone(), task.room_id.clone());
@@ -1805,9 +2314,9 @@ impl Orchestrator {
     pub fn stop_task(&self, id: &TaskId) -> bool {
         let running = self.shared.works.running.lock().unwrap();
         match running.get(id) {
-            Some((cancel, _)) => {
+            Some(entry) => {
                 self.shared.works.stopped.lock().unwrap().insert(id.clone());
-                cancel.cancel();
+                entry.cancel.cancel();
                 true
             }
             None => false,
@@ -1839,6 +2348,11 @@ impl Orchestrator {
     /// 启动时调用：让上次没做完的任务接着排队。
     pub fn resume_tasks(&self) {
         kick(&self.shared);
+    }
+
+    /// 计划发生外部变更后通知调度器：唤醒排队任务以及处于启动准入等待的任务重载最新计划。
+    pub fn notify_plan_updated(&self) {
+        notify_plan_updated(&self.shared);
     }
 
     fn check_running(&self) -> Result<(), OrchestratorError> {
