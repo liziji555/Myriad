@@ -170,14 +170,17 @@ impl Engine {
                                 .into(),
                         )));
                     }
-                    if matches!(
-                        task.state,
-                        TaskState::Draft | TaskState::Open | TaskState::Blocked
-                    ) {
+                    if matches!(task.state, TaskState::Open | TaskState::Blocked)
+                        || (task.state == TaskState::Draft && task.owner_bot_id.is_some())
+                    {
                         task.state = TaskState::Waiting;
                         if !note.trim().is_empty() {
                             task.note = note.trim().to_string();
                         }
+                        save_task(tx, &mut task, now)?;
+                    } else if task.state == TaskState::Draft && !note.trim().is_empty() {
+                        // 未指定负责人的草稿保持 Draft，保留界面里的负责人选择器，避免回答后无法启动。
+                        task.note = note.trim().to_string();
                         save_task(tx, &mut task, now)?;
                     }
                 }
@@ -333,5 +336,42 @@ mod tests {
         assert!(validate_retry_approach(&[a1.clone(), a2.clone()], &a3, 2).is_ok());
         // 已有 3 次尝试（1 初始 + 2 重试），第 3 次重试被拒
         assert!(validate_retry_approach(&[a1, a2, a3], &a4, 2).is_err());
+    }
+
+    #[test]
+    fn question_card_keeps_unassigned_draft_in_draft_so_owner_can_be_selected() {
+        let engine = Engine::new(sa_store::Store::open_in_memory().unwrap()).unwrap();
+        let bot = engine.create_bot("主控", ModelTier::Mid, "").unwrap();
+        let room = engine.create_room("开发").unwrap();
+        engine.add_room_member(&room.id, &bot.id).unwrap();
+        let draft = engine
+            .create_task(crate::NewTask {
+                room_id: room.id.clone(),
+                title: "未分配草稿".into(),
+                scope: "先确认目标表再指派负责人".into(),
+                acceptance: String::new(),
+                owner_bot_id: None,
+                created_by: Sender::User,
+                workspace: String::new(),
+            })
+            .unwrap();
+        assert_eq!(draft.state, TaskState::Draft);
+
+        engine
+            .post_question_card(
+                &room.id,
+                &bot.id,
+                Some(&draft.id),
+                "【提问卡】迁哪张表？",
+                "迁哪张表？",
+            )
+            .unwrap();
+        let after = engine.get_task(&draft.id).unwrap();
+        assert_eq!(after.state, TaskState::Draft);
+        // 用户随后在草稿里选定负责人并回答，能够顺利启动进入 Open。
+        let resumed = engine
+            .resume_task(&draft.id, "迁 users 表", Some(&bot.id))
+            .unwrap();
+        assert_eq!(resumed.state, TaskState::Open);
     }
 }

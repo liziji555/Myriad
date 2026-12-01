@@ -716,20 +716,37 @@ fn suggestions_for_node(node: &Node) -> Vec<&'static str> {
 }
 
 fn is_auth_failure(node: &Node) -> bool {
-    let check_text = |text: &str| {
+    let is_model_credential_text = |text: &str| {
         let low = text.to_lowercase();
-        low.contains("访问凭证")
+        low.contains("模型服务拒绝了访问凭证")
             || low.contains("密钥不对")
             || low.contains("invalid api key")
             || low.contains("invalid_api_key")
-            || low.contains("unauthorized")
             || low.contains("authentication failed")
             || low.contains("http 401")
-            || low.contains("没有配置")
-            || low.contains("未配置")
-            || low.contains("还没有配置")
+            || low.contains("没有配置强档模型")
+            || low.contains("没有配置均衡档模型")
+            || low.contains("没有配置轻量档模型")
+            || low.contains("没有配置模型")
+            || (low.contains("模型") && low.contains("密钥") && low.contains("没有配置"))
     };
-    check_text(&node.verdict_note) || node.signatures.iter().any(|s| check_text(&s.detail))
+    // 仅在模型/权限/兜底类签名（或无测试/构建签名时的节点说明）上识别模型凭证错误，
+    // 避免把测试输出里的「未配置测试数据库」等应用级报错误判为模型密钥错误。
+    let has_app_code_failure = node.signatures.iter().any(|s| {
+        matches!(
+            s.code,
+            FailureCode::Test | FailureCode::Build | FailureCode::Tool
+        )
+    });
+    if !has_app_code_failure && is_model_credential_text(&node.verdict_note) {
+        return true;
+    }
+    node.signatures.iter().any(|s| {
+        matches!(
+            s.code,
+            FailureCode::Model | FailureCode::Perm | FailureCode::Other
+        ) && is_model_credential_text(&s.detail)
+    })
 }
 
 /// 计算当前 Bot 可真实切换且解析到不同底层模型配置的候选档位列表：
@@ -1457,5 +1474,44 @@ mod tests {
             DEFAULT_MAX_STEP_RETRIES,
         );
         assert!(matches!(action, PlannedMasterAction::GiveUp { .. }));
+    }
+
+    #[test]
+    fn app_config_test_failure_still_retries_while_missing_model_key_gives_up() {
+        let bots = vec![sample_bot("bot_master", "主控", ModelTier::Strong)];
+        let brief = sample_brief(1.0, 2.0);
+
+        // 应用级测试失败输出「未配置测试数据库」：不能误判为模型凭证错误，必须正常重试。
+        let mut app_fail = sample_failed_node("bot_master", FailureCode::Test);
+        app_fail.signatures[0].detail = "cargo test (exit 101): 未配置测试数据库".into();
+        let initial_key = canonical_approach_key(&app_fail.bot_id, ModelTier::Strong, "");
+        let app_action = pick_next_action(
+            &brief,
+            &app_fail,
+            ModelTier::Strong,
+            &[],
+            &bots,
+            std::slice::from_ref(&initial_key),
+            &["初始尝试".into()],
+            1,
+            DEFAULT_MAX_STEP_RETRIES,
+        );
+        assert!(matches!(app_action, PlannedMasterAction::Retry(_)));
+
+        // 模型密钥缺失：直接放弃并提示检查密钥。
+        let mut key_fail = sample_failed_node("bot_master", FailureCode::Model);
+        key_fail.signatures[0].detail = "没有配置强档模型的密钥".into();
+        let key_action = pick_next_action(
+            &brief,
+            &key_fail,
+            ModelTier::Strong,
+            &[ModelTier::Mid],
+            &bots,
+            &[initial_key],
+            &["初始尝试".into()],
+            1,
+            DEFAULT_MAX_STEP_RETRIES,
+        );
+        assert!(matches!(key_action, PlannedMasterAction::GiveUp { .. }));
     }
 }
