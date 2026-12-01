@@ -68,6 +68,11 @@ impl DataDir {
         self.root.join("skills")
     }
 
+    /// 插件根目录（`<数据目录>/plugins/`，含 `plugins.lock` 与各插件版本目录）。
+    pub fn plugins(&self) -> PathBuf {
+        self.root.join("plugins")
+    }
+
     pub fn chat_prompt(&self) -> PathBuf {
         self.root.join("prompts").join("chat.md")
     }

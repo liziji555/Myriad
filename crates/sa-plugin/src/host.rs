@@ -4,6 +4,10 @@
 //! 核心其余层只通过 `PluginHost` 与插件交互；停用或卸载时严格按倒序执行该插件的 `UndoTable`，
 //! 保证其注册的钩子、观察器、工具、界面卡片与纯数据资产全部清零。
 
+use crate::legacy_hooks::{
+    execute_legacy_hook, legacy_rules_to_protocol_events, PluginHookBackend,
+    LEGACY_HOOKS_PLUGIN_NAME, LEGACY_HOOKS_VERSION,
+};
 use crate::manifest::{
     copy_plugin_dir, hash_directory, load_installed_versions, load_lock, load_manifest,
     resolve_absolute_path, save_installed_versions, save_lock, InstalledVersionRecord,
@@ -142,6 +146,11 @@ struct RunningPlugin {
     undo: Arc<Mutex<UndoTable>>,
 }
 
+struct LegacyHooksEntry {
+    runner: sa_tools::HookRunner,
+    undo: UndoTable,
+}
+
 struct HostInner {
     plugins_dir: PathBuf,
     config: HostConfig,
@@ -150,6 +159,7 @@ struct HostInner {
     next_instance_id: AtomicU64,
     running: Mutex<BTreeMap<String, RunningPlugin>>,
     supervisors: Mutex<BTreeMap<String, SupervisorEntry>>,
+    legacy_hooks: Mutex<Option<LegacyHooksEntry>>,
     statuses: Mutex<BTreeMap<String, PluginStatus>>,
     notifications: Mutex<Vec<(String, HostNotifyParams)>>,
     events: broadcast::Sender<PluginStatus>,
@@ -175,6 +185,7 @@ impl PluginHost {
                 next_instance_id: AtomicU64::new(1),
                 running: Mutex::new(BTreeMap::new()),
                 supervisors: Mutex::new(BTreeMap::new()),
+                legacy_hooks: Mutex::new(None),
                 statuses: Mutex::new(BTreeMap::new()),
                 notifications: Mutex::new(Vec::new()),
                 events,
@@ -233,6 +244,11 @@ impl PluginHost {
     pub async fn install_dir(&self, source_dir: &Path) -> Result<PluginManifest> {
         let _guard = self.inner.lifecycle_lock.lock().await;
         let manifest = load_manifest(source_dir)?;
+        if manifest.plugin.name == LEGACY_HOOKS_PLUGIN_NAME {
+            return Err(PluginError::InvalidManifest(format!(
+                "插件名「{LEGACY_HOOKS_PLUGIN_NAME}」为内置兼容插件保留名称"
+            )));
+        }
         // 正在运行的插件版本目录保持不可变，防止同版本覆盖安装破坏正在服务及回滚依赖的文件。
         if self
             .inner
@@ -395,6 +411,11 @@ impl PluginHost {
         if !is_valid_plugin_name(name) {
             return Err(PluginError::InvalidManifest(format!(
                 "非法插件名称「{name}」"
+            )));
+        }
+        if name == LEGACY_HOOKS_PLUGIN_NAME {
+            return Err(PluginError::Conflict(format!(
+                "内置兼容插件「{LEGACY_HOOKS_PLUGIN_NAME}」由 config.toml [[hooks]] 管理，请通过 register_legacy_hooks 启用"
             )));
         }
 
@@ -1081,6 +1102,68 @@ impl PluginHost {
         })
     }
 
+    /// 将老配置 `config.toml [[hooks]]` 自动登记为内置兼容钩子插件 `legacy-config-hooks`（总纲 §5.10，P2-4）：
+    /// - 规则列表为空时自动撤销并移除兼容插件；
+    /// - 与标准 v1.0 钩子插件共享同一注册表与 `priority` 调度链，老配置无需修改照常工作。
+    pub fn register_legacy_hooks(&self, rules: Vec<sa_tools::HookRule>, default_workdir: PathBuf) {
+        let mut slot = self.inner.legacy_hooks.lock().unwrap();
+        if let Some(mut old) = slot.take() {
+            old.undo.unwind(&self.inner.registry);
+        }
+        let events = legacy_rules_to_protocol_events(&rules);
+        let rule_count = rules
+            .iter()
+            .filter(|r| !r.command.trim().is_empty())
+            .count();
+        if events.is_empty() {
+            drop(slot);
+            self.inner
+                .statuses
+                .lock()
+                .unwrap()
+                .remove(LEGACY_HOOKS_PLUGIN_NAME);
+            return;
+        }
+        let mut undo = UndoTable::default();
+        self.inner.registry.register_hook(
+            LEGACY_HOOKS_PLUGIN_NAME,
+            events,
+            DEFAULT_HOOK_PRIORITY,
+            &mut undo,
+        );
+        *slot = Some(LegacyHooksEntry {
+            runner: sa_tools::HookRunner::new(rules, default_workdir),
+            undo,
+        });
+        drop(slot);
+        self.set_status(PluginStatus {
+            name: LEGACY_HOOKS_PLUGIN_NAME.into(),
+            version: LEGACY_HOOKS_VERSION.into(),
+            state: PluginState::Running,
+            capabilities: vec!["hook".into()],
+            detail: format!("兼容内置钩子插件（config.toml [[hooks]]，共 {rule_count} 条规则）"),
+        });
+    }
+
+    /// 当前宿主中是否注册了任意钩子（含标准 v1.0 钩子插件与 `[[hooks]]` 兼容插件）。
+    pub fn has_hooks(&self) -> bool {
+        !self.inner.registry.hooks().is_empty()
+    }
+
+    /// 为单次 Bot 轮次/任务节点构建委托给当前 `PluginHost` 的统一 `HookRunner`。
+    /// 宿主内无任何钩子时返回 `None`，零额外开销。
+    pub fn hook_runner(
+        &self,
+        workdir: PathBuf,
+        ctx: sa_tools::HookInvocationContext,
+    ) -> Option<sa_tools::HookRunner> {
+        if !self.has_hooks() {
+            return None;
+        }
+        let backend = Arc::new(PluginHookBackend::new(Arc::new(self.clone())));
+        Some(sa_tools::HookRunner::from_backend(backend, workdir).with_context(ctx))
+    }
+
     /// 停用插件：按 LIFO 倒序执行撤销表（彻底撤销该插件注册的钩子、观察器、工具、卡片和数据资产），
     /// 并优雅关闭其子进程（`shutdown` → `exit` → 回收进程树）。
     pub async fn disable(&self, name: &str) -> Result<()> {
@@ -1093,6 +1176,27 @@ impl PluginHost {
             return Err(PluginError::InvalidManifest(format!(
                 "非法插件名称「{name}」"
             )));
+        }
+        if name == LEGACY_HOOKS_PLUGIN_NAME {
+            let had_legacy = {
+                let mut slot = self.inner.legacy_hooks.lock().unwrap();
+                if let Some(mut old) = slot.take() {
+                    old.undo.unwind(&self.inner.registry);
+                    true
+                } else {
+                    false
+                }
+            };
+            if had_legacy {
+                self.set_status(PluginStatus {
+                    name: LEGACY_HOOKS_PLUGIN_NAME.into(),
+                    version: LEGACY_HOOKS_VERSION.into(),
+                    state: PluginState::Disabled,
+                    capabilities: vec![],
+                    detail: "已停用".into(),
+                });
+            }
+            return Ok(());
         }
         // 停用前立即终止监督重试任务并清除期望状态，防止退避定时器复活已停用插件。
         self.reset_supervisor(name);
@@ -1157,6 +1261,11 @@ impl PluginHost {
                 "非法插件名称「{name}」"
             )));
         }
+        if name == LEGACY_HOOKS_PLUGIN_NAME {
+            return Err(PluginError::Conflict(format!(
+                "内置兼容插件「{LEGACY_HOOKS_PLUGIN_NAME}」由 config.toml [[hooks]] 管理，不可直接卸载"
+            )));
+        }
         self.disable_inner(name, false).await?;
 
         let mut lock = load_lock(&self.inner.plugins_dir)?;
@@ -1195,6 +1304,7 @@ impl PluginHost {
     /// 优雅关闭宿主内全部运行中或处于退避重启中的插件（核心退出时调用）。
     pub async fn shutdown_all(&self) {
         let _guard = self.inner.lifecycle_lock.lock().await;
+        let _ = self.disable_inner(LEGACY_HOOKS_PLUGIN_NAME, false).await;
         let mut names: BTreeSet<String> =
             self.inner.running.lock().unwrap().keys().cloned().collect();
         names.extend(self.inner.supervisors.lock().unwrap().keys().cloned());
@@ -1210,9 +1320,47 @@ impl PluginHost {
         params: HookRunParams,
         cancel: CancellationToken,
     ) -> Result<HookRunResult> {
+        self.run_hooks_with_workdir(params, None, cancel).await
+    }
+
+    /// 与 `run_hooks` 相同，但允许为兼容 `[[hooks]]` 插件传入当前任务/房间的精确工作目录（不污染协议 `params.input`）。
+    pub async fn run_hooks_with_workdir(
+        &self,
+        params: HookRunParams,
+        workdir: Option<&Path>,
+        cancel: CancellationToken,
+    ) -> Result<HookRunResult> {
         let hooks = self.inner.registry.hooks_for_event(params.event);
+        let max_out = self.inner.config.fault_policy.max_output_bytes;
         let mut annotations: Vec<String> = Vec::new();
         for hook in hooks {
+            if cancel.is_cancelled() {
+                return Err(PluginError::Cancelled("钩子链执行已取消".into()));
+            }
+            if hook.plugin_name == LEGACY_HOOKS_PLUGIN_NAME {
+                let runner = {
+                    let slot = self.inner.legacy_hooks.lock().unwrap();
+                    slot.as_ref().map(|e| e.runner.clone())
+                };
+                if let Some(runner) = runner {
+                    let mut out = execute_legacy_hook(&runner, &params, workdir, &cancel).await;
+                    if let Some(msg) = out.message.take() {
+                        let (bounded, _) = truncate_output_text(&msg, max_out);
+                        out.message = Some(bounded);
+                    }
+                    match out.decision {
+                        HookDecision::Block => return Ok(out),
+                        HookDecision::Annotate | HookDecision::Allow | HookDecision::Other => {
+                            if let Some(msg) = out.message {
+                                if !msg.trim().is_empty() {
+                                    annotations.push(msg);
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let proc = {
                 let running = self.inner.running.lock().unwrap();
                 running
@@ -1235,7 +1383,6 @@ impl PluginHost {
             match res {
                 Ok(val) => match serde_json::from_value::<HookRunResult>(val) {
                     Ok(mut out) => {
-                        let max_out = self.inner.config.fault_policy.max_output_bytes;
                         if let Some(msg) = out.message.take() {
                             let (bounded, _) = truncate_output_text(&msg, max_out);
                             out.message = Some(bounded);
@@ -1278,8 +1425,7 @@ impl PluginHost {
             })
         } else {
             let joined = annotations.join("\n");
-            let (bounded, _) =
-                truncate_output_text(&joined, self.inner.config.fault_policy.max_output_bytes);
+            let (bounded, _) = truncate_output_text(&joined, max_out);
             Ok(HookRunResult {
                 decision: HookDecision::Annotate,
                 message: Some(bounded),

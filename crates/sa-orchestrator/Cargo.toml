@@ -16,6 +16,7 @@ sa-adapters.workspace = true
 sa-engine.workspace = true
 sa-kernel.workspace = true
 sa-llm.workspace = true
+sa-plugin.workspace = true
 sa-protocol.workspace = true
 sa-tools.workspace = true
 serde.workspace = true

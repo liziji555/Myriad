@@ -960,7 +960,18 @@ async fn turn(
                 }
             }
             let hooks = if share.is_none() {
-                shared.hooks.lock().unwrap().clone()
+                shared
+                    .plugins
+                    .hook_runner(
+                        shared.settings.fence.root().to_path_buf(),
+                        sa_tools::HookInvocationContext {
+                            room: Some(room_id.to_string()),
+                            bot: Some(bot.name.clone()),
+                            task: None,
+                            node: None,
+                        },
+                    )
+                    .map(Arc::new)
             } else {
                 None
             };

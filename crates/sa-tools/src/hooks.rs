@@ -7,10 +7,12 @@
 
 use crate::process::Tree;
 use crate::shell::hidden_env;
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -86,15 +88,86 @@ pub enum HookOutcome {
     Block(String),
 }
 
-#[derive(Debug, Clone)]
+/// 钩子触发时的可选执行上下文（供插件协议 `hook/run` 透传房间、Bot、任务与节点标识）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookInvocationContext {
+    pub room: Option<String>,
+    pub bot: Option<String>,
+    pub task: Option<String>,
+    pub node: Option<String>,
+}
+
+/// 抽象钩子执行后端：默认使用本地 `[[hooks]]` 规则；接入 `sa-plugin` 后由 `PluginHost` 统一调度
+/// 标准协议 v1.0 钩子插件与 `[[hooks]]` 兼容适配器（保持 Layer 3 `sa-kernel` 不反向依赖 Layer 4 `sa-plugin`）。
+#[async_trait]
+pub trait HookBackend: Send + Sync {
+    async fn run_pre_tool(
+        &self,
+        tool: &str,
+        input: &Value,
+        workdir: &Path,
+        ctx: &HookInvocationContext,
+        cancel: &CancellationToken,
+    ) -> HookOutcome;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_post_tool(
+        &self,
+        tool: &str,
+        input: &Value,
+        ok: bool,
+        output: &str,
+        workdir: &Path,
+        ctx: &HookInvocationContext,
+        cancel: &CancellationToken,
+    ) -> Option<String>;
+
+    async fn run_stop(
+        &self,
+        reply_text: &str,
+        workdir: &Path,
+        ctx: &HookInvocationContext,
+        cancel: &CancellationToken,
+    ) -> HookOutcome;
+}
+
+#[derive(Clone)]
 pub struct HookRunner {
     rules: Vec<HookRule>,
     workdir: PathBuf,
+    context: HookInvocationContext,
+    backend: Option<Arc<dyn HookBackend>>,
+}
+
+impl std::fmt::Debug for HookRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookRunner")
+            .field("rules", &self.rules)
+            .field("workdir", &self.workdir)
+            .field("context", &self.context)
+            .field("has_backend", &self.backend.is_some())
+            .finish()
+    }
 }
 
 impl HookRunner {
     pub fn new(rules: Vec<HookRule>, workdir: PathBuf) -> Self {
-        Self { rules, workdir }
+        Self {
+            rules,
+            workdir,
+            context: HookInvocationContext::default(),
+            backend: None,
+        }
+    }
+
+    /// 构造委托给插件宿主（`HookBackend`）的统一钩子运行器。
+    pub fn from_backend(backend: Arc<dyn HookBackend>, workdir: PathBuf) -> Self {
+        Self {
+            rules: Vec::new(),
+            workdir,
+            context: HookInvocationContext::default(),
+            backend: Some(backend),
+        }
     }
 
     /// 克隆一份在指定目录（如任务独立 worktree）执行的钩子运行器。
@@ -102,11 +175,23 @@ impl HookRunner {
         Self {
             rules: self.rules.clone(),
             workdir,
+            context: self.context.clone(),
+            backend: self.backend.clone(),
+        }
+    }
+
+    /// 克隆一份附带房间/Bot/任务/节点上下文的钩子运行器。
+    pub fn with_context(&self, context: HookInvocationContext) -> Self {
+        Self {
+            rules: self.rules.clone(),
+            workdir: self.workdir.clone(),
+            context,
+            backend: self.backend.clone(),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+        self.backend.is_none() && self.rules.is_empty()
     }
 
     pub async fn run_pre_tool(
@@ -115,6 +200,11 @@ impl HookRunner {
         input: &Value,
         cancel: &CancellationToken,
     ) -> HookOutcome {
+        if let Some(backend) = &self.backend {
+            return backend
+                .run_pre_tool(tool, input, &self.workdir, &self.context, cancel)
+                .await;
+        }
         let payload = json!({
             "event": HookEvent::PreToolUse.as_str(),
             "tool": tool,
@@ -133,6 +223,19 @@ impl HookRunner {
         output: &str,
         cancel: &CancellationToken,
     ) -> Option<String> {
+        if let Some(backend) = &self.backend {
+            return backend
+                .run_post_tool(
+                    tool,
+                    input,
+                    ok,
+                    output,
+                    &self.workdir,
+                    &self.context,
+                    cancel,
+                )
+                .await;
+        }
         let snippet: String = output.chars().take(4_000).collect();
         let payload = json!({
             "event": HookEvent::PostToolUse.as_str(),
@@ -152,6 +255,11 @@ impl HookRunner {
     }
 
     pub async fn run_stop(&self, reply_text: &str, cancel: &CancellationToken) -> HookOutcome {
+        if let Some(backend) = &self.backend {
+            return backend
+                .run_stop(reply_text, &self.workdir, &self.context, cancel)
+                .await;
+        }
         let snippet: String = reply_text.chars().take(4_000).collect();
         let payload = json!({
             "event": HookEvent::Stop.as_str(),

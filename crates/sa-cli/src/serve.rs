@@ -101,6 +101,18 @@ pub fn serve_until(
             }
             app.orchestrator.start_watchdog();
             app.orchestrator.start_routines();
+            // 启动已安装且启用的插件（plugins.lock，单个插件失败不影响核心启动）。
+            match app.orchestrator.plugin_host().load().await {
+                Ok(statuses) if !statuses.is_empty() => {
+                    let running = statuses
+                        .iter()
+                        .filter(|s| s.state == sa_plugin::PluginState::Running)
+                        .count();
+                    println!("已加载 {} 个插件（{} 个运行中）。", statuses.len(), running);
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!("加载 plugins.lock 失败（忽略继续启动）：{error}"),
+            }
             // 外部 MCP 服务在后台连：连上了工具才出现，没连上不耽误别的。
             let mcp = app.mcp_specs();
             if !mcp.is_empty() {

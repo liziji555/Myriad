@@ -1000,11 +1000,17 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     system_prompt.push_str(&memory_block);
                 }
                 let hooks = shared
-                    .hooks
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .map(|runner| Arc::new(runner.with_workdir(fence.root().to_path_buf())));
+                    .plugins
+                    .hook_runner(
+                        fence.root().to_path_buf(),
+                        sa_tools::HookInvocationContext {
+                            room: Some(task.room_id.to_string()),
+                            bot: Some(bot.name.clone()),
+                            task: Some(task.id.to_string()),
+                            node: node_meta.as_ref().map(|(id, ..)| id.to_string()),
+                        },
+                    )
+                    .map(Arc::new);
                 let config = TurnConfig {
                     model: model.model.clone(),
                     system_prompt,
@@ -1449,6 +1455,34 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     } else {
         None
     };
+
+    if let Some((nid, finish)) = node_finish.as_ref() {
+        if !shared
+            .plugins
+            .registry()
+            .hooks_for_event(sa_protocol::plugin::HookEvent::NodeEnd)
+            .is_empty()
+        {
+            let params = sa_protocol::plugin::HookRunParams {
+                event: sa_protocol::plugin::HookEvent::NodeEnd,
+                room: Some(task.room_id.to_string()),
+                bot: Some(bot.name.clone()),
+                task: Some(task.id.to_string()),
+                node: Some(nid.to_string()),
+                tool: None,
+                input: None,
+                output: Some(serde_json::json!({
+                    "state": finish.state,
+                    "verdict": finish.verdict,
+                    "note": finish.verdict_note,
+                })),
+            };
+            let _ = shared
+                .plugins
+                .run_hooks_with_workdir(params, Some(fence.root()), shared.shutdown.clone())
+                .await;
+        }
+    }
 
     // 仅对客观失败或超时的节点触发主控决策回路；用户手动停止或看门狗熔断（Cancelled）不自动重试。
     let failed_node_for_master = node_finish.as_ref().and_then(|(nid, finish)| {

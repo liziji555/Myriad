@@ -437,6 +437,33 @@ impl Tool for PlanUpdateTool {
             crate::work::notify_plan_updated(&self.shared);
         }
 
+        if !self
+            .shared
+            .plugins
+            .registry()
+            .hooks_for_event(sa_protocol::plugin::HookEvent::PlanUpdated)
+            .is_empty()
+        {
+            let params = sa_protocol::plugin::HookRunParams {
+                event: sa_protocol::plugin::HookEvent::PlanUpdated,
+                room: Some(self.room_id.to_string()),
+                bot: None,
+                task: Some(task_id.to_string()),
+                node: None,
+                tool: Some("plan_update".into()),
+                input: None,
+                output: Some(serde_json::json!({
+                    "revision": plan.revision,
+                    "steps": plan.steps.len(),
+                })),
+            };
+            let _ = self
+                .shared
+                .plugins
+                .run_hooks(params, ctx.cancel.clone())
+                .await;
+        }
+
         Ok(format!(
             "计划已落盘（第 {} 版）。\n{}",
             plan.revision,
