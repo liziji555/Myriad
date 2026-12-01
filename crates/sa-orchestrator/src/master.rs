@@ -37,7 +37,7 @@ pub const MASTER_ACTIONS_GUIDE: &str = "\n\n【主控一轮动作规约】\n\
 3. 派活：计划有就绪步骤时，用 `create_task` / `send_to_bot` / `ask_bot` 派给合适成员。\n\
 4. 重试：节点失败且该步重试未满 2 次时，必须换做法（换 Bot、换模型档位或换策略），严禁原样重来。\n\
 5. 问你：缺关键信息、要做不可逆操作或两个方案拿不准时，调用 `ask_user` 发出提问卡请用户定夺。\n\
-6. 交付：所有步骤完成且客观验收通过后交付结果。\n\
+6. 交付：所有步骤完成且客观验收通过后，调用 `deliver` 生成结构化结果卡并让任务进入交付验收。\n\
 7. 放弃：同一步连续失败 3 次且无新做法，或预算用完时，给出说明卡写清做到哪、卡在哪、建议怎么办。";
 
 /// 一次待执行的换做法重试方案。
@@ -1229,6 +1229,193 @@ impl Tool for AskUserTool {
         Ok(format!(
             "提问卡已发出（消息 {}）。请直接结束本轮，等待用户答复后再继续。",
             msg.id
+        ))
+    }
+}
+
+/// 主控专属 `deliver` 工具（01 主控与执行 第 1.3、6 节 & 05 接口 第 6 节）：
+/// 生成包含全部固定字段的结构化结果卡，并将任务推进至「待验收（Review）」交付给用户。
+pub(crate) struct DeliverTool {
+    pub shared: Arc<Shared>,
+    pub room_id: RoomId,
+    pub bot_id: BotId,
+}
+
+#[async_trait]
+impl Tool for DeliverTool {
+    fn name(&self) -> &str {
+        "deliver"
+    }
+
+    fn description(&self) -> String {
+        "当任务全部验收通过、可以交付给用户时调用：自动汇总文件改动、检查结果、花费耗时节点重试与预估对比，生成结构化结果卡并将任务推入待验收状态。".into()
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": {
+                    "type": "string",
+                    "description": "要交付的任务 ID。"
+                },
+                "conclusion": {
+                    "type": "string",
+                    "description": "给用户看的一句话结论（简明准确概括完成了什么）。"
+                },
+                "checks": {
+                    "type": "array",
+                    "description": "可选：额外补充的检查记录（已跑过的步骤客观验收会自动汇总，无需重复填）。",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "command": { "type": "string" },
+                            "passed": { "type": "integer", "minimum": 0 },
+                            "failed": { "type": "integer", "minimum": 0 },
+                            "status": { "type": "string", "enum": ["passed", "failed", "skipped"] },
+                            "detail": { "type": "string" }
+                        },
+                        "required": ["command"]
+                    }
+                }
+            },
+            "required": ["task_id", "conclusion"]
+        })
+    }
+
+    fn title(&self, input: &Value) -> String {
+        let task = input["task_id"].as_str().unwrap_or("").trim();
+        if task.is_empty() {
+            "交付结果卡".into()
+        } else {
+            format!("交付任务 {task}")
+        }
+    }
+
+    /// 只是生成结构化结果卡并把任务推入待验收，不碰用户工作目录文件；真正改动回写需用户点「验收通过」。
+    fn is_read_only(&self, _input: &Value) -> bool {
+        true
+    }
+
+    async fn call(&self, args: Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
+        let task_id_raw = args
+            .get("task_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if task_id_raw.is_empty() {
+            return Err(ToolError("task_id 不能为空".into()));
+        }
+        let conclusion = args
+            .get("conclusion")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if conclusion.is_empty() {
+            return Err(ToolError("conclusion 不能为空".into()));
+        }
+        let mut extra_checks: Vec<sa_protocol::ResultCardCheck> = Vec::new();
+        if let Some(items) = args.get("checks").and_then(|v| v.as_array()) {
+            for item in items {
+                let Some(cmd) = item.get("command").and_then(|v| v.as_str()).map(str::trim) else {
+                    continue;
+                };
+                if cmd.is_empty() {
+                    continue;
+                }
+                let failed = item.get("failed").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let status = item
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| if failed > 0 { "failed" } else { "passed" }.to_string());
+                let passed = item
+                    .get("passed")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as u32)
+                    .unwrap_or_else(|| if status == "passed" { 1 } else { 0 });
+                let detail = item
+                    .get("detail")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                extra_checks.push(sa_protocol::ResultCardCheck {
+                    command: cmd.to_string(),
+                    passed: Some(passed),
+                    failed: Some(failed),
+                    status,
+                    detail,
+                });
+            }
+        }
+
+        let currency = if self.shared.settings.budget.currency.trim().is_empty() {
+            sa_engine::DEFAULT_CURRENCY.to_string()
+        } else {
+            self.shared.settings.budget.currency.clone()
+        };
+        let task_id = TaskId::from(task_id_raw.to_string());
+        // 若任务仍保留独立工作目录，顺带固化受体积上限约束的文件 Diff 快照到结果卡。
+        let (engine_pre, tid_pre) = (self.shared.engine.clone(), task_id.clone());
+        let pre = db(move || {
+            let task = engine_pre.get_task(&tid_pre)?;
+            let wd = engine_pre.task_workdir(&tid_pre)?;
+            let paths: Vec<String> = task
+                .artifacts
+                .iter()
+                .filter(|a| a.kind == sa_protocol::ArtifactKind::File)
+                .map(|a| a.reference.clone())
+                .collect();
+            Ok((wd, paths))
+        })
+        .await;
+        let file_diffs = match pre {
+            Ok((Some(wd), paths)) if !paths.is_empty() => {
+                crate::workdir::snapshot_file_diffs(&wd, &paths).await
+            }
+            _ => std::collections::HashMap::new(),
+        };
+
+        let (engine, room_id, bot_id, conclusion_owned) = (
+            self.shared.engine.clone(),
+            self.room_id.clone(),
+            self.bot_id.clone(),
+            conclusion.to_string(),
+        );
+        let (task, msg) = db(move || {
+            engine.deliver_task(
+                &room_id,
+                &bot_id,
+                &task_id,
+                &conclusion_owned,
+                &extra_checks,
+                &file_diffs,
+                &currency,
+            )
+        })
+        .await
+        .map_err(|e| ToolError(format!("交付失败：{e}")))?;
+
+        let card_summary = msg
+            .result_card
+            .as_ref()
+            .map(|c| {
+                format!(
+                    "文件 {} 个，检查 {} 项，节点 {} 个，重试 {} 次",
+                    c.files.len(),
+                    c.checks.len(),
+                    c.node_count,
+                    c.retry_count
+                )
+            })
+            .unwrap_or_default();
+
+        Ok(format!(
+            "结果卡已发出（消息 {}，任务 {} 已进入待验收；{}）。请直接向用户收口说明并等待验收。",
+            msg.id, task.id, card_summary
         ))
     }
 }

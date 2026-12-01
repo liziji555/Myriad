@@ -4,6 +4,7 @@ import type { MessageId } from "./MessageId";
 import type { MessageKind } from "./MessageKind";
 import type { MessageState } from "./MessageState";
 import type { Origin } from "./Origin";
+import type { ResultCard } from "./ResultCard";
 import type { RoomId } from "./RoomId";
 import type { RunId } from "./RunId";
 import type { Sender } from "./Sender";
@@ -39,7 +40,11 @@ run_id?: RunId,
 /**
  * 从外面来的消息是从哪里来的。在界面里直接发的没有。
  */
-origin?: Origin, steps: Array<ToolStep>, state: MessageState, error: string | null, 
+origin?: Origin, 
+/**
+ * 交付卡携带的结构化结果卡（01 第 6 节）；其他类型消息为 `None`。
+ */
+result_card?: ResultCard, steps: Array<ToolStep>, state: MessageState, error: string | null, 
 /**
  * 每变一次加一。客户端只接受比手上更新的版本，重复或乱序的更新不会造成回退。
  */

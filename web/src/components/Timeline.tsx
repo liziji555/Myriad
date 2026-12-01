@@ -25,6 +25,7 @@ import type {
 } from "../api/types";
 import {
   Artifacts,
+  ResultCardView,
   StateBadge,
   TaskActionBar,
   deliveryHeading,
@@ -269,6 +270,7 @@ export function Timeline({
                 members={members}
                 actions={taskActions}
                 onShowTask={onShowTask}
+                onPrefill={onExample}
               />
             );
           }
@@ -515,6 +517,7 @@ function TaskMessage({
   members,
   actions,
   onShowTask,
+  onPrefill,
 }: {
   message: Message;
   task: Task | undefined;
@@ -524,6 +527,7 @@ function TaskMessage({
   members: readonly Bot[];
   actions: TaskActions;
   onShowTask(taskId: TaskId): void;
+  onPrefill?(text: string): void;
 }) {
   const { sender } = message;
   // 从 Telegram 进来的话是别人在那边说的：写上是谁、从哪来的。
@@ -576,13 +580,26 @@ function TaskMessage({
           )}
         </div>
         <p className="sa-card-title">{task?.title ?? "任务"}</p>
-        {delivery || decision ? (
+        {delivery && message.result_card ? (
+          <ResultCardView
+            card={message.result_card}
+            task={task}
+            taskId={message.task_id}
+            detailContent={message.content}
+            latest={latest}
+            actions={actions}
+            onShowTask={onShowTask}
+            onPrefill={onPrefill}
+          />
+        ) : delivery || decision ? (
           <Markdown content={message.content} />
         ) : (
           <p className="sa-card-scope">{task?.scope ?? message.content}</p>
         )}
-        {delivery && latest && task && <Artifacts artifacts={task.artifacts} />}
-        {actionable && (
+        {delivery && latest && task && !message.result_card && (
+          <Artifacts artifacts={task.artifacts} />
+        )}
+        {actionable && !(message.result_card && task.state === "review") && (
           <TaskActionBar
             key={task.state}
             task={task}

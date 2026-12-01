@@ -1,11 +1,12 @@
 use crate::{Result, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use sa_protocol::{
-    BotId, Message, MessageId, MessageKind, MessageState, RoomId, RunId, Sender, TaskId, ToolStep,
+    BotId, Message, MessageId, MessageKind, MessageState, ResultCard, RoomId, RunId, Sender,
+    TaskId, ToolStep,
 };
 
 const COLUMNS: &str =
-    "seq, id, room_id, sender_kind, sender_bot_id, content, steps_json, state, error, rev, created_at, updated_at, mentions_json, hop, kind, task_id, run_id, origin, reply_to";
+    "seq, id, room_id, sender_kind, sender_bot_id, content, steps_json, state, error, rev, created_at, updated_at, mentions_json, hop, kind, task_id, run_id, origin, reply_to, result_card_json";
 
 /// 写入一条新消息，返回数据库分配的 `seq`。传入的 `message.seq` 被忽略。
 pub fn insert(conn: &Connection, message: &Message) -> Result<i64> {
@@ -15,8 +16,8 @@ pub fn insert(conn: &Connection, message: &Message) -> Result<i64> {
         Sender::Bot { bot_id } => ("bot", Some(bot_id.as_str()).filter(|id| !id.is_empty())),
     };
     conn.execute(
-        "INSERT INTO messages (id, room_id, sender_kind, sender_bot_id, content, steps_json, state, error, rev, created_at, updated_at, mentions_json, hop, kind, task_id, run_id, origin, reply_to)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+        "INSERT INTO messages (id, room_id, sender_kind, sender_bot_id, content, steps_json, state, error, rev, created_at, updated_at, mentions_json, hop, kind, task_id, run_id, origin, reply_to, result_card_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             message.id.as_str(),
             message.room_id.as_str(),
@@ -39,6 +40,10 @@ pub fn insert(conn: &Connection, message: &Message) -> Result<i64> {
                 .as_ref()
                 .map(|origin| serde_json::to_string(origin).expect("出处总能序列化成 JSON")),
             serde_json::to_string(&message.reply_to).expect("消息 id 列表总能序列化成 JSON"),
+            message
+                .result_card
+                .as_ref()
+                .map(|card| serde_json::to_string(card).expect("结果卡总能序列化成 JSON")),
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -158,6 +163,27 @@ pub fn last_trigger_before(
     .transpose()
 }
 
+/// 查询指定任务最新一张带结构化结果卡的交付消息里的 `ResultCard`。
+pub fn latest_result_card_for_task(
+    conn: &Connection,
+    task_id: &TaskId,
+) -> Result<Option<ResultCard>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT result_card_json FROM messages
+             WHERE task_id = ?1 AND kind = 'delivery' AND result_card_json IS NOT NULL
+             ORDER BY seq DESC LIMIT 1",
+            [task_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    raw.map(|json| {
+        serde_json::from_str(&json)
+            .map_err(|e| StoreError::Corrupt(format!("任务 {task_id} 的结果卡不是合法 JSON：{e}")))
+    })
+    .transpose()
+}
+
 fn steps_to_json(steps: &[ToolStep]) -> String {
     serde_json::to_string(steps).expect("步骤总能序列化成 JSON")
 }
@@ -173,6 +199,7 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<Result<Message>> {
     let kind: String = row.get(14)?;
     let origin_json: Option<String> = row.get(17)?;
     let reply_to_json: String = row.get(18)?;
+    let result_card_json: Option<String> = row.get(19)?;
     let message = (|| {
         let sender = match (sender_kind.as_str(), sender_bot_id) {
             ("user", _) => Sender::User,
@@ -201,9 +228,22 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<Result<Message>> {
         let reply_to = serde_json::from_str(&reply_to_json).map_err(|e| {
             StoreError::Corrupt(format!("消息 {id} 回的是哪几条不是合法 JSON：{e}"))
         })?;
-        Ok((sender, steps, state, mentions, kind, origin, reply_to))
+        let result_card = result_card_json
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|e| StoreError::Corrupt(format!("消息 {id} 的结果卡不是合法 JSON：{e}")))?;
+        Ok((
+            sender,
+            steps,
+            state,
+            mentions,
+            kind,
+            origin,
+            reply_to,
+            result_card,
+        ))
     })();
-    let (sender, steps, state, mentions, kind, origin, reply_to) = match message {
+    let (sender, steps, state, mentions, kind, origin, reply_to, result_card) = match message {
         Ok(parts) => parts,
         Err(e) => return Ok(Err(e)),
     };
@@ -220,6 +260,7 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<Result<Message>> {
         task_id: row.get::<_, Option<String>>(15)?.map(TaskId::from),
         run_id: row.get::<_, Option<String>>(16)?.map(RunId::from),
         origin,
+        result_card,
         steps,
         state,
         error: row.get(8)?,
@@ -287,6 +328,7 @@ mod tests {
             task_id: None,
             run_id: None,
             origin: None,
+            result_card: None,
             steps: vec![],
             state: MessageState::Complete,
             error: None,

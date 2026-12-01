@@ -217,6 +217,7 @@ mod tests {
             task_id: None,
             run_id: None,
             origin: None,
+            result_card: None,
             steps: vec![],
             state: MessageState::Complete,
             error: None,

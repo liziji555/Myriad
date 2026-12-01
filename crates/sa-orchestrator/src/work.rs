@@ -1275,7 +1275,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 .as_ref()
                 .is_some_and(|r| r.status == ReportStatus::Done),
         };
-    let (acceptance_run, step_check_updates) = if should_run_checks {
+    let (acceptance_run, step_check_updates, mut card_checks) = if should_run_checks {
         run_acceptance_checks(
             shared,
             &task.id,
@@ -1287,7 +1287,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         )
         .await
     } else {
-        (None, vec![])
+        (None, vec![], vec![])
     };
     // 若在验收命令审批或槽位准入等待期间收到停止/看门狗/关闭信号，必须按取消或中断收尾，
     // 绝不允许绕过未执行的验收命令直接进入 Review。
@@ -1466,9 +1466,48 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         }
     });
 
+    // 同时收集本轮 Bot 自己跑过的测试/构建/检查类 shell 工具调用，补充进结果卡检查列表。
+    let observed_calls_for_card = observer.observed_tool_calls();
+    collect_observed_shell_checks(&observed_calls_for_card, &mut card_checks);
+
+    // 任务即将进入 Review 时，为本次交付固化受体积约束的逐文件 Diff 快照，确保历史结果卡和验收清理后仍可原样查看。
+    let file_diffs = if outcome.task_state == Some(TaskState::Review) {
+        let paths: Vec<String> = outcome
+            .artifacts
+            .as_ref()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|(kind, _, _)| *kind == ArtifactKind::File)
+                    .map(|(_, path, _)| path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if paths.is_empty() {
+            HashMap::new()
+        } else {
+            workdir::snapshot_file_diffs(&workdir, &paths).await
+        }
+    } else {
+        HashMap::new()
+    };
+
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
+    let currency = if shared.settings.budget.currency.trim().is_empty() {
+        sa_engine::DEFAULT_CURRENCY.to_string()
+    } else {
+        shared.settings.budget.currency.clone()
+    };
     match db(move || {
-        engine.finish_run_with_node(&run_id, outcome, node_finish, &step_check_updates)
+        engine.finish_run_with_delivery(
+            &run_id,
+            outcome,
+            node_finish,
+            &step_check_updates,
+            &card_checks,
+            &file_diffs,
+            &currency,
+        )
     })
     .await
     {
@@ -1642,10 +1681,15 @@ async fn run_acceptance_checks(
     fence: &sa_tools::Fence,
     cancel: CancellationToken,
     groups: &[CheckGroup],
-) -> (Option<AcceptanceRun>, Vec<(String, String, String)>) {
+) -> (
+    Option<AcceptanceRun>,
+    Vec<sa_engine::StepCheckRecord>,
+    Vec<sa_protocol::ResultCardCheck>,
+) {
     use sa_kernel::Observer as _;
     let mut last_outcome = None;
-    let mut statuses: Vec<(String, String, String)> = vec![];
+    let mut statuses: Vec<sa_engine::StepCheckRecord> = vec![];
+    let mut card_checks: Vec<sa_protocol::ResultCardCheck> = vec![];
     for (idx, group) in groups.iter().enumerate() {
         let cmd = &group.command;
         let call_id = format!("observer_check:{idx}");
@@ -1681,14 +1725,17 @@ async fn run_acceptance_checks(
             observer.settle_steps().await;
             for rem_group in &groups[idx..] {
                 for sid in &rem_group.step_ids {
-                    statuses.push((
-                        sid.clone(),
-                        "pending".to_string(),
-                        rem_group.command.clone(),
-                    ));
+                    statuses.push(sa_engine::StepCheckRecord {
+                        step_id: sid.clone(),
+                        status: "pending".to_string(),
+                        command: rem_group.command.clone(),
+                        passed: None,
+                        failed: None,
+                        detail: "验收命令被取消".into(),
+                    });
                 }
             }
-            return (Some(AcceptanceRun::Cancelled), statuses);
+            return (Some(AcceptanceRun::Cancelled), statuses, card_checks);
         }
         if !approved {
             observer
@@ -1699,15 +1746,25 @@ async fn run_acceptance_checks(
                 )
                 .await;
             for sid in &group.step_ids {
-                statuses.push((sid.clone(), "failed".to_string(), cmd.clone()));
+                statuses.push(sa_engine::StepCheckRecord {
+                    step_id: sid.clone(),
+                    status: "failed".to_string(),
+                    command: cmd.clone(),
+                    passed: Some(0),
+                    failed: Some(1),
+                    detail: "未获批准执行验收命令".into(),
+                });
             }
             for rem_group in &groups[idx + 1..] {
                 for sid in &rem_group.step_ids {
-                    statuses.push((
-                        sid.clone(),
-                        "pending".to_string(),
-                        rem_group.command.clone(),
-                    ));
+                    statuses.push(sa_engine::StepCheckRecord {
+                        step_id: sid.clone(),
+                        status: "pending".to_string(),
+                        command: rem_group.command.clone(),
+                        passed: None,
+                        failed: None,
+                        detail: String::new(),
+                    });
                 }
             }
             return (
@@ -1715,6 +1772,7 @@ async fn run_acceptance_checks(
                     command: cmd.clone(),
                 }),
                 statuses,
+                card_checks,
             );
         }
         if let Some(slot) = check_slot {
@@ -1728,14 +1786,17 @@ async fn run_acceptance_checks(
                 observer.settle_steps().await;
                 for rem_group in &groups[idx..] {
                     for sid in &rem_group.step_ids {
-                        statuses.push((
-                            sid.clone(),
-                            "pending".to_string(),
-                            rem_group.command.clone(),
-                        ));
+                        statuses.push(sa_engine::StepCheckRecord {
+                            step_id: sid.clone(),
+                            status: "pending".to_string(),
+                            command: rem_group.command.clone(),
+                            passed: None,
+                            failed: None,
+                            detail: "验收命令准入被取消".into(),
+                        });
                     }
                 }
-                return (Some(AcceptanceRun::Cancelled), statuses);
+                return (Some(AcceptanceRun::Cancelled), statuses, card_checks);
             }
         }
         let mut check_ctx = ToolCtx::new(fence.clone());
@@ -1745,9 +1806,33 @@ async fn run_acceptance_checks(
                 observer
                     .tool_finished(&call_id, sa_kernel::StepEnd::Ok, &out)
                     .await;
+                let (passed, failed) = sa_engine::extract_check_counts(&out, true);
+                let detail: String = out
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("通过")
+                    .chars()
+                    .take(160)
+                    .collect();
                 for sid in &group.step_ids {
-                    statuses.push((sid.clone(), "passed".to_string(), cmd.clone()));
+                    statuses.push(sa_engine::StepCheckRecord {
+                        step_id: sid.clone(),
+                        status: "passed".to_string(),
+                        command: cmd.clone(),
+                        passed: Some(passed),
+                        failed: Some(failed),
+                        detail: detail.clone(),
+                    });
                 }
+                card_checks.push(sa_protocol::ResultCardCheck {
+                    command: cmd.clone(),
+                    passed: Some(passed),
+                    failed: Some(failed),
+                    status: "passed".into(),
+                    detail,
+                });
                 last_outcome = Some(crate::observer::CheckOutcome {
                     command: cmd.clone(),
                     exit_code: Some(0),
@@ -1766,18 +1851,45 @@ async fn run_acceptance_checks(
                 } else {
                     parse_shell_exit_code(&err.0).or(Some(1))
                 };
+                let (passed, failed) = sa_engine::extract_check_counts(&err.0, false);
+                let detail: String = err
+                    .0
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("失败")
+                    .chars()
+                    .take(160)
+                    .collect();
                 for sid in &group.step_ids {
-                    statuses.push((sid.clone(), "failed".to_string(), cmd.clone()));
+                    statuses.push(sa_engine::StepCheckRecord {
+                        step_id: sid.clone(),
+                        status: "failed".to_string(),
+                        command: cmd.clone(),
+                        passed: Some(passed),
+                        failed: Some(failed),
+                        detail: detail.clone(),
+                    });
                 }
                 for rem_group in &groups[idx + 1..] {
                     for sid in &rem_group.step_ids {
-                        statuses.push((
-                            sid.clone(),
-                            "pending".to_string(),
-                            rem_group.command.clone(),
-                        ));
+                        statuses.push(sa_engine::StepCheckRecord {
+                            step_id: sid.clone(),
+                            status: "pending".to_string(),
+                            command: rem_group.command.clone(),
+                            passed: None,
+                            failed: None,
+                            detail: String::new(),
+                        });
                     }
                 }
+                card_checks.push(sa_protocol::ResultCardCheck {
+                    command: cmd.clone(),
+                    passed: Some(passed),
+                    failed: Some(failed),
+                    status: "failed".into(),
+                    detail,
+                });
                 return (
                     Some(AcceptanceRun::Outcome(crate::observer::CheckOutcome {
                         command: cmd.clone(),
@@ -1786,11 +1898,250 @@ async fn run_acceptance_checks(
                         timed_out,
                     })),
                     statuses,
+                    card_checks,
                 );
             }
         }
     }
-    (last_outcome.map(AcceptanceRun::Outcome), statuses)
+    (
+        last_outcome.map(AcceptanceRun::Outcome),
+        statuses,
+        card_checks,
+    )
+}
+
+/// 从执行过程里的 shell 工具调用提取测试/构建/检查类命令的结果（若同一命令多次执行，保留最后一次）。
+fn collect_observed_shell_checks(
+    calls: &[crate::observer::ObservedToolCall],
+    out: &mut Vec<sa_protocol::ResultCardCheck>,
+) {
+    let acceptance_len = out.len();
+    let mut existing: HashMap<String, usize> = out
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.command.clone(), i))
+        .collect();
+    for call in calls {
+        if call.tool != "shell"
+            || !matches!(
+                call.state,
+                sa_protocol::StepState::Ok | sa_protocol::StepState::Error
+            )
+        {
+            continue;
+        }
+        let cmd = call.command.trim();
+        if cmd.is_empty() || !looks_like_check_command(cmd) {
+            continue;
+        }
+        let ok = call.state == sa_protocol::StepState::Ok;
+        let (passed, failed) = sa_engine::extract_check_counts(&call.output, ok);
+        let detail = call
+            .output
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(if ok { "通过" } else { "失败" })
+            .chars()
+            .take(160)
+            .collect();
+        let entry = sa_protocol::ResultCardCheck {
+            command: cmd.to_string(),
+            passed: Some(passed),
+            failed: Some(failed),
+            status: if ok { "passed" } else { "failed" }.into(),
+            detail,
+        };
+        if let Some(&idx) = existing.get(cmd) {
+            // 若客观验收命令列表（前 acceptance_len 项）已有该命令，保留更权威的客观验收结果；
+            // 否则为同一观察命令的多次执行，保留最后一次。
+            if idx >= acceptance_len {
+                out[idx] = entry;
+            }
+        } else {
+            existing.insert(cmd.to_string(), out.len());
+            out.push(entry);
+        }
+    }
+}
+
+/// 判断一条 shell 命令是否真正运行了测试/构建/类型/静态检查（按复合命令拆段并匹配可执行程序和子命令，
+/// 避免把 `pip install pytest`、`npm install vitest`、`echo cargo test` 等安装或打印命令误记为通过检查）。
+fn looks_like_check_command(cmd: &str) -> bool {
+    split_shell_segments(cmd).into_iter().any(segment_is_check)
+}
+
+fn split_shell_segments(cmd: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let bytes = cmd.as_bytes();
+    let mut start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b'\\' if !in_single && i + 1 < bytes.len() => {
+                i += 1;
+            }
+            b';' | b'\n' if !in_single && !in_double => {
+                segments.push(&cmd[start..i]);
+                start = i + 1;
+            }
+            b'&' if !in_single && !in_double && i + 1 < bytes.len() && bytes[i + 1] == b'&' => {
+                segments.push(&cmd[start..i]);
+                i += 1;
+                start = i + 1;
+            }
+            b'|' if !in_single && !in_double => {
+                segments.push(&cmd[start..i]);
+                if i + 1 < bytes.len() && bytes[i + 1] == b'|' {
+                    i += 1;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if start < cmd.len() {
+        segments.push(&cmd[start..]);
+    }
+    segments
+}
+
+fn segment_is_check(segment: &str) -> bool {
+    let mut tokens: Vec<&str> = segment
+        .split_whitespace()
+        .map(|t| t.trim_matches(['(', ')']))
+        .filter(|t| !t.is_empty())
+        .collect();
+    // 去掉前导环境变量赋值（如 `RUST_LOG=debug`）和常见包装器（`env`、`npx`、`uv run`、`poetry run` 等）。
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        let tok = tokens[idx];
+        if is_env_assignment(tok) {
+            idx += 1;
+            continue;
+        }
+        let bin = base_command_name(tok);
+        if matches!(bin.as_str(), "env" | "command" | "time") {
+            idx += 1;
+            while idx < tokens.len() {
+                let flag = tokens[idx];
+                if flag == "--" {
+                    idx += 1;
+                    break;
+                }
+                if bin == "command"
+                    && flag.starts_with('-')
+                    && !flag.starts_with("--")
+                    && flag[1..].chars().any(|c| c == 'v' || c == 'V')
+                {
+                    // POSIX `command -v` / `command -V` 只探测命令路径，并不执行测试。
+                    return false;
+                }
+                if bin == "env" && matches!(flag, "-u" | "--unset" | "-C" | "--chdir") {
+                    idx = (idx + 2).min(tokens.len());
+                    continue;
+                }
+                if flag.starts_with('-') {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        if matches!(bin.as_str(), "npx" | "pnpx" | "bunx") {
+            idx += 1;
+            while idx < tokens.len() {
+                let flag = tokens[idx];
+                if flag == "--" {
+                    idx += 1;
+                    break;
+                }
+                if matches!(flag, "-p" | "--package" | "-c" | "--call" | "--cache") {
+                    idx = (idx + 2).min(tokens.len());
+                    continue;
+                }
+                if flag.starts_with('-') {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        if matches!(bin.as_str(), "uv" | "poetry" | "pipenv")
+            && tokens
+                .get(idx + 1)
+                .is_some_and(|next| matches!(*next, "run" | "exec"))
+        {
+            idx += 2;
+            continue;
+        }
+        if matches!(bin.as_str(), "pnpm" | "yarn")
+            && tokens.get(idx + 1).is_some_and(|next| *next == "exec")
+        {
+            idx += 2;
+            continue;
+        }
+        break;
+    }
+    if idx >= tokens.len() {
+        return false;
+    }
+    tokens.drain(..idx);
+    let bin = base_command_name(tokens[0]);
+    let sub1 = tokens.get(1).copied().unwrap_or("").to_ascii_lowercase();
+    let sub2 = tokens.get(2).copied().unwrap_or("").to_ascii_lowercase();
+
+    match bin.as_str() {
+        "cargo" => {
+            matches!(sub1.as_str(), "test" | "check" | "clippy" | "build")
+                || (sub1 == "nextest" && sub2 == "run")
+        }
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            matches!(sub1.as_str(), "test" | "typecheck" | "lint" | "check")
+                || (sub1 == "run"
+                    && matches!(
+                        sub2.as_str(),
+                        "test" | "build" | "typecheck" | "lint" | "check" | "ci"
+                    ))
+        }
+        "vitest" | "jest" | "pytest" | "tsc" | "eslint" | "mypy" | "pyright" | "ctest" => true,
+        "ruff" => sub1 == "check",
+        "go" => matches!(sub1.as_str(), "test" | "vet" | "build"),
+        "dotnet" => matches!(sub1.as_str(), "test" | "build"),
+        "python" | "python3" | "py" => {
+            sub1 == "-m" && matches!(sub2.as_str(), "pytest" | "unittest" | "mypy" | "ruff")
+        }
+        _ => false,
+    }
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((key, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !key.is_empty()
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !key.chars().next().unwrap().is_ascii_digit()
+}
+
+fn base_command_name(tok: &str) -> String {
+    let stripped = tok.trim_matches(['"', '\'']);
+    let name = stripped.rsplit(['/', '\\']).next().unwrap_or(stripped);
+    let low = name.to_ascii_lowercase();
+    low.strip_suffix(".exe")
+        .or_else(|| low.strip_suffix(".cmd"))
+        .or_else(|| low.strip_suffix(".bat"))
+        .unwrap_or(&low)
+        .to_string()
 }
 
 fn parse_shell_exit_code(output: &str) -> Option<i32> {
@@ -2350,6 +2701,29 @@ impl Orchestrator {
         kick(&self.shared);
     }
 
+    /// 查看任务独立目录里某个改动文件的 Unified Diff，供结果卡「看修改」和 `sa task diff` 使用。
+    pub async fn task_diff(
+        &self,
+        id: &TaskId,
+        rel_path: &str,
+    ) -> Result<sa_protocol::DeskDiff, OrchestratorError> {
+        let engine = self.shared.engine.clone();
+        let task_id = id.clone();
+        let workdir = db(move || {
+            let _ = engine.get_task(&task_id)?;
+            engine.task_workdir(&task_id)
+        })
+        .await?
+        .ok_or_else(|| {
+            OrchestratorError::Conflict(
+                "这个任务没有保留独立工作目录，暂时无法查看文件 Diff".into(),
+            )
+        })?;
+        workdir::diff_file(&workdir, rel_path)
+            .await
+            .map_err(OrchestratorError::Conflict)
+    }
+
     /// 计划发生外部变更后通知调度器：唤醒排队任务以及处于启动准入等待的任务重载最新计划。
     pub fn notify_plan_updated(&self) {
         notify_plan_updated(&self.shared);
@@ -2361,5 +2735,44 @@ impl Orchestrator {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::looks_like_check_command;
+
+    #[test]
+    fn looks_like_check_command_matches_runners_and_ignores_installs() {
+        assert!(looks_like_check_command("cargo test -p sa-engine"));
+        assert!(looks_like_check_command(
+            "RUST_LOG=info cargo clippy --workspace"
+        ));
+        assert!(looks_like_check_command("cd web && npm run typecheck"));
+        assert!(looks_like_check_command("pnpm exec vitest run"));
+        assert!(looks_like_check_command("python -m pytest tests/"));
+        assert!(looks_like_check_command("uv run pytest -q"));
+        assert!(looks_like_check_command("go test ./..."));
+        assert!(looks_like_check_command("cargo nextest run -p sa-engine"));
+        assert!(looks_like_check_command("npx vitest run"));
+        assert!(looks_like_check_command("npx --yes vitest run"));
+        assert!(looks_like_check_command(
+            "npx -y -p typescript tsc --noEmit"
+        ));
+        assert!(looks_like_check_command("command -p pytest tests/"));
+        assert!(looks_like_check_command("command -- cargo test"));
+
+        // 安装/准备/列举/探测/打印命令绝不能误判为跑过检查
+        assert!(!looks_like_check_command("command -v pytest"));
+        assert!(!looks_like_check_command("command -V vitest"));
+        assert!(!looks_like_check_command("command -pv pytest"));
+        assert!(!looks_like_check_command("cargo nextest list"));
+        assert!(!looks_like_check_command("pip install pytest"));
+        assert!(!looks_like_check_command("python -m pip install pytest"));
+        assert!(!looks_like_check_command("npm install vitest --save-dev"));
+        assert!(!looks_like_check_command("pnpm add -D eslint"));
+        assert!(!looks_like_check_command("cargo install cargo-nextest"));
+        assert!(!looks_like_check_command("echo 'cargo test passed'"));
+        assert!(!looks_like_check_command("cat pytest.ini"));
     }
 }

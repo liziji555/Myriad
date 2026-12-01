@@ -302,6 +302,7 @@ async fn hello_gets_a_streamed_reply_from_the_host_bot() {
             "create_room",
             "plan_update",
             "ask_user",
+            "deliver",
             "ask_bot",
             "send_to_bot",
             "read_team_activity"
@@ -916,8 +917,8 @@ async fn stop_while_waiting_for_approval_cancels_the_card() {
 async fn long_conversation_is_compacted_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let timeout = Duration::from_secs(600);
-    // 窗口 60,000：压缩线 27,000。
-    let window = Some(60_000);
+    // 窗口 64,000：压缩线 28,800（留出主控新增工具 schema 的基线占用，前两段不触发，第三段跨线压缩）。
+    let window = Some(64_000);
     let long = |tag: &str, chars: usize| format!("{tag}{}", "长".repeat(chars));
     {
         let replies = vec![
@@ -935,7 +936,7 @@ async fn long_conversation_is_compacted_and_survives_a_restart() {
         assert!(all.iter().all(|m| m.steps.is_empty()), "{all:#?}");
         assert_eq!(rig.provider.requests().len(), 2);
 
-        rig.say(&long("丙", 6_000)).await;
+        rig.say(&long("丙", 8_000)).await;
         let reply = rig.settled(6).await.pop().unwrap();
         assert_eq!(reply.state, MessageState::Complete, "{reply:?}");
         assert_eq!(reply.content, "三");

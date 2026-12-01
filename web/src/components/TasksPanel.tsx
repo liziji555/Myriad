@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { api } from "../api/client";
 import {
   STATE_LABEL,
   groupTasks,
@@ -9,8 +10,14 @@ import {
   type TaskBoard,
 } from "../api/tasks";
 import type { TaskActions } from "../api/useWorkspace";
-import type { Bot, BotId, Room, Run, Task, TaskId, TaskPlan } from "../api/types";
-import { Artifacts, StateBadge, TaskActionBar } from "./TaskCards";
+import type { Bot, BotId, ResultCard, Room, Run, Task, TaskId, TaskPlan } from "../api/types";
+import {
+  Artifacts,
+  StateBadge,
+  TaskActionBar,
+  formatResultCost,
+  formatResultDuration,
+} from "./TaskCards";
 import { TaskPlanSheet } from "./TaskPlanSheet";
 
 interface Props {
@@ -124,8 +131,9 @@ function TaskItem({
 }) {
   const row = useRef<HTMLLIElement>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [resultCard, setResultCard] = useState<ResultCard | null>(null);
   const { loadRuns, loadPlan } = actions;
-  // 展开时拉一次执行历史和落盘计划；任务每变一次再拉一次。
+  // 展开时拉一次执行历史、落盘计划和最新结果卡；任务每变一次再拉一次。
   useEffect(() => {
     if (!open) return;
     let stale = false;
@@ -133,6 +141,14 @@ function TaskItem({
     Promise.all([loadRuns(task.id), loadPlan(task.id)]).catch((cause: unknown) => {
       if (!stale) setLoadError(cause instanceof Error ? cause.message : String(cause));
     });
+    api.taskResult(task.id).then(
+      (card) => {
+        if (!stale) setResultCard(card);
+      },
+      () => {
+        if (!stale) setResultCard(null);
+      },
+    );
     return () => {
       stale = true;
     };
@@ -161,6 +177,17 @@ function TaskItem({
             </p>
           )}
           <TaskPlanSheet plan={plan} compact />
+          {resultCard && (
+            <div className="sa-result-panel-summary" aria-label="最新结果卡摘要">
+              <p className="sa-result-conclusion">{resultCard.conclusion}</p>
+              <p className="sa-row-meta">
+                花费 {formatResultCost(resultCard.cost, resultCard.currency)} · 耗时{" "}
+                {formatResultDuration(resultCard.duration_ms)} · 节点 {resultCard.node_count} 个 ·
+                重试 {resultCard.retry_count} 次
+              </p>
+              <p className="sa-row-meta">{resultCard.estimate_comparison.summary}</p>
+            </div>
+          )}
           <dl className="sa-task-fields">
             <dt>要做什么</dt>
             <dd>{task.scope}</dd>

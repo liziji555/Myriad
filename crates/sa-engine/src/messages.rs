@@ -68,6 +68,7 @@ pub(crate) fn add_chat(
         task_id: None,
         run_id: None,
         origin: None,
+        result_card: None,
         steps: vec![],
         state,
         error: None,

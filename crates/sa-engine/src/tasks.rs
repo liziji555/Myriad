@@ -532,6 +532,43 @@ impl Engine {
         node_finish: Option<(sa_protocol::NodeId, crate::NodeFinish)>,
         step_checks: &[(String, String, String)],
     ) -> Result<Task> {
+        let records: Vec<sa_store::nodes::StepCheckRecord> = step_checks
+            .iter()
+            .map(
+                |(step_id, status, command)| sa_store::nodes::StepCheckRecord {
+                    step_id: step_id.clone(),
+                    status: status.clone(),
+                    command: command.clone(),
+                    passed: None,
+                    failed: None,
+                    detail: String::new(),
+                },
+            )
+            .collect();
+        self.finish_run_with_delivery(
+            run_id,
+            outcome,
+            node_finish,
+            &records,
+            &[],
+            &std::collections::HashMap::new(),
+            crate::DEFAULT_CURRENCY,
+        )
+    }
+
+    /// 一次运行结束，并在同一事务内写入节点结论、步骤验收状态（含实测计数与摘要），
+    /// 以及（任务进入 `Review` 时）自动生成并挂接完整的结构化结果卡（01 主控与执行 第 1.1、6 节）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_run_with_delivery(
+        &self,
+        run_id: &RunId,
+        outcome: RunOutcome,
+        node_finish: Option<(sa_protocol::NodeId, crate::NodeFinish)>,
+        step_checks: &[sa_store::nodes::StepCheckRecord],
+        extra_checks: &[sa_protocol::ResultCardCheck],
+        file_diffs: &std::collections::HashMap<String, sa_protocol::DeskDiff>,
+        currency: &str,
+    ) -> Result<Task> {
         debug_assert!(outcome.state != RunState::Running);
         let now = now_ms();
         let (task, seq) = self.store.write(|tx| {
@@ -592,7 +629,7 @@ impl Engine {
             let mut seq = save_task(tx, &mut task, now)?;
             sa_store::master::clear_pending_question(tx, &task.id)?;
             if !step_checks.is_empty() {
-                sa_store::nodes::upsert_step_checks(tx, &task.id, step_checks, now)?;
+                sa_store::nodes::upsert_step_check_records(tx, &task.id, step_checks, now)?;
             }
             if let Some((node_id, finish)) = &node_finish {
                 if let Ok((_, node_seq)) =
@@ -601,21 +638,42 @@ impl Engine {
                     seq = node_seq;
                 }
             }
-            if let Some(report) = &outcome.report {
+            let entered_review = task.state == TaskState::Review;
+            if outcome.report.is_some() || entered_review {
                 // 运行期间 Bot 被删了：交付卡照样要有，只是不再指向它。
                 let bot_id = match bots::get(tx, &run.bot_id)? {
                     Some(bot) => bot.id,
                     None => BotId::from(String::new()),
                 };
-                let delivery = card(
+                let summary_text = outcome
+                    .report
+                    .as_ref()
+                    .map(|r| r.summary.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("已完成任务「{}」", task.title));
+                let mut delivery = card(
                     &task,
                     Sender::Bot { bot_id },
                     MessageKind::Delivery,
                     Some(run.id.clone()),
-                    report.summary.clone(),
+                    summary_text.clone(),
                     MessageState::Complete,
                     now,
                 );
+                // 01 第 1.1、6 节硬规则：进入 review 必须带结构化结果卡。
+                if entered_review {
+                    let result_card = crate::result_card::build_result_card_in_tx(
+                        tx,
+                        &task,
+                        &summary_text,
+                        extra_checks,
+                        file_diffs,
+                        currency,
+                        now,
+                        false,
+                    )?;
+                    delivery.result_card = Some(result_card);
+                }
                 seq = add_message(tx, delivery)?.1;
             }
             Ok(Ok((task, seq)))
@@ -889,6 +947,7 @@ fn card(
         task_id: Some(task.id.clone()),
         run_id,
         origin: None,
+        result_card: None,
         steps: vec![],
         state,
         error: None,

@@ -1097,6 +1097,11 @@ async fn turn(
                         bot_id: bot.id.clone(),
                         default_task_id: None,
                     });
+                    tools.register(crate::master::DeliverTool {
+                        shared: shared.clone(),
+                        room_id: room_id.clone(),
+                        bot_id: bot.id.clone(),
+                    });
                 }
                 tools.register(AskBotTool {
                     shared: shared.clone(),

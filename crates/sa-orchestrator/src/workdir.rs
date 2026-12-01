@@ -346,6 +346,7 @@ pub async fn commit_and_diff(
         workdir,
         &[
             "diff",
+            "-z",
             "--name-status",
             "--no-renames",
             &workdir.base_ref,
@@ -355,30 +356,56 @@ pub async fn commit_and_diff(
         ],
     )
     .await?;
-    Ok(listed
-        .lines()
-        .filter_map(|line| {
-            let (status, path) = line.split_once('\t')?;
-            let label = match status.chars().next()? {
-                'A' => "新增",
-                'D' => "删除",
-                _ => "修改",
-            };
-            Some((path.to_string(), label.to_string()))
-        })
-        .collect())
+    let mut parts = listed.split('\0').filter(|s| !s.is_empty());
+    let mut files = Vec::new();
+    while let (Some(status), Some(path)) = (parts.next(), parts.next()) {
+        let label = match status.chars().next() {
+            Some('A') => "新增",
+            Some('D') => "删除",
+            _ => "修改",
+        };
+        files.push((path.to_string(), label.to_string()));
+    }
+    Ok(files)
+}
+
+/// 严格按路径组件校验相对文件路径：保留原样文件名（支持 `foo..bar.txt`、`[id]/page.tsx` 与前后空格），
+/// 拒绝空路径、NUL、绝对路径、驱动器前缀与任何 `..` 父目录段（同时覆盖 `/` 与 `\` 分隔符）。
+fn validate_relative_path(rel_path: &str) -> Result<(), String> {
+    if rel_path.is_empty()
+        || rel_path.contains('\0')
+        || rel_path.starts_with('/')
+        || rel_path.starts_with('\\')
+    {
+        return Err("路径不合法".into());
+    }
+    if rel_path.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err("路径不合法".into());
+    }
+    use std::path::Component;
+    let mut has_normal = false;
+    for comp in Path::new(rel_path).components() {
+        match comp {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("路径不合法".into());
+            }
+        }
+    }
+    if !has_normal {
+        return Err("路径不合法".into());
+    }
+    Ok(())
 }
 
 /// 查看独立目录里单个文件相对开工时的 Unified Diff，供界面在「带回工作目录」前审查。
 pub async fn diff_file(workdir: &Workdir, rel_path: &str) -> Result<sa_protocol::DeskDiff, String> {
-    let clean = rel_path.trim();
-    if clean.is_empty() || clean.starts_with('/') || clean.starts_with('\\') || clean.contains("..")
-    {
-        return Err("路径不合法".into());
-    }
+    validate_relative_path(rel_path)?;
     let patch = task_git(
         workdir,
         &[
+            "--literal-pathspecs",
             "diff",
             "--no-ext-diff",
             "--no-color",
@@ -386,7 +413,7 @@ pub async fn diff_file(workdir: &Workdir, rel_path: &str) -> Result<sa_protocol:
             &workdir.base_ref,
             "HEAD",
             "--",
-            clean,
+            rel_path,
         ],
     )
     .await?;
@@ -403,11 +430,44 @@ pub async fn diff_file(workdir: &Workdir, rel_path: &str) -> Result<sa_protocol:
         patch
     };
     Ok(sa_protocol::DeskDiff {
-        path: clean.to_string(),
+        path: rel_path.to_string(),
         binary,
         truncated,
         patch,
     })
+}
+
+/// 为结构化结果卡固化交付当下的有界文件 Diff 快照（单文件上限 32 KiB，整张卡总上限 256 KiB），
+/// 确保历史交付卡和验收清理工作目录后仍可精确回看该次交付的改动。
+pub async fn snapshot_file_diffs(
+    workdir: &Workdir,
+    paths: &[String],
+) -> std::collections::HashMap<String, sa_protocol::DeskDiff> {
+    const MAX_PER_FILE_BYTES: usize = 32 * 1024;
+    const MAX_TOTAL_BYTES: usize = 256 * 1024;
+    let mut out = std::collections::HashMap::new();
+    let mut total_bytes: usize = 0;
+    for path in paths {
+        if total_bytes >= MAX_TOTAL_BYTES {
+            break;
+        }
+        let Ok(mut diff) = diff_file(workdir, path).await else {
+            continue;
+        };
+        let remaining = MAX_TOTAL_BYTES.saturating_sub(total_bytes);
+        let limit = MAX_PER_FILE_BYTES.min(remaining);
+        if diff.patch.len() > limit {
+            let mut end = limit;
+            while end > 0 && !diff.patch.is_char_boundary(end) {
+                end -= 1;
+            }
+            diff.patch.truncate(end);
+            diff.truncated = true;
+        }
+        total_bytes = total_bytes.saturating_add(diff.patch.len());
+        out.insert(path.clone(), diff);
+    }
+    out
 }
 
 /// 验收前只读预检（不修改任何文件，也不驱逐工位进程）：若主工作目录正处于未完成的 Git 合并中，提前拒绝。
