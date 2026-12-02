@@ -1,0 +1,5 @@
+# Frozen v1.0 strategy asset for compatibility testing
+
+[[strategy]]
+id = "fossil-v1-0-verify"
+description = "Keep protocol v1.0 backwards-compatible across minor versions."
