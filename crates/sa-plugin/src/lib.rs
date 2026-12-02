@@ -4,6 +4,7 @@
 //! JSON-RPC 2.0 握手协商、心跳检测、请求取消（`$/cancel`）、优雅关闭，以及按倒序回滚的撤销表（UndoTable）。
 //! 宿主不向插件暴露任何核心内部对象，插件仅通过 `sa_protocol::plugin` 协议边界通信。
 
+pub mod admin;
 pub mod host;
 pub mod legacy_hooks;
 pub mod legacy_mcp;
@@ -14,6 +15,11 @@ pub mod supervisor;
 pub mod transport;
 pub mod undo;
 
+pub use admin::{
+    api_state, diff_new_permissions, is_reserved_builtin_plugin, manifest_capability_labels,
+    manifest_config_schema, manifest_permissions_view, validate_config_values,
+    PendingInstallManager,
+};
 pub use host::{HostConfig, PluginHost, PluginState, PluginStatus};
 pub use legacy_hooks::{PluginHookBackend, LEGACY_HOOKS_PLUGIN_NAME, LEGACY_HOOKS_VERSION};
 pub use legacy_mcp::{legacy_mcp_plugin_name, LEGACY_MCP_PLUGIN_PREFIX, LEGACY_MCP_VERSION};

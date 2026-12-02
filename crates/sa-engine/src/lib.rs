@@ -284,6 +284,17 @@ impl Engine {
         self.head.subscribe()
     }
 
+    /// 记录插件安装、状态变更或卸载事件（05-接口 第 4 节 `PluginUpdated`），唤醒全部 SSE 客户端。
+    pub fn record_plugin_updated(&self, payload: &sa_protocol::PluginUpdatedEvent) -> Result<()> {
+        let now = now_ms();
+        let json = to_json(payload);
+        let seq = self
+            .store
+            .write(|tx| events::append(tx, None, EventKind::PluginUpdated, &json, now))?;
+        self.publish(seq);
+        Ok(())
+    }
+
     fn publish(&self, seq: i64) {
         // 通知发生在释放数据库锁之后，两个写入者的通知可能乱序，所以只前进不后退。
         self.head.send_if_modified(|head| {

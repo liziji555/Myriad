@@ -2121,6 +2121,7 @@ dependencies = [
  "sa-engine",
  "sa-llm",
  "sa-orchestrator",
+ "sa-plugin",
  "sa-protocol",
  "sa-store",
  "sa-tools",

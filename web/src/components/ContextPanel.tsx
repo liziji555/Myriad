@@ -27,6 +27,7 @@ import { ExtensionsPanel } from "./ExtensionsPanel";
 import { FilesPanel } from "./FilesPanel";
 import { Icon, type IconName } from "./Icon";
 import { ModelsPanel } from "./ModelsPanel";
+import { PluginsPanel } from "./PluginsPanel";
 import { LinksPanel } from "./LinksPanel";
 import { MembersPanel } from "./MembersPanel";
 import { OrgChartPanel } from "./OrgChartPanel";
@@ -43,6 +44,7 @@ export type PanelTab =
   | "members"
   | "links"
   | "models"
+  | "plugins"
   | "extensions"
   | "usage"
   | "audit"
@@ -61,6 +63,7 @@ const TABS: readonly { id: PanelTab; label: string; icon: IconName }[] = [
   { id: "files", label: "文件与改动", icon: "file" },
   { id: "links", label: "外部连接", icon: "link" },
   { id: "models", label: "模型与档位", icon: "bot" },
+  { id: "plugins", label: "插件管理", icon: "plug" },
   { id: "extensions", label: "技能和 MCP", icon: "plug" },
   { id: "usage", label: "用量与预算", icon: "chart" },
   { id: "audit", label: "审计日志", icon: "shield" },
@@ -325,6 +328,7 @@ export function ContextPanel({
         )}
         {tab === "links" && <LinksPanel key={room.id} room={room} links={links} actions={linkActions} />}
         {tab === "models" && <ModelsPanel />}
+        {tab === "plugins" && <PluginsPanel />}
         {tab === "extensions" && (
           <ExtensionsPanel
             pendingReload={extensionsReloadPending}

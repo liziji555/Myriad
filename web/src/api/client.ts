@@ -61,6 +61,14 @@ import type {
   UsageSummary,
   WorkspaceEntry,
   WorkspaceFile,
+  PluginSummary,
+  PreparePluginInstallRequest,
+  PluginInstallPreview,
+  ConfirmPluginInstallRequest,
+  EnablePluginRequest,
+  SwitchPluginVersionRequest,
+  UpdatePluginConfigRequest,
+  PluginLogsResponse,
 } from "./types";
 import { auditSearch, type AuditQuery } from "./audit";
 
@@ -277,5 +285,30 @@ export const api = {
     postJson<RewindReport>(
       `/api/rooms/${encodeURIComponent(roomId)}/checkpoints/${encodeURIComponent(checkpointId)}/rewind`,
       body,
+    ),
+  /** 列出全部插件（标准 v1.0 插件 + 内置兼容插件）及实时状态。 */
+  listPlugins: () => request<PluginSummary[]>("/api/plugins"),
+  /** 安装第一步：预检来源、解析清单与声明权限、校验 SHA-256。 */
+  preparePluginInstall: (body: PreparePluginInstallRequest) =>
+    postJson<PluginInstallPreview>("/api/plugins", body),
+  /** 安装第二步：确认权限后正式落盘并启用。 */
+  confirmPluginInstall: (name: string, body: ConfirmPluginInstallRequest) =>
+    postJson<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/confirm`, body),
+  enablePlugin: (name: string, body: EnablePluginRequest = {}) =>
+    postJson<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/enable`, body),
+  disablePlugin: (name: string) =>
+    request<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/disable`, { method: "POST" }),
+  switchPluginVersion: (name: string, body: SwitchPluginVersionRequest) =>
+    postJson<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/version`, body),
+  restartPlugin: (name: string) =>
+    request<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/restart`, { method: "POST" }),
+  updatePluginConfig: (name: string, body: UpdatePluginConfigRequest) =>
+    postJson<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/config`, body, "PUT"),
+  pluginLogs: (name: string) =>
+    request<PluginLogsResponse>(`/api/plugins/${encodeURIComponent(name)}/logs`),
+  deletePlugin: (name: string, keepData = true) =>
+    request<void>(
+      `/api/plugins/${encodeURIComponent(name)}?keep_data=${keepData ? "true" : "false"}`,
+      { method: "DELETE" },
     ),
 };

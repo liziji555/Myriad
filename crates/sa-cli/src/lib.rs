@@ -9,6 +9,7 @@ mod extensions;
 mod link;
 mod models;
 mod paths;
+mod plugin;
 mod remote;
 mod routine;
 mod serve;
@@ -87,6 +88,11 @@ enum Command {
         #[command(subcommand)]
         command: extensions::McpCommand,
     },
+    /// 插件管理：列出、安装（含权限确认）、启停、换版本、重启、改配置、看日志、卸载
+    Plugin {
+        #[command(subcommand)]
+        command: plugin::PluginCommand,
+    },
     /// 任务：列出、开任务、继续、验收、打回、取消（不能和 sa serve 同时运行）
     Task(task::TaskArgs),
     /// 看今天和最近几天花了多少（不能和 sa serve 同时运行）
@@ -124,6 +130,7 @@ pub fn run() -> ExitCode {
         Command::Link { command } => link::run(&data_dir, command),
         Command::Skill { command } => extensions::skill(&data_dir, command),
         Command::Mcp { command } => extensions::mcp(&data_dir, command),
+        Command::Plugin { command } => plugin::run(&data_dir, command),
         Command::Task(args) => task::run(&data_dir, args),
         Command::Usage => usage::run(&data_dir),
         Command::Audit(args) => audit::run(&data_dir, args),

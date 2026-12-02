@@ -8,6 +8,7 @@ mod assets;
 mod auth;
 mod error;
 mod hooks;
+mod plugins;
 mod routes;
 mod sse;
 
@@ -65,6 +66,8 @@ pub struct AppState {
     pub(crate) updater: Option<Arc<dyn UpdateAdmin>>,
     /// 扩展热重载（重读 config.toml 中的 MCP 与 Hooks）。
     pub(crate) extensions_admin: Option<Arc<dyn ExtensionsAdmin>>,
+    /// 两阶段插件安装暂存管理器（预检权限 → 确认落盘）。
+    pub(crate) plugin_installer: Arc<sa_plugin::PendingInstallManager>,
     /// 置为 `true` 表示服务正在关闭：长连接（SSE）据此主动结束，否则优雅关闭会一直等它们。
     pub(crate) closing: watch::Sender<bool>,
 }
@@ -83,6 +86,7 @@ impl AppState {
             models: None,
             updater: None,
             extensions_admin: None,
+            plugin_installer: Arc::new(sa_plugin::PendingInstallManager::new()),
             closing: watch::Sender::new(false),
         }
     }
@@ -227,6 +231,21 @@ pub fn router(state: AppState) -> Router {
         .route("/rooms/{room_id}/pairing", post(routes::create_pairing))
         .route("/extensions", get(routes::extensions))
         .route("/extensions/reload", post(routes::reload_extensions))
+        .route(
+            "/plugins",
+            get(plugins::list_plugins).post(plugins::prepare_install),
+        )
+        .route("/plugins/{name}/confirm", post(plugins::confirm_install))
+        .route("/plugins/{name}/enable", post(plugins::enable_plugin))
+        .route("/plugins/{name}/disable", post(plugins::disable_plugin))
+        .route(
+            "/plugins/{name}/version",
+            post(plugins::switch_plugin_version),
+        )
+        .route("/plugins/{name}/restart", post(plugins::restart_plugin))
+        .route("/plugins/{name}/config", put(plugins::update_plugin_config))
+        .route("/plugins/{name}/logs", get(plugins::plugin_logs))
+        .route("/plugins/{name}", delete(plugins::delete_plugin))
         .route("/models", get(routes::models).put(routes::save_models))
         .route("/models/test", post(routes::test_model))
         .route(
@@ -263,6 +282,7 @@ pub async fn serve(
     state: AppState,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    plugins::spawn_plugin_event_bridge(&state);
     let closing = state.closing.clone();
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
