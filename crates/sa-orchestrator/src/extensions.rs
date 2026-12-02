@@ -163,6 +163,13 @@ impl Orchestrator {
         self.extensions()
     }
 
+    /// 插件启停/切换版本/卸载后驱逐常驻外部 Harness 会话池，使下轮对话自动携带最新插件工具与 MCP 服务。
+    pub fn evict_harness_pools(&self) {
+        self.shared.acp_pool.evict_all();
+        self.shared.codex_pool.evict_all();
+        self.shared.claude_pool.evict_all();
+    }
+
     /// 现在有哪些技能（内置「我的技能」+ 技能插件）、哪些 MCP 服务（老配置 + 工具插件）。要读磁盘，别在异步线程上直接调。
     pub fn extensions(&self) -> Extensions {
         let set = self.shared.plugins.load_skills();

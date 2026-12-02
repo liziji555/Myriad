@@ -13,6 +13,7 @@ rust-embed.workspace = true
 sa-adapters.workspace = true
 sa-engine.workspace = true
 sa-orchestrator.workspace = true
+sa-plugin.workspace = true
 sa-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true

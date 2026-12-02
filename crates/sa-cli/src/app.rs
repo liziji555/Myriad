@@ -240,7 +240,10 @@ pub fn init_logging(default: tracing::Level) {
 
 /// 独占数据目录，直到返回的文件被关闭（进程退出时系统会自动释放）。
 /// 引擎假定自己是唯一的写入者，两个进程共用一个目录会互相看不到对方的事件。
-fn lock_data_dir(path: &Path) -> Result<std::fs::File> {
+/// 尝试以非阻塞方式独占锁定数据目录锁文件：
+/// - `Ok(Some(file))` 表示成功加锁（当前无其他 `sa serve`/`sa chat` 使用该数据目录）；
+/// - `Ok(None)` 表示锁正被另一进程持有。
+pub(crate) fn try_acquire_data_dir_lock(path: &Path) -> Result<Option<std::fs::File>> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -248,13 +251,20 @@ fn lock_data_dir(path: &Path) -> Result<std::fs::File> {
         .open(path)
         .with_context(|| format!("无法创建 {}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
-            "这个数据目录正被另一个 sa 进程（sa serve 或 sa chat）使用：请先停掉它，或用 --data-dir 换一个目录。sa serve 运行时，Bot 和房间请在界面的「成员」面板里管理"
-        ),
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => {
             Err(e).with_context(|| format!("无法锁定 {}", path.display()))
         }
+    }
+}
+
+fn lock_data_dir(path: &Path) -> Result<std::fs::File> {
+    match try_acquire_data_dir_lock(path)? {
+        Some(file) => Ok(file),
+        None => anyhow::bail!(
+            "这个数据目录正被另一个 sa 进程（sa serve 或 sa chat）使用：请先停掉它，或用 --data-dir 换一个目录。sa serve 运行时，Bot 和房间请在界面的「成员」面板里管理"
+        ),
     }
 }
 

@@ -552,3 +552,169 @@ pub struct RewindReport {
     pub restored: Vec<String>,
     pub removed: Vec<String>,
 }
+
+/// 插件运行状态（HTTP / SSE / 前端界面统一视图，总纲 §5.6 & §5.9）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PluginApiState {
+    Installed,
+    Running,
+    Degraded,
+    Disabled,
+    Incompatible,
+    Failed,
+}
+
+/// 插件声明的权限展示视图（02 第 6 节、总纲 §5.8）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PluginPermissionView {
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+    pub exec: bool,
+    /// `"disabled"` | `"all"` | `"domains"`
+    pub network_mode: String,
+    pub network_domains: Vec<String>,
+    /// 仅环境变量名列表（绝不含密钥值）。
+    pub secrets: Vec<String>,
+    pub trace_read: bool,
+    /// 当前平台权限落实状态（如 `"declared_only"`：仅声明，未强制）。
+    pub enforcement: String,
+}
+
+/// 插件清单 `[config.<key>]` 配置项定义（供插件页渲染表单）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PluginConfigField {
+    pub key: String,
+    pub field_type: String,
+    pub label: String,
+    pub description: String,
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "unknown")]
+    pub default_value: Option<serde_json::Value>,
+}
+
+/// 插件页与 `GET /api/plugins` 返回的单个插件完整摘要。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PluginSummary {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// `"human"` | `"evolved"` | `"builtin"`
+    pub origin: String,
+    pub builtin: bool,
+    pub state: PluginApiState,
+    pub capabilities: Vec<String>,
+    pub detail: String,
+    pub installed_versions: Vec<String>,
+    pub permissions: PluginPermissionView,
+    pub config_schema: Vec<PluginConfigField>,
+    #[ts(type = "Record<string, unknown>")]
+    pub config: serde_json::Value,
+    pub circuit_tripped: bool,
+}
+
+/// `plugin.updated` SSE 事件载荷（05 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PluginUpdatedEvent {
+    pub name: String,
+    pub version: String,
+    pub state: PluginApiState,
+    pub detail: String,
+    pub removed: bool,
+}
+
+/// `POST /api/plugins` 预检安装请求：解析清单、校验 SHA-256 并返回权限供用户确认。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PreparePluginInstallRequest {
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sha256: Option<String>,
+}
+
+/// `POST /api/plugins` 返回的安装预检与权限确认清单。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PluginInstallPreview {
+    pub install_id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub authors: Vec<String>,
+    pub origin: String,
+    pub protocol: String,
+    pub source: String,
+    pub sha256: String,
+    pub capabilities: Vec<String>,
+    pub permissions: PluginPermissionView,
+    pub already_installed: bool,
+    /// 若为升级安装且相比当前版本新增了权限项，在此显式高亮提醒（总纲 §5.8）。
+    pub new_permissions: Vec<String>,
+    pub config_schema: Vec<PluginConfigField>,
+}
+
+/// `POST /api/plugins/{name}/confirm` 确认权限后正式安装。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ConfirmPluginInstallRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub install_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sha256: Option<String>,
+    /// 安装后是否立即启用（默认 true）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub enable: Option<bool>,
+}
+
+/// `POST /api/plugins/{name}/enable` 可选指定版本号。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EnablePluginRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub version: Option<String>,
+}
+
+/// `POST /api/plugins/{name}/version` 切换已安装版本请求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SwitchPluginVersionRequest {
+    pub version: String,
+}
+
+/// `PUT /api/plugins/{name}/config` 更新插件配置请求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UpdatePluginConfigRequest {
+    #[ts(type = "Record<string, unknown>")]
+    pub config: serde_json::Value,
+    /// 为 `true` 时在服务端按字段增量合并进当前配置（保留表单未展示或并发修改的其余键）；默认 `false` 整对象替换。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub merge: Option<bool>,
+    /// 当 `merge = true` 时需要显式清除的可选配置键列表。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unset: Option<Vec<String>>,
+}
+
+/// `GET /api/plugins/{name}/logs` 返回插件 stderr 与宿主诊断日志。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PluginLogsResponse {
+    pub name: String,
+    pub lines: Vec<String>,
+}

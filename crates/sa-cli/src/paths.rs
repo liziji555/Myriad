@@ -52,6 +52,11 @@ impl DataDir {
         self.root.join("serve.lock")
     }
 
+    /// `sa serve` 实际监听的地址（即使通过 `--port` 覆盖端口也会如实写入），服务退出时自动清理。
+    pub fn server_addr(&self) -> PathBuf {
+        self.root.join("server.addr")
+    }
+
     /// 会话记录，一个会话一个 `.jsonl` 文件。
     pub fn sessions(&self) -> PathBuf {
         self.root.join("sessions")

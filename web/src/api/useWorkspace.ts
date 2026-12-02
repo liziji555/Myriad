@@ -12,6 +12,8 @@ import {
   type ChatState,
 } from "./chat";
 import { ApiRequestError, api } from "./client";
+import { EXTENSIONS_CHANGED } from "./extensions";
+import { PLUGINS_CHANGED } from "./plugins";
 import {
   emptyBoard,
   mergeTasks,
@@ -283,6 +285,10 @@ export function useWorkspace(): WorkspaceView {
         const event = JSON.parse(message.data) as Event;
         if (event.kind === "queue.updated" && event.room_id) {
           queueVersion.current[event.room_id] = (queueVersion.current[event.room_id] ?? 0) + 1;
+        }
+        if (event.kind === "plugin.updated") {
+          window.dispatchEvent(new CustomEvent(PLUGINS_CHANGED, { detail: event.payload }));
+          window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
         }
         setChat((state) => applyChatEvent(state, event));
         setBoard((state) => applyTaskEvent(state, event));

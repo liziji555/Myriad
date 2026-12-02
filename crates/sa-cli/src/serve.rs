@@ -69,7 +69,9 @@ pub fn serve_until(
                 ),
                 _ => anyhow::Error::new(e).context(format!("无法监听 {addr}")),
             })?;
-            let url = format!("http://{}/auth?token={token}", listener.local_addr()?);
+            let bound_addr = listener.local_addr()?;
+            let _addr_guard = ServerAddrGuard::write(&data_dir.server_addr(), bound_addr);
+            let url = format!("http://{bound_addr}/auth?token={token}");
             println!("Myriad 已启动，数据目录：{}", data_dir.root().display());
             println!("Bot 能读取的工作目录：{}", app.workdir);
             if app.mock {
@@ -209,6 +211,54 @@ pub(crate) async fn stop_signal() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// 在数据目录里记录本次 `sa serve` 实际监听的地址（支持 `--port` 与 `--port 0`），服务退出时自动删除。
+struct ServerAddrGuard {
+    path: std::path::PathBuf,
+    content: String,
+}
+
+impl ServerAddrGuard {
+    fn write(path: &Path, bound: SocketAddr) -> Option<Self> {
+        let reachable = match bound.ip() {
+            std::net::IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                bound.port(),
+            ),
+            std::net::IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(
+                std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+                bound.port(),
+            ),
+            _ => bound,
+        };
+        let content = reachable.to_string();
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(path).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(content.as_bytes())
+        }) {
+            Ok(()) => Some(Self {
+                path: path.to_path_buf(),
+                content,
+            }),
+            Err(err) => {
+                tracing::warn!("写入监听地址文件 {} 失败：{err}", path.display());
+                None
+            }
+        }
+    }
+}
+
+impl Drop for ServerAddrGuard {
+    fn drop(&mut self) {
+        if std::fs::read_to_string(&self.path).ok().as_deref() == Some(self.content.as_str()) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// 环境变量的值。没设或者是空的算没有。

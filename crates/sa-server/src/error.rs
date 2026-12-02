@@ -77,6 +77,36 @@ impl From<OrchestratorError> for AppError {
     }
 }
 
+impl From<sa_plugin::PluginError> for AppError {
+    fn from(err: sa_plugin::PluginError) -> Self {
+        use sa_plugin::PluginError;
+        match err {
+            PluginError::InvalidManifest(msg) => {
+                Self::new(StatusCode::BAD_REQUEST, "invalid_plugin", msg)
+            }
+            PluginError::NotFound(msg) => Self::new(StatusCode::NOT_FOUND, "not_found", msg),
+            PluginError::Conflict(msg) => Self::new(StatusCode::CONFLICT, "conflict", msg),
+            PluginError::Incompatible(msg) => {
+                Self::new(StatusCode::CONFLICT, "incompatible_plugin", msg)
+            }
+            PluginError::HandshakeTimeout(msg) | PluginError::Timeout(msg) => {
+                Self::new(StatusCode::GATEWAY_TIMEOUT, "plugin_timeout", msg)
+            }
+            PluginError::Cancelled(msg) => Self::new(StatusCode::CONFLICT, "plugin_cancelled", msg),
+            PluginError::MessageTooLarge(msg) => {
+                Self::new(StatusCode::PAYLOAD_TOO_LARGE, "message_too_large", msg)
+            }
+            PluginError::Rpc { message, .. } => {
+                Self::new(StatusCode::BAD_GATEWAY, "plugin_rpc_error", message)
+            }
+            PluginError::Process(msg) => {
+                Self::new(StatusCode::BAD_GATEWAY, "plugin_process_error", msg)
+            }
+            PluginError::Io(e) => Self::internal(e),
+        }
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let body = ApiError {

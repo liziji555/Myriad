@@ -20,6 +20,7 @@ const NAV: readonly { tab: PanelTab; label: string; icon: IconName }[] = [
   { tab: "files", label: "文件与 Diff", icon: "file" },
   { tab: "links", label: "连接", icon: "link" },
   { tab: "models", label: "模型", icon: "bot" },
+  { tab: "plugins", label: "插件", icon: "plug" },
   { tab: "extensions", label: "技能和 MCP", icon: "plug" },
   { tab: "usage", label: "用量", icon: "chart" },
   { tab: "audit", label: "审计", icon: "shield" },
@@ -506,7 +507,7 @@ export function Sidebar({
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           aria-label="设置"
-          title="设置：任务、成员、文件、连接、模型、技能、用量、审计"
+          title="设置：任务、成员、文件、连接、模型、插件、技能、用量、审计"
           onClick={() => setMenuOpen((open) => !open)}
         >
           <Icon name="gear" />
