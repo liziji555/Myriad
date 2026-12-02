@@ -426,6 +426,19 @@ max_processes = 1
         host.install_dir(&pkg_src).await.unwrap();
         host.enable("forking-mcp", Some("1.0.0")).await.unwrap();
 
+        // 在资源巡检触发强杀前发起一个阻塞在途调用（wait 10s），验证强杀能立刻释放进程树并解除在途调用阻塞。
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&workdir).unwrap();
+        let wait_tool = host
+            .tools()
+            .into_iter()
+            .find(|t| t.name() == "mcp__forking-mcp__wait")
+            .expect("mcp__forking-mcp__wait should exist");
+        let inflight_call = tokio::spawn(async move {
+            let ctx = ToolCtx::new(Fence::new(&workdir, &[]).unwrap());
+            wait_tool.call(json!({ "ms": 10_000 }), &ctx).await
+        });
+
         let mut killed = false;
         for _ in 0..80 {
             let st = host.status().into_iter().find(|s| s.name == "forking-mcp");
@@ -441,8 +454,63 @@ max_processes = 1
             killed,
             "超限的 MCP 工具插件必须被资源巡检强杀并彻底撤销工具"
         );
+        let call_res = tokio::time::timeout(std::time::Duration::from_secs(3), inflight_call)
+            .await
+            .expect("超限强杀后在途 MCP 调用必须在 3 秒内立刻解除阻塞，不能挂到 10 秒")
+            .unwrap();
+        assert!(
+            call_res.is_err(),
+            "被资源巡检强杀的在途 MCP 调用应返回错误：{call_res:?}"
+        );
         host.shutdown_all().await;
     }
+}
+
+#[tokio::test]
+async fn relative_plugins_dir_still_exposes_enabled_skill_plugin() {
+    let cwd = std::env::current_dir().unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix("sa-rel-skills-")
+        .tempdir_in(&cwd)
+        .unwrap();
+    let rel_plugins = tmp.path().strip_prefix(&cwd).unwrap().join("plugins");
+    let host = PluginHost::new(&rel_plugins, HostConfig::default());
+
+    let pkg_src = tmp.path().join("pkg-rel-skills");
+    write_file(
+        &pkg_src,
+        "myriad-plugin.toml",
+        r#"[plugin]
+name = "rel-skills"
+version = "1.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+skills = "skills/"
+"#,
+    );
+    write_file(
+        &pkg_src,
+        "skills/hello.md",
+        "---\nname: 相对路径技能\ndescription: 相对数据目录下必须可见\n---\n正文。\n",
+    );
+
+    host.install_dir(&pkg_src).await.unwrap();
+    host.enable("rel-skills", Some("1.0.0")).await.unwrap();
+    let names: Vec<String> = host
+        .load_skills()
+        .skills
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(
+        names,
+        vec!["相对路径技能".to_string()],
+        "相对路径 plugins_dir 下已启用技能插件不能被 containment 误过滤"
+    );
+    host.shutdown_all().await;
 }
 
 #[tokio::test]

@@ -9,6 +9,8 @@
 
 mod http;
 
+pub use http::parse_http_mcp_url;
+
 use crate::process::Tree;
 use crate::{Permission, Tool, ToolCtx, ToolError, ToolResult};
 use async_trait::async_trait;
@@ -59,6 +61,10 @@ pub struct McpSpec {
     pub env: Vec<(String, String)>,
     /// 在哪个目录里启动。
     pub cwd: Option<PathBuf>,
+    /// 外部 Harness（Claude Code / Codex / ACP）启动该服务时是否强制固定到 `cwd`：
+    /// - 老配置 `[mcp.*]` 默认 `false`（继承 Harness 当前目录，确保任务 Bot 写操作落在任务独立 worktree 内）；
+    /// - 打包的标准 v1.0 插件为 `true`（固定到插件运行目录，确保相对入口脚本如 `node server.js` 找得到）。
+    pub pin_cwd_in_harness: bool,
     /// 这些工具不用问人，直接执行。写服务自己的工具名。
     pub auto_approve: Vec<String>,
     /// 是否信任该服务自报的工具注解（如 `readOnlyHint=true` 自动免审批并在规划模式可用）。
@@ -188,6 +194,17 @@ impl Connection {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// 立即强杀底层进程树并唤醒全部在途请求，不受调用方仍持有的 `Arc<Connection>` 延长生命周期影响。
+    fn force_kill(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.reader.abort();
+        let _ = self._keep.lock().unwrap().take();
+        let drained: Vec<_> = self.waiting.lock().unwrap().drain().collect();
+        for (_, tx) in drained {
+            let _ = tx.send(Err("MCP 服务已因超限或停用被强制终止。".into()));
+        }
     }
 
     fn gone(&self) -> McpError {
@@ -596,11 +613,16 @@ impl McpServer {
         *self.conn.lock().await = None;
     }
 
-    /// 永久退役该实例并断开连接：此后任何旧工具引用调用都会直接报错，绝不偷偷重连旧配置。
+    /// 永久退役该实例并立即强杀底层连接/进程树：
+    /// 即使有正在等待响应的 `call()` 持有 `Arc<Connection>`，也会立刻释放进程守卫并解除阻塞，
+    /// 此后任何旧工具引用调用都会直接报错，绝不偷偷重连旧配置。
     pub async fn retire(&self) {
         self.retired.store(true, Ordering::SeqCst);
         self.current_pid.store(0, Ordering::SeqCst);
-        *self.conn.lock().await = None;
+        let old = self.conn.lock().await.take();
+        if let Some(conn) = old {
+            conn.force_kill();
+        }
     }
 
     /// 一条能用的连接。断了的重连一次；已退役的服务绝不重连。

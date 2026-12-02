@@ -1064,27 +1064,31 @@ impl PluginHost {
                 }
             }
             let (url, command, args, cwd) = if let Some(u) = &tool_ep.url {
-                if let Err(reason) =
-                    validate_url_against_network_permission(u, &manifest.permissions.network)
-                {
-                    let any_handshook_died = unique_processes.iter().any(|p| p.is_unhealthy());
+                let canonical_url =
+                    match validate_url_against_network_permission(u, &manifest.permissions.network)
                     {
-                        let mut u = undo.lock().unwrap();
-                        active.store(false, Ordering::SeqCst);
-                        u.unwind(&self.inner.registry);
-                    }
-                    for p in &unique_processes {
-                        p.shutdown().await;
-                    }
-                    if let Some(rt_dir) = &runtime_dir {
-                        let _ = std::fs::remove_dir_all(rt_dir);
-                    }
-                    return Err(SpawnFailure {
-                        err: PluginError::Incompatible(reason),
-                        post_handshake_crash: any_handshook_died,
-                    });
-                }
-                (Some(u.clone()), String::new(), Vec::new(), None)
+                        Ok(canon) => canon,
+                        Err(reason) => {
+                            let any_handshook_died =
+                                unique_processes.iter().any(|p| p.is_unhealthy());
+                            {
+                                let mut u = undo.lock().unwrap();
+                                active.store(false, Ordering::SeqCst);
+                                u.unwind(&self.inner.registry);
+                            }
+                            for p in &unique_processes {
+                                p.shutdown().await;
+                            }
+                            if let Some(rt_dir) = &runtime_dir {
+                                let _ = std::fs::remove_dir_all(rt_dir);
+                            }
+                            return Err(SpawnFailure {
+                                err: PluginError::Incompatible(reason),
+                                post_handshake_crash: any_handshook_died,
+                            });
+                        }
+                    };
+                (Some(canonical_url), String::new(), Vec::new(), None)
             } else if let Some(cmd) = &tool_ep.command {
                 if cmd.is_empty() || cmd[0].trim().is_empty() {
                     let any_handshook_died = unique_processes.iter().any(|p| p.is_unhealthy());
@@ -1140,6 +1144,7 @@ impl PluginHost {
                 command,
                 args,
                 env,
+                pin_cwd_in_harness: cwd.is_some(),
                 cwd,
                 auto_approve: Vec::new(),
                 trust_annotations: false,
@@ -1421,7 +1426,7 @@ impl PluginHost {
                     instance_id,
                     active,
                     version: ver.to_string(),
-                    plugin_dir: plugin_dir.to_path_buf(),
+                    plugin_dir: plugin_dir_abs.clone(),
                     plugin_config: plugin_cfg.clone(),
                     manifest: manifest.clone(),
                     processes,
@@ -2561,7 +2566,10 @@ fn is_path_strictly_contained_without_symlinks(root: &Path, target: &Path) -> bo
     let Ok(root_canon) = root.canonicalize() else {
         return false;
     };
-    let Ok(rel) = target.strip_prefix(root) else {
+    let Ok(rel) = target
+        .strip_prefix(&root_canon)
+        .or_else(|_| target.strip_prefix(root))
+    else {
         return false;
     };
     let mut cur = root_canon.clone();
@@ -2590,22 +2598,21 @@ fn is_path_strictly_contained_without_symlinks(root: &Path, target: &Path) -> bo
 }
 
 /// 校验远程 HTTP MCP 端点 URL 是否满足清单 `[permissions].network` 声明（总纲 §5.8）：
-/// - `network = false`：禁止连接任何远程 URL；
-/// - `network = true`：允许合法的 `http://` / `https://` URL；
-/// - `network = ["api.example.com", "*.example.com"]`：仅允许主机名匹配白名单的域名。
+/// 复用与 `sa-tools::mcp::http` 完全一致的 `parse_http_mcp_url`（WHATWG `reqwest::Url`），
+/// 返回规范化后的 URL 字符串，杜绝权限校验与实际请求目标之间的解析差异。
 fn validate_url_against_network_permission(
     raw_url: &str,
     perm: &NetworkPermission,
-) -> std::result::Result<(), String> {
-    let host = extract_http_url_host(raw_url)?;
+) -> std::result::Result<String, String> {
+    let (canonical_url, host) = sa_tools::mcp::parse_http_mcp_url(raw_url).map_err(|e| e.0)?;
     match perm {
         NetworkPermission::Flag(false) => Err(format!(
             "插件未声明 network 权限（network = false），禁止连接远程 MCP 地址「{raw_url}」"
         )),
-        NetworkPermission::Flag(true) => Ok(()),
+        NetworkPermission::Flag(true) => Ok(canonical_url),
         NetworkPermission::Domains(domains) => {
             let allowed = domains.iter().any(|entry| {
-                let d = entry.trim().to_ascii_lowercase();
+                let d = entry.trim().trim_end_matches('.').to_ascii_lowercase();
                 if d.is_empty() {
                     return false;
                 }
@@ -2616,7 +2623,7 @@ fn validate_url_against_network_permission(
                 }
             });
             if allowed {
-                Ok(())
+                Ok(canonical_url)
             } else {
                 Err(format!(
                     "远程 MCP 主机「{host}」不在插件 permissions.network 允许域名列表中"
@@ -2624,53 +2631,6 @@ fn validate_url_against_network_permission(
             }
         }
     }
-}
-
-fn extract_http_url_host(raw_url: &str) -> std::result::Result<String, String> {
-    let trimmed = raw_url.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
-        return Err(format!("远程 MCP URL「{raw_url}」格式非法"));
-    }
-    let Some((scheme, rest)) = trimmed.split_once("://") else {
-        return Err(format!("远程 MCP URL「{raw_url}」缺少协议头"));
-    };
-    let scheme_low = scheme.to_ascii_lowercase();
-    if scheme_low != "http" && scheme_low != "https" {
-        return Err(format!(
-            "远程 MCP URL 仅支持 http/https 协议，不支持「{scheme}」"
-        ));
-    }
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default()
-        .trim();
-    if authority.is_empty() {
-        return Err(format!("远程 MCP URL「{raw_url}」缺少主机名"));
-    }
-    let host_port = authority
-        .rsplit_once('@')
-        .map(|(_, hp)| hp)
-        .unwrap_or(authority);
-    let host = if let Some(rest_v6) = host_port.strip_prefix('[') {
-        let Some((v6, after)) = rest_v6.split_once(']') else {
-            return Err(format!("远程 MCP URL「{raw_url}」IPv6 主机格式非法"));
-        };
-        if !after.is_empty() && !after.starts_with(':') {
-            return Err(format!("远程 MCP URL「{raw_url}」端口格式非法"));
-        }
-        v6.to_ascii_lowercase()
-    } else {
-        host_port
-            .split_once(':')
-            .map(|(h, _)| h)
-            .unwrap_or(host_port)
-            .to_ascii_lowercase()
-    };
-    if host.is_empty() {
-        return Err(format!("远程 MCP URL「{raw_url}」主机名为空"));
-    }
-    Ok(host)
 }
 
 #[cfg(test)]
@@ -2708,6 +2668,16 @@ mod tests {
         assert!(validate_url_against_network_permission(
             "file:///etc/passwd",
             &NetworkPermission::Flag(true)
+        )
+        .is_err());
+        assert!(validate_url_against_network_permission(
+            "https://api.github.com@evil.example.org/mcp",
+            &domains
+        )
+        .is_err());
+        assert!(validate_url_against_network_permission(
+            "https://evil.example.org\\@api.github.com/mcp",
+            &domains
         )
         .is_err());
     }

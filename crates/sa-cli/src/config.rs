@@ -295,6 +295,7 @@ impl Config {
                     args: server.args.clone(),
                     env: vars,
                     cwd: Some(cwd.to_path_buf()),
+                    pin_cwd_in_harness: false,
                     auto_approve: server.auto_approve.clone(),
                     trust_annotations: server.trust_annotations,
                 }

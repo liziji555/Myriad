@@ -43,11 +43,43 @@ struct Remote {
     stream: Mutex<Option<AbortHandle>>,
 }
 
+/// 使用与 MCP HTTP 传输层完全一致的 WHATWG `reqwest::Url` 解析器校验并规范化远程 MCP URL，
+/// 返回 `(规范化 URL 字符串, 规范化小写主机名)`；拒绝反斜杠、非 http(s) 协议与内嵌认证信息，
+/// 从根源消除权限校验与实际请求目标之间的 URL 解析差异。
+pub fn parse_http_mcp_url(raw: &str) -> Result<(String, String), McpError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.chars().any(char::is_whitespace) {
+        return Err(McpError(format!("远程 MCP URL「{raw}」格式非法")));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| McpError("MCP 服务的 url 要是一个合法的 http(s) 地址。".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(McpError(format!(
+            "远程 MCP URL 仅支持 http/https 协议，不支持「{}」",
+            parsed.scheme()
+        )));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(McpError("远程 MCP URL 不允许内嵌用户名或密码。".into()));
+    }
+    let raw_host = parsed
+        .host_str()
+        .ok_or_else(|| McpError("远程 MCP URL 缺少主机名。".into()))?;
+    let host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return Err(McpError("远程 MCP URL 主机名为空。".into()));
+    }
+    Ok((parsed.to_string(), host))
+}
+
 pub(super) fn dial(spec: &McpSpec, url: &str) -> Result<Pipe, McpError> {
-    let url = Url::parse(url)
-        .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
-        .ok_or_else(|| McpError("MCP 服务的 url 要是一个 http(s) 地址。".into()))?;
+    let (canonical, _) = parse_http_mcp_url(url)?;
+    let url = Url::parse(&canonical)
+        .map_err(|_| McpError("MCP 服务的 url 要是一个 http(s) 地址。".into()))?;
     let mut headers = HeaderMap::new();
     for (name, value) in &spec.headers {
         let bad = || McpError(format!("MCP 服务的请求头「{name}」写得不对。"));

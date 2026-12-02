@@ -330,11 +330,13 @@ fn build_codex_mcp_config(
             if !spec.args.is_empty() {
                 config.insert(format!("mcp_servers.{key}.args"), json!(spec.args));
             }
-            if let Some(cwd) = &spec.cwd {
-                config.insert(
-                    format!("mcp_servers.{key}.cwd"),
-                    Value::String(cwd.to_string_lossy().into_owned()),
-                );
+            if spec.pin_cwd_in_harness {
+                if let Some(cwd) = &spec.cwd {
+                    config.insert(
+                        format!("mcp_servers.{key}.cwd"),
+                        Value::String(cwd.to_string_lossy().into_owned()),
+                    );
+                }
             }
             if !spec.env.is_empty() {
                 let env_obj: serde_json::Map<String, Value> = spec

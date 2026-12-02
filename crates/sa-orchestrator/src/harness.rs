@@ -586,6 +586,50 @@ fn plan(launch: &Launch<'_>) -> Result<(PathBuf, Vec<String>, bool, TempFileGuar
     Ok((resolved, args, stdin, temp_file))
 }
 
+/// 在 Windows 上按与 `sa-tools::mcp::spawn_pipe` 一致的原生可执行文件规则解析裸命令名：
+/// 优先查找 `.exe` / `.cmd` / `.bat` / `.com`，绝不落到会被 PowerShell 执行策略拦截的 `.ps1` shim。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_windows_native_command(command: &str, cwd: &Path, path_env: Option<&str>) -> String {
+    let cmd_path = Path::new(command);
+    if cmd_path.extension().is_some() {
+        return command.to_string();
+    }
+    let exts = ["exe", "cmd", "bat", "com"];
+    // 若本身含路径分隔符（相对或绝对路径），仅在该目录尝试补原生扩展名。
+    if command.contains('\\') || command.contains('/') {
+        let base = if cmd_path.is_absolute() {
+            cmd_path.to_path_buf()
+        } else {
+            cwd.join(cmd_path)
+        };
+        for ext in exts {
+            let cand = base.with_extension(ext);
+            if cand.is_file() {
+                return cand.to_string_lossy().into_owned();
+            }
+        }
+        return command.to_string();
+    }
+    // 裸命令名：先看插件目录，再按 PATH 顺序找原生可执行文件，彻底避开 `.ps1`。
+    let mut search_dirs: Vec<PathBuf> = vec![cwd.to_path_buf()];
+    if let Some(raw_path) = path_env {
+        for dir in std::env::split_paths(raw_path) {
+            if !dir.as_os_str().is_empty() {
+                search_dirs.push(dir);
+            }
+        }
+    }
+    for dir in search_dirs {
+        for ext in exts {
+            let cand = dir.join(format!("{command}.{ext}"));
+            if cand.is_file() {
+                return cand.to_string_lossy().into_owned();
+            }
+        }
+    }
+    command.to_string()
+}
+
 /// 为不原生支持 `cwd` 字段的外部 Harness（Claude Code `--mcp-config` / ACP `mcpServers`）
 /// 包装工作目录切换启动器，绝不进行 shell 字符串插值，保证含相对入口路径的打包 MCP 插件可正常启动。
 pub(crate) fn wrap_mcp_command_with_cwd(
@@ -609,11 +653,13 @@ pub(crate) fn wrap_mcp_command_with_cwd(
     }
     #[cfg(windows)]
     {
+        let resolved_cmd =
+            resolve_windows_native_command(command, dir, std::env::var("PATH").ok().as_deref());
         let quote_ps = |s: &str| format!("'{}'", s.replace('\'', "''"));
         let mut script = format!(
             "Set-Location -LiteralPath {}; & {}",
             quote_ps(&dir.to_string_lossy()),
-            quote_ps(command)
+            quote_ps(&resolved_cmd)
         );
         for arg in args {
             script.push(' ');
@@ -678,8 +724,12 @@ pub(crate) fn write_claude_mcp_config(specs: &[McpSpec]) -> Option<PathBuf> {
             }
             Value::Object(obj)
         } else if !spec.command.trim().is_empty() {
+            let pinned_cwd = spec
+                .pin_cwd_in_harness
+                .then_some(spec.cwd.as_deref())
+                .flatten();
             let (launch_cmd, launch_args) =
-                wrap_mcp_command_with_cwd(&spec.command, &spec.args, spec.cwd.as_deref());
+                wrap_mcp_command_with_cwd(&spec.command, &spec.args, pinned_cwd);
             let env: serde_json::Map<String, Value> = spec
                 .env
                 .iter()
@@ -743,9 +793,11 @@ fn codex_mcp_overrides(spec: &McpSpec) -> Option<Vec<String>> {
             let args = serde_json::to_string(&spec.args).ok()?;
             out.push(format!("mcp_servers.{}.args={args}", spec.name));
         }
-        if let Some(cwd) = &spec.cwd {
-            let cwd_val = serde_json::to_string(&cwd.to_string_lossy()).ok()?;
-            out.push(format!("mcp_servers.{}.cwd={cwd_val}", spec.name));
+        if spec.pin_cwd_in_harness {
+            if let Some(cwd) = &spec.cwd {
+                let cwd_val = serde_json::to_string(&cwd.to_string_lossy()).ok()?;
+                out.push(format!("mcp_servers.{}.cwd={cwd_val}", spec.name));
+            }
         }
     } else {
         return None;
@@ -769,8 +821,12 @@ fn acp_mcp_servers(specs: &[McpSpec]) -> Vec<Value> {
                 "headers": headers,
             }));
         } else if !spec.command.trim().is_empty() {
+            let pinned_cwd = spec
+                .pin_cwd_in_harness
+                .then_some(spec.cwd.as_deref())
+                .flatten();
             let (launch_cmd, launch_args) =
-                wrap_mcp_command_with_cwd(&spec.command, &spec.args, spec.cwd.as_deref());
+                wrap_mcp_command_with_cwd(&spec.command, &spec.args, pinned_cwd);
             let env: Vec<Value> = spec
                 .env
                 .iter()
@@ -3088,8 +3144,45 @@ for raw in sys.stdin:
                 vec!["marker.txt".into()]
             },
             cwd: Some(pkg_dir.clone()),
+            pin_cwd_in_harness: true,
             ..Default::default()
         };
+
+        // 老配置 [mcp.*]（pin_cwd_in_harness = false）：外部 Harness 必须继承任务独立 worktree，
+        // 绝不把 cwd 覆盖回原始工作区。
+        let legacy_spec = McpSpec {
+            name: "legacy-fs".into(),
+            command: "npx".into(),
+            args: vec![
+                "-y".into(),
+                "@modelcontextprotocol/server-filesystem".into(),
+                ".".into(),
+            ],
+            cwd: Some(dir.path().to_path_buf()),
+            pin_cwd_in_harness: false,
+            ..Default::default()
+        };
+        let legacy_overrides = codex_mcp_overrides(&legacy_spec).unwrap();
+        assert!(
+            legacy_overrides
+                .iter()
+                .all(|o| !o.starts_with("mcp_servers.legacy-fs.cwd=")),
+            "老配置 [mcp.*] 不得覆写外部 Harness 的 cwd：{legacy_overrides:?}"
+        );
+        let legacy_acp = acp_mcp_servers(std::slice::from_ref(&legacy_spec));
+        assert_eq!(legacy_acp[0]["command"].as_str().unwrap(), "npx");
+
+        // Windows 原生可执行文件解析：同时存在 npx.ps1 与 npx.cmd 时必须选择 npx.cmd，避免被执行策略拦截。
+        let bin_dir = dir.path().join("npm-bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join("npx.ps1"), "# ps1 shim").unwrap();
+        std::fs::write(bin_dir.join("npx.cmd"), "@echo off").unwrap();
+        let resolved_win =
+            resolve_windows_native_command("npx", &pkg_dir, Some(&bin_dir.to_string_lossy()));
+        assert!(
+            resolved_win.ends_with("npx.cmd"),
+            "Windows 必须优先解析原生 .cmd 而非 .ps1：{resolved_win}"
+        );
 
         // 1. Codex CLI overrides 显式携带 cwd。
         let overrides = codex_mcp_overrides(&spec).unwrap();
