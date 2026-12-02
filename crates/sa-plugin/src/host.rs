@@ -893,6 +893,9 @@ impl PluginHost {
 
     /// 手动重启已安装插件（重置熔断器与退避计数，供操作者从熔断状态恢复，总纲 §5.7）。
     pub async fn restart(&self, name: &str) -> Result<PluginStatus> {
+        if name == MY_SKILLS_PLUGIN_NAME {
+            return self.restore_builtin(name, None).await;
+        }
         let _guard = self.inner.lifecycle_lock.lock().await;
         self.reset_supervisor(name);
         self.enable_inner(name, None, None, true).await
