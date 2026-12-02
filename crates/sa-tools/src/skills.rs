@@ -59,45 +59,17 @@ pub struct SkillSet {
 }
 
 impl SkillSet {
-    /// 读技能目录。目录不存在就是没有技能。
+    /// 读单个技能目录。目录不存在就是没有技能。
     pub fn load(dir: &Path) -> Self {
+        Self::load_many(&[dir])
+    }
+
+    /// 按顺序从多个技能目录聚合加载（用于内置「我的技能」目录 + 已启用的技能插件目录）。
+    /// 目录按入参顺序扫描，重名技能先到先得，并记录冲突原因到 `problems`。
+    pub fn load_many<P: AsRef<Path>>(dirs: &[P]) -> Self {
         let mut set = Self::default();
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return set;
-        };
-        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        paths.sort();
-        for path in paths {
-            let stem = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let (file, skill_dir) = if path.is_dir() {
-                let main = path.join(MAIN_FILE);
-                if !main.is_file() {
-                    continue;
-                }
-                (main, Some(path.clone()))
-            } else if path.extension().is_some_and(|ext| ext == "md") {
-                (path.clone(), None)
-            } else {
-                continue;
-            };
-            let shown = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            match read_skill(&file, skill_dir, &stem) {
-                Ok(skill) if set.skills.iter().any(|known| known.name == skill.name) => set
-                    .problems
-                    .push(format!("{shown}：已经有一个叫「{}」的技能了", skill.name)),
-                Ok(_) if set.skills.len() >= MAX_SKILLS => {
-                    set.problems
-                        .push(format!("{shown}：技能太多了，最多 {MAX_SKILLS} 个"));
-                }
-                Ok(skill) => set.skills.push(skill),
-                Err(problem) => set.problems.push(format!("{shown}：{problem}")),
-            }
+        for dir in dirs {
+            load_dir_into(dir.as_ref(), &mut set);
         }
         set.skills.sort_by(|a, b| a.name.cmp(&b.name));
         set
@@ -121,6 +93,66 @@ impl SkillSet {
             block.push_str(&format!("- {}：{}\n", skill.name, skill.description));
         }
         block.trim_end().to_string()
+    }
+}
+
+fn load_dir_into(dir: &Path, set: &mut SkillSet) {
+    let Ok(dir_canon) = dir.canonicalize() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir_canon) else {
+        return;
+    };
+    let mut entries_list: Vec<_> = entries.flatten().collect();
+    entries_list.sort_by_key(|e| e.path());
+    for entry in entries_list {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // 拒绝符号链接，防止技能目录通过符号链接越界读取宿主任意文件。
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (file, skill_dir) = if file_type.is_dir() {
+            let main = path.join(MAIN_FILE);
+            let Ok(meta) = std::fs::symlink_metadata(&main) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            (main, Some(path.clone()))
+        } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "md") {
+            (path.clone(), None)
+        } else {
+            continue;
+        };
+        let Ok(file_canon) = file.canonicalize() else {
+            continue;
+        };
+        if !file_canon.starts_with(&dir_canon) {
+            continue;
+        }
+        let shown = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match read_skill(&file_canon, skill_dir, &stem) {
+            Ok(skill) if set.skills.iter().any(|known| known.name == skill.name) => set
+                .problems
+                .push(format!("{shown}：已经有一个叫「{}」的技能了", skill.name)),
+            Ok(_) if set.skills.len() >= MAX_SKILLS => {
+                set.problems
+                    .push(format!("{shown}：技能太多了，最多 {MAX_SKILLS} 个"));
+            }
+            Ok(skill) => set.skills.push(skill),
+            Err(problem) => set.problems.push(format!("{shown}：{problem}")),
+        }
     }
 }
 
@@ -239,13 +271,26 @@ fn extra_files(dir: &Path) -> Vec<String> {
     found
 }
 
-/// `skill` 工具：读一个技能的全文，或者技能带着的某个文件。
+/// `skill` 工具：读一个技能的全文，或者技能带着的某个文件（支持多技能目录聚合，包括内置目录与已启用的技能插件）。
 #[derive(Clone)]
 pub struct SkillTool {
-    /// 技能目录。
-    pub dir: PathBuf,
+    /// 技能目录列表（按优先级排列）。
+    pub dirs: Vec<PathBuf>,
     /// 用这个工具的 Bot 的名字：只能读给它用的技能。
     pub bot_name: String,
+}
+
+impl SkillTool {
+    pub fn new(dir: PathBuf, bot_name: String) -> Self {
+        Self {
+            dirs: vec![dir],
+            bot_name,
+        }
+    }
+
+    pub fn for_dirs(dirs: Vec<PathBuf>, bot_name: String) -> Self {
+        Self { dirs, bot_name }
+    }
 }
 
 #[derive(Deserialize)]
@@ -300,9 +345,9 @@ impl Tool for SkillTool {
 
     async fn call(&self, input: Value, _ctx: &ToolCtx) -> ToolResult {
         let input: Input = parse_input(input)?;
-        let (dir, bot_name) = (self.dir.clone(), self.bot_name.clone());
+        let (dirs, bot_name) = (self.dirs.clone(), self.bot_name.clone());
         blocking(move || {
-            let set = SkillSet::load(&dir);
+            let set = SkillSet::load_many(&dirs);
             let wanted = input.name.trim();
             let Some(skill) = set
                 .skills
@@ -409,7 +454,11 @@ mod tests {
     }
 
     async fn call(tool: &SkillTool, input: Value) -> ToolResult {
-        let ctx = ToolCtx::new(Fence::new(&tool.dir, &[]).unwrap());
+        let root = tool
+            .dirs
+            .first()
+            .expect("test skill tool needs at least one dir");
+        let ctx = ToolCtx::new(Fence::new(root, &[]).unwrap());
         tool.call(input, &ctx).await
     }
 
@@ -495,10 +544,7 @@ mod tests {
     #[tokio::test]
     async fn the_tool_reads_a_skill_and_the_files_it_brings() {
         let dir = library();
-        let tool = SkillTool {
-            dir: dir.path().to_path_buf(),
-            bot_name: "Coder".into(),
-        };
+        let tool = SkillTool::new(dir.path().to_path_buf(), "Coder".into());
         let text = call(&tool, json!({ "name": "发版" })).await.unwrap();
         assert!(text.starts_with("# 发版\n\n1. 跑测试"), "{text}");
         assert!(!text.contains("description:"), "{text}");
@@ -512,10 +558,7 @@ mod tests {
         let missing = call(&tool, json!({ "name": "部署" })).await.unwrap_err();
         assert!(missing.0.contains("你能用的有：review、发版"), "{missing}");
         // 不是给这个 Bot 用的技能，读不到。
-        let outsider = SkillTool {
-            dir: dir.path().to_path_buf(),
-            bot_name: "Reviewer".into(),
-        };
+        let outsider = SkillTool::new(dir.path().to_path_buf(), "Reviewer".into());
         let refused = call(&outsider, json!({ "name": "发版" }))
             .await
             .unwrap_err();
@@ -526,10 +569,7 @@ mod tests {
     async fn a_skill_only_gives_out_files_inside_its_own_folder() {
         let dir = library();
         write(dir.path(), "secret.txt", "别的东西");
-        let tool = SkillTool {
-            dir: dir.path().to_path_buf(),
-            bot_name: "Coder".into(),
-        };
+        let tool = SkillTool::new(dir.path().to_path_buf(), "Coder".into());
         let outside = dir.path().join("secret.txt").display().to_string();
         for file in [
             "../secret.txt",
@@ -562,5 +602,41 @@ mod tests {
                 .unwrap_err();
             assert!(error.0.contains("里没有 link.txt"), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn load_many_merges_multiple_dirs_and_respects_first_wins_order() {
+        let primary = library();
+        let plugin_dir = tempfile::tempdir().unwrap();
+        write(
+            plugin_dir.path(),
+            "deploy/SKILL.md",
+            "---\nname: 部署\ndescription: 来自插件的部署技能\n---\n# 部署\n\n执行发布。\n",
+        );
+        write(plugin_dir.path(), "deploy/guide.md", "部署手册\n");
+        write(
+            plugin_dir.path(),
+            "dup.md",
+            "---\nname: 发版\ndescription: 应该被主目录优先覆盖\n---\n重复\n",
+        );
+
+        let dirs = vec![
+            primary.path().to_path_buf(),
+            plugin_dir.path().to_path_buf(),
+        ];
+        let set = SkillSet::load_many(&dirs);
+        let names: Vec<_> = set.skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["review", "发版", "部署"]);
+        assert_eq!(set.problems.len(), 1);
+        assert!(set.problems[0].contains("已经有一个叫「发版」的技能了"));
+
+        let tool = SkillTool::for_dirs(dirs, "Coder".into());
+        let deploy = call(&tool, json!({ "name": "部署" })).await.unwrap();
+        assert!(deploy.contains("执行发布。"), "{deploy}");
+        assert!(deploy.contains("guide.md"), "{deploy}");
+        let guide = call(&tool, json!({ "name": "部署", "file": "guide.md" }))
+            .await
+            .unwrap();
+        assert_eq!(guide, "部署手册\n");
     }
 }

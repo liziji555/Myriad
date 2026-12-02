@@ -744,7 +744,7 @@ impl PluginProcess {
     }
 }
 
-fn resolve_program(plugin_dir: &Path, raw: &str) -> PathBuf {
+pub(crate) fn resolve_program(plugin_dir: &Path, raw: &str) -> PathBuf {
     let p = Path::new(raw);
     if p.is_absolute() {
         return p.to_path_buf();

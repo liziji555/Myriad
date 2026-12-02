@@ -39,6 +39,8 @@ pub fn run(data_dir: &DataDir, args: ChatArgs) -> Result<ExitCode> {
         .enable_all()
         .build()?
         .block_on(async move {
+            // 先加载 plugins.lock 中已启用的插件（技能、工具、钩子），再恢复任务与接受对话。
+            let _ = app.load_plugins().await;
             // 上次退出时没做完的任务接着排队。
             app.orchestrator.resume_tasks();
             // 先把外部 MCP 服务连上再开始聊：第一句话就可能用到它们的工具。

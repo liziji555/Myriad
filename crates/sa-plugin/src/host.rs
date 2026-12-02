@@ -8,6 +8,11 @@ use crate::legacy_hooks::{
     execute_legacy_hook, legacy_rules_to_protocol_events, PluginHookBackend,
     LEGACY_HOOKS_PLUGIN_NAME, LEGACY_HOOKS_VERSION,
 };
+use crate::legacy_mcp::{
+    legacy_mcp_plugin_name, LegacyMcpEntry, LegacyMcpState, LEGACY_MCP_PLUGIN_PREFIX,
+    LEGACY_MCP_VERSION,
+};
+use crate::legacy_skills::{LegacySkillsEntry, MY_SKILLS_PLUGIN_NAME, MY_SKILLS_VERSION};
 use crate::manifest::{
     copy_plugin_dir, hash_directory, load_installed_versions, load_lock, load_manifest,
     resolve_absolute_path, save_installed_versions, save_lock, InstalledVersionRecord,
@@ -16,19 +21,24 @@ use crate::resource::measure_process_trees;
 use crate::supervisor::{
     truncate_json_value, truncate_output_text, CircuitBreaker, FailureAction, FaultPolicy,
 };
-use crate::transport::{default_host_capabilities, HostCallbacks, PluginProcess, ProcessConfig};
+use crate::transport::{
+    default_host_capabilities, resolve_program, HostCallbacks, PluginProcess, ProcessConfig,
+};
 use crate::undo::{DataAssetKind, PluginRegistry, UndoTable};
 use crate::{PluginError, Result};
 use async_trait::async_trait;
 use sa_protocol::plugin::{
-    error_code, is_valid_plugin_name, is_valid_semver, methods, protocol_req_matches, CardKind,
-    CardShowParams, CardShowResult, CardUpdateParams, HookDecision, HookEvent, HookRunParams,
-    HookRunResult, HostConfigGetParams, HostConfigGetResult, HostInfo, HostNotifyParams,
-    LockedPlugin, ObserverJudgeParams, ObserverJudgeResult, PluginCapabilities, PluginManifest,
-    PluginsLock, DEFAULT_HOOK_PRIORITY, DEFAULT_HOOK_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS,
-    HEARTBEAT_INTERVAL_SECS, HEARTBEAT_MAX_MISSES, HEARTBEAT_TIMEOUT_SECS, MAX_HOOK_TIMEOUT_SECS,
-    MAX_MESSAGE_BYTES, PLUGIN_PROTOCOL_MAJOR, PLUGIN_PROTOCOL_MINOR,
+    error_code, is_safe_plugin_rel_path, is_valid_plugin_name, is_valid_semver, methods,
+    protocol_req_matches, CardKind, CardShowParams, CardShowResult, CardUpdateParams, HookDecision,
+    HookEvent, HookRunParams, HookRunResult, HostConfigGetParams, HostConfigGetResult, HostInfo,
+    HostNotifyParams, LockedPlugin, NetworkPermission, ObserverJudgeParams, ObserverJudgeResult,
+    PluginCapabilities, PluginManifest, PluginsLock, DEFAULT_HOOK_PRIORITY,
+    DEFAULT_HOOK_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS, HEARTBEAT_INTERVAL_SECS,
+    HEARTBEAT_MAX_MISSES, HEARTBEAT_TIMEOUT_SECS, MAX_HOOK_TIMEOUT_SECS, MAX_MESSAGE_BYTES,
+    PLUGIN_PROTOCOL_MAJOR, PLUGIN_PROTOCOL_MINOR,
 };
+use sa_protocol::{McpServerInfo, McpState};
+use sa_tools::mcp::{McpError, McpServer, McpSpec, McpTimeouts};
 use sa_tools::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -129,6 +139,12 @@ struct SpawnFailure {
     post_handshake_crash: bool,
 }
 
+struct PluginMcpInstance {
+    server: Arc<McpServer>,
+    spec: McpSpec,
+    tools: Vec<String>,
+}
+
 struct RunningPlugin {
     instance_id: u64,
     active: Arc<AtomicBool>,
@@ -140,7 +156,12 @@ struct RunningPlugin {
     processes: BTreeMap<String, Arc<PluginProcess>>,
     /// 所有不重复进程列表，用于停用时逐一优雅关闭与日志汇总。
     unique_processes: Vec<Arc<PluginProcess>>,
-    /// 插件级聚合资源巡检任务（跨所有不同 `command` 汇总 RSS 与进程数，统一执行清单 `[limits]`）。
+    /// 标准 v1.0 插件声明 `[provides.tools]` 时连接的 MCP 服务实例列表（停用/卸载/回滚时一并 retire）。
+    mcp_servers: Vec<PluginMcpInstance>,
+    /// 本次运行隔离出来的只读包运行副本目录（`<plugins_dir>/<name>/.runtime/<ver>-<instance_id>/`），
+    /// 避免语言运行时（如 Python `__pycache__`）污染已校验的不可变安装包目录；退场时自动清理。
+    runtime_dir: Option<PathBuf>,
+    /// 插件级聚合资源巡检任务（跨所有不同 `command` 与本地 MCP 子进程汇总 RSS 与进程数，统一执行清单 `[limits]`）。
     resource_task: Option<JoinHandle<()>>,
     negotiated: PluginCapabilities,
     undo: Arc<Mutex<UndoTable>>,
@@ -149,6 +170,12 @@ struct RunningPlugin {
 struct LegacyHooksEntry {
     runner: sa_tools::HookRunner,
     undo: UndoTable,
+}
+
+fn is_reserved_builtin_plugin(name: &str) -> bool {
+    name == LEGACY_HOOKS_PLUGIN_NAME
+        || name == MY_SKILLS_PLUGIN_NAME
+        || name.starts_with(LEGACY_MCP_PLUGIN_PREFIX)
 }
 
 struct HostInner {
@@ -160,6 +187,8 @@ struct HostInner {
     running: Mutex<BTreeMap<String, RunningPlugin>>,
     supervisors: Mutex<BTreeMap<String, SupervisorEntry>>,
     legacy_hooks: Mutex<Option<LegacyHooksEntry>>,
+    legacy_skills: Mutex<Option<LegacySkillsEntry>>,
+    legacy_mcp: Mutex<LegacyMcpState>,
     statuses: Mutex<BTreeMap<String, PluginStatus>>,
     notifications: Mutex<Vec<(String, HostNotifyParams)>>,
     events: broadcast::Sender<PluginStatus>,
@@ -186,6 +215,8 @@ impl PluginHost {
                 running: Mutex::new(BTreeMap::new()),
                 supervisors: Mutex::new(BTreeMap::new()),
                 legacy_hooks: Mutex::new(None),
+                legacy_skills: Mutex::new(None),
+                legacy_mcp: Mutex::new(LegacyMcpState::default()),
                 statuses: Mutex::new(BTreeMap::new()),
                 notifications: Mutex::new(Vec::new()),
                 events,
@@ -215,15 +246,29 @@ impl PluginHost {
         self.inner.registry.tools()
     }
 
-    /// 返回所有已知插件的状态列表。
+    /// 返回所有已知插件的实时状态列表（包含标准 v1.0 插件、内置「我的技能」以及兼容钩子/MCP 插件，
+    /// 并实时反映运行中 MCP 服务的健康状态）。
     pub fn status(&self) -> Vec<PluginStatus> {
-        self.inner
-            .statuses
-            .lock()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect()
+        let mut by_name = self.inner.statuses.lock().unwrap().clone();
+        {
+            let running = self.inner.running.lock().unwrap();
+            for (name, entry) in running.iter() {
+                if let Some(problem) = entry.mcp_servers.iter().find_map(|m| m.server.problem()) {
+                    if let Some(st) = by_name.get_mut(name) {
+                        st.state = PluginState::Failed;
+                        st.detail = problem;
+                    }
+                }
+            }
+        }
+        {
+            let legacy_mcp = self.inner.legacy_mcp.lock().unwrap();
+            for entry in &legacy_mcp.entries {
+                let st = entry.live_plugin_status();
+                by_name.insert(st.name.clone(), st);
+            }
+        }
+        by_name.into_values().collect()
     }
 
     /// 读取指定运行中插件的 stderr 日志。
@@ -244,9 +289,10 @@ impl PluginHost {
     pub async fn install_dir(&self, source_dir: &Path) -> Result<PluginManifest> {
         let _guard = self.inner.lifecycle_lock.lock().await;
         let manifest = load_manifest(source_dir)?;
-        if manifest.plugin.name == LEGACY_HOOKS_PLUGIN_NAME {
+        if is_reserved_builtin_plugin(&manifest.plugin.name) {
             return Err(PluginError::InvalidManifest(format!(
-                "插件名「{LEGACY_HOOKS_PLUGIN_NAME}」为内置兼容插件保留名称"
+                "插件名「{}」为内置兼容插件保留名称",
+                manifest.plugin.name
             )));
         }
         // 正在运行的插件版本目录保持不可变，防止同版本覆盖安装破坏正在服务及回滚依赖的文件。
@@ -413,9 +459,9 @@ impl PluginHost {
                 "非法插件名称「{name}」"
             )));
         }
-        if name == LEGACY_HOOKS_PLUGIN_NAME {
+        if is_reserved_builtin_plugin(name) {
             return Err(PluginError::Conflict(format!(
-                "内置兼容插件「{LEGACY_HOOKS_PLUGIN_NAME}」由 config.toml [[hooks]] 管理，请通过 register_legacy_hooks 启用"
+                "内置兼容插件「{name}」由核心配置自动管理，不可通过 plugins.lock 直接启用"
             )));
         }
 
@@ -561,6 +607,12 @@ impl PluginHost {
                 old.undo.lock().unwrap().unwind(&self.inner.registry);
                 for proc in &old.unique_processes {
                     proc.shutdown().await;
+                }
+                for mcp in &old.mcp_servers {
+                    mcp.server.retire().await;
+                }
+                if let Some(rt_dir) = &old.runtime_dir {
+                    let _ = std::fs::remove_dir_all(rt_dir);
                 }
                 Some((old.version, old.plugin_dir, old.manifest, old.plugin_config))
             } else {
@@ -767,6 +819,40 @@ impl PluginHost {
         let instance_id = self.inner.next_instance_id.fetch_add(1, Ordering::Relaxed);
         let active = Arc::new(AtomicBool::new(true));
         let undo = Arc::new(Mutex::new(UndoTable::default()));
+        let plugin_dir_abs = resolve_absolute_path(plugin_dir).map_err(|err| SpawnFailure {
+            err,
+            post_handshake_crash: false,
+        })?;
+        std::fs::create_dir_all(data_dir).map_err(|e| SpawnFailure {
+            err: PluginError::Io(e),
+            post_handshake_crash: false,
+        })?;
+        let data_dir_abs = resolve_absolute_path(data_dir).map_err(|err| SpawnFailure {
+            err,
+            post_handshake_crash: false,
+        })?;
+
+        // 0. 预先校验全部纯数据资产相对路径并确认不存在符号链接越界，防止纯数据插件借 skills 等路径暴露宿主任意文件。
+        let mut validated_assets: Vec<(DataAssetKind, PathBuf)> = Vec::new();
+        for (kind, rel) in [
+            (DataAssetKind::Skills, manifest.provides.skills.as_deref()),
+            (DataAssetKind::Prompts, manifest.provides.prompts.as_deref()),
+            (
+                DataAssetKind::Strategies,
+                manifest.provides.strategies.as_deref(),
+            ),
+        ] {
+            if let Some(rel_path) = rel {
+                let abs =
+                    resolve_contained_asset_path(&plugin_dir_abs, rel_path).map_err(|err| {
+                        SpawnFailure {
+                            err,
+                            post_handshake_crash: false,
+                        }
+                    })?;
+                validated_assets.push((kind, abs));
+            }
+        }
 
         // 1. 收集进程型能力入口并按相同 command 去重（02 第 6 节：同 command 共享同一子进程）
         let mut cap_commands: Vec<(&'static str, Vec<String>)> = Vec::new();
@@ -796,6 +882,32 @@ impl PluginHost {
             }
         }
 
+        // 为任何本地子进程型能力准备隔离运行副本（`<plugins_dir>/<name>/.runtime/<ver>-<instance_id>/`），
+        // 保持已校验安装包目录 `<ver>/` 绝对不可变，彻底杜绝 Python `__pycache__` 等运行期产物破坏下次校验和。
+        let needs_local_runtime = !cap_commands.is_empty()
+            || manifest
+                .provides
+                .tools
+                .as_ref()
+                .is_some_and(|t| t.command.is_some());
+        let runtime_dir: Option<PathBuf> = if needs_local_runtime {
+            let rt_dir = plugin_dir_abs
+                .parent()
+                .unwrap_or(&plugin_dir_abs)
+                .join(".runtime")
+                .join(format!("{ver}-{instance_id}"));
+            copy_plugin_dir(&plugin_dir_abs, &rt_dir).map_err(|err| SpawnFailure {
+                err,
+                post_handshake_crash: false,
+            })?;
+            Some(rt_dir)
+        } else {
+            None
+        };
+        let exec_dir = runtime_dir.as_deref().unwrap_or(&plugin_dir_abs);
+        let pycache_dir = data_dir_abs.join(".pycache");
+        let _ = std::fs::create_dir_all(&pycache_dir);
+
         let approved_secrets = self
             .inner
             .config
@@ -824,6 +936,16 @@ impl PluginHost {
             let proc = if let Some(existing) = by_cmd.get(&cmd) {
                 existing.clone()
             } else {
+                let mut proc_extra_env = self.inner.config.extra_env.clone();
+                proc_extra_env
+                    .entry("PYTHONDONTWRITEBYTECODE".into())
+                    .or_insert_with(|| "1".into());
+                proc_extra_env
+                    .entry("PYTHONPYCACHEPREFIX".into())
+                    .or_insert_with(|| pycache_dir.to_string_lossy().into_owned());
+                proc_extra_env
+                    .entry("MYRIAD_PLUGIN_DATA_DIR".into())
+                    .or_insert_with(|| data_dir_abs.to_string_lossy().into_owned());
                 let proc_cfg = ProcessConfig {
                     host_info: self.inner.config.host_info.clone(),
                     host_capabilities: default_host_capabilities(manifest.permissions.trace.read),
@@ -839,11 +961,11 @@ impl PluginHost {
                         .fault_policy
                         .max_consecutive_protocol_errors,
                     approved_secrets: approved_secrets.clone(),
-                    extra_env: self.inner.config.extra_env.clone(),
+                    extra_env: proc_extra_env,
                 };
                 match PluginProcess::spawn_and_handshake(
-                    plugin_dir,
-                    data_dir,
+                    exec_dir,
+                    &data_dir_abs,
                     &cmd,
                     manifest,
                     plugin_cfg.clone(),
@@ -866,6 +988,9 @@ impl PluginHost {
                         }
                         for p in &unique_processes {
                             p.shutdown().await;
+                        }
+                        if let Some(rt_dir) = &runtime_dir {
+                            let _ = std::fs::remove_dir_all(rt_dir);
                         }
                         return Err(SpawnFailure {
                             err,
@@ -892,24 +1017,206 @@ impl PluginHost {
             processes.insert(cap_name.to_string(), proc);
         }
 
+        // 1b. 若清单声明了 `[provides.tools]`，按标准 MCP 协议连接（02 第 1.2、6 节：工具能力原样使用 MCP，不加私有扩展）。
+        let mut mcp_servers: Vec<PluginMcpInstance> = Vec::new();
+        let mut pending_mcp_tools: Vec<Arc<dyn Tool>> = Vec::new();
+        if let Some(tool_ep) = &manifest.provides.tools {
+            let mut env: Vec<(String, String)> = Vec::new();
+            for secret_var in &manifest.permissions.secrets {
+                if approved_secrets.contains(secret_var) {
+                    if let Ok(val) = std::env::var(secret_var) {
+                        env.push((secret_var.clone(), val));
+                    }
+                }
+            }
+            for (k, v) in &self.inner.config.extra_env {
+                env.push((k.clone(), v.clone()));
+            }
+            if !env.iter().any(|(k, _)| k == "PYTHONDONTWRITEBYTECODE") {
+                env.push(("PYTHONDONTWRITEBYTECODE".into(), "1".into()));
+            }
+            if !env.iter().any(|(k, _)| k == "PYTHONPYCACHEPREFIX") {
+                env.push((
+                    "PYTHONPYCACHEPREFIX".into(),
+                    pycache_dir.to_string_lossy().into_owned(),
+                ));
+            }
+            if !env.iter().any(|(k, _)| k == "MYRIAD_PLUGIN_DATA_DIR") {
+                env.push((
+                    "MYRIAD_PLUGIN_DATA_DIR".into(),
+                    data_dir_abs.to_string_lossy().into_owned(),
+                ));
+            }
+            let mut headers: Vec<(String, String)> = Vec::new();
+            if let Some(token_var) = &tool_ep.token_env {
+                if manifest.permissions.secrets.contains(token_var)
+                    && approved_secrets.contains(token_var)
+                {
+                    if let Ok(token) = std::env::var(token_var) {
+                        headers.push(("Authorization".into(), format!("Bearer {token}")));
+                    }
+                } else {
+                    tracing::warn!(
+                        plugin = %name,
+                        token_env = %token_var,
+                        "插件 [provides.tools] 声明的 token_env 未获宿主授权，不注入认证头"
+                    );
+                }
+            }
+            let (url, command, args, cwd) = if let Some(u) = &tool_ep.url {
+                let canonical_url =
+                    match validate_url_against_network_permission(u, &manifest.permissions.network)
+                    {
+                        Ok(canon) => canon,
+                        Err(reason) => {
+                            let any_handshook_died =
+                                unique_processes.iter().any(|p| p.is_unhealthy());
+                            {
+                                let mut u = undo.lock().unwrap();
+                                active.store(false, Ordering::SeqCst);
+                                u.unwind(&self.inner.registry);
+                            }
+                            for p in &unique_processes {
+                                p.shutdown().await;
+                            }
+                            if let Some(rt_dir) = &runtime_dir {
+                                let _ = std::fs::remove_dir_all(rt_dir);
+                            }
+                            return Err(SpawnFailure {
+                                err: PluginError::Incompatible(reason),
+                                post_handshake_crash: any_handshook_died,
+                            });
+                        }
+                    };
+                (Some(canonical_url), String::new(), Vec::new(), None)
+            } else if let Some(cmd) = &tool_ep.command {
+                if cmd.is_empty() || cmd[0].trim().is_empty() {
+                    let any_handshook_died = unique_processes.iter().any(|p| p.is_unhealthy());
+                    {
+                        let mut u = undo.lock().unwrap();
+                        active.store(false, Ordering::SeqCst);
+                        u.unwind(&self.inner.registry);
+                    }
+                    for p in &unique_processes {
+                        p.shutdown().await;
+                    }
+                    if let Some(rt_dir) = &runtime_dir {
+                        let _ = std::fs::remove_dir_all(rt_dir);
+                    }
+                    return Err(SpawnFailure {
+                        err: PluginError::InvalidManifest(
+                            "插件 [provides.tools].command 不能为空".into(),
+                        ),
+                        post_handshake_crash: any_handshook_died,
+                    });
+                }
+                let prog = resolve_program(exec_dir, &cmd[0]);
+                (
+                    None,
+                    prog.to_string_lossy().into_owned(),
+                    cmd[1..].to_vec(),
+                    Some(exec_dir.to_path_buf()),
+                )
+            } else {
+                let any_handshook_died = unique_processes.iter().any(|p| p.is_unhealthy());
+                {
+                    let mut u = undo.lock().unwrap();
+                    active.store(false, Ordering::SeqCst);
+                    u.unwind(&self.inner.registry);
+                }
+                for p in &unique_processes {
+                    p.shutdown().await;
+                }
+                if let Some(rt_dir) = &runtime_dir {
+                    let _ = std::fs::remove_dir_all(rt_dir);
+                }
+                return Err(SpawnFailure {
+                    err: PluginError::InvalidManifest(
+                        "插件 [provides.tools] 必须声明 command 或 url".into(),
+                    ),
+                    post_handshake_crash: any_handshook_died,
+                });
+            };
+            let spec = McpSpec {
+                name: name.to_string(),
+                url,
+                headers,
+                command,
+                args,
+                env,
+                pin_cwd_in_harness: cwd.is_some(),
+                cwd,
+                auto_approve: Vec::new(),
+                trust_annotations: false,
+            };
+            let max_call_secs = self
+                .inner
+                .config
+                .fault_policy
+                .max_call_timeout
+                .as_secs()
+                .max(1);
+            let default_call_secs = self
+                .inner
+                .config
+                .default_call_timeout
+                .as_secs()
+                .max(1)
+                .min(max_call_secs);
+            let call_secs = manifest
+                .limits
+                .timeout_secs
+                .map(u64::from)
+                .unwrap_or(default_call_secs)
+                .clamp(1, max_call_secs);
+            let server = Arc::new(McpServer::new(spec.clone()).timeouts(McpTimeouts {
+                start: self.inner.config.handshake_timeout,
+                call: Duration::from_secs(call_secs),
+            }));
+            match server.connect().await {
+                Ok(infos) => {
+                    let built = server.tools(&infos);
+                    let mut tool_names = Vec::with_capacity(built.len());
+                    for tool in built {
+                        tool_names.push(tool.remote_name().to_string());
+                        pending_mcp_tools.push(Arc::new(tool));
+                    }
+                    mcp_servers.push(PluginMcpInstance {
+                        server,
+                        spec,
+                        tools: tool_names,
+                    });
+                }
+                Err(err) => {
+                    server.retire().await;
+                    let any_handshook_died = unique_processes.iter().any(|p| p.is_unhealthy());
+                    {
+                        let mut u = undo.lock().unwrap();
+                        active.store(false, Ordering::SeqCst);
+                        u.unwind(&self.inner.registry);
+                    }
+                    for p in &unique_processes {
+                        p.shutdown().await;
+                    }
+                    if let Some(rt_dir) = &runtime_dir {
+                        let _ = std::fs::remove_dir_all(rt_dir);
+                    }
+                    return Err(SpawnFailure {
+                        err: PluginError::Process(format!("连接工具插件 MCP 服务失败：{err}")),
+                        post_handshake_crash: any_handshook_died,
+                    });
+                }
+            }
+        }
+
         // 2. 登记纯数据资产与协商通过的能力
         let mut cap_labels = Vec::new();
         {
             let mut u = undo.lock().unwrap();
-            for (kind, rel) in [
-                (DataAssetKind::Skills, manifest.provides.skills.as_deref()),
-                (DataAssetKind::Prompts, manifest.provides.prompts.as_deref()),
-                (
-                    DataAssetKind::Strategies,
-                    manifest.provides.strategies.as_deref(),
-                ),
-            ] {
-                if let Some(rel_path) = rel {
-                    let abs = plugin_dir.join(rel_path);
-                    self.inner
-                        .registry
-                        .register_data_asset(name, kind, abs, &mut u);
-                }
+            for (kind, abs) in validated_assets {
+                self.inner
+                    .registry
+                    .register_data_asset(name, kind, abs, &mut u);
             }
 
             if let Some(hook_cap) = &negotiated.hook {
@@ -951,6 +1258,12 @@ impl PluginHost {
             if negotiated.memory.is_some() {
                 cap_labels.push("memory".to_string());
             }
+            if !pending_mcp_tools.is_empty() || !mcp_servers.is_empty() {
+                for tool in pending_mcp_tools {
+                    self.inner.registry.register_tool(name, tool, &mut u);
+                }
+                cap_labels.push("tools".to_string());
+            }
             if manifest.provides.skills.is_some() {
                 cap_labels.push("skills".to_string());
             }
@@ -974,25 +1287,36 @@ impl PluginHost {
                 for p in &unique_processes {
                     p.shutdown().await;
                 }
+                for mcp in &mcp_servers {
+                    mcp.server.retire().await;
+                }
+                if let Some(rt_dir) = &runtime_dir {
+                    let _ = std::fs::remove_dir_all(rt_dir);
+                }
                 return Err(SpawnFailure {
                     err: PluginError::Process("插件进程在握手完成后立即异常退出".into()),
                     post_handshake_crash: true,
                 });
             }
 
-            // 插件级聚合资源巡检：把同一插件去重后的所有能力进程树汇总到同一 memory_mb / max_processes 预算下执行。
+            // 插件级聚合资源巡检：把同一插件去重后的所有能力进程树与本地 MCP 子进程树汇总到同一
+            // memory_mb / max_processes 预算下执行；每轮巡检动态读取最新 PID 以追踪 MCP 重连后的新进程。
             let mem_limit = manifest
                 .limits
                 .memory_mb
                 .map(|mb| u64::from(mb).saturating_mul(1024 * 1024));
             let proc_limit = manifest.limits.max_processes;
             let poll = self.inner.config.fault_policy.resource_poll_interval;
-            let root_pids: Vec<u32> = unique_processes.iter().filter_map(|p| p.pid()).collect();
+            let has_local_mcp = mcp_servers.iter().any(|m| m.spec.url.is_none());
+            let has_local_procs =
+                unique_processes.iter().any(|p| p.pid().is_some()) || has_local_mcp;
             let resource_task = if (mem_limit.is_some() || proc_limit.is_some())
                 && !poll.is_zero()
-                && !root_pids.is_empty()
+                && has_local_procs
             {
                 let procs_bg = unique_processes.clone();
+                let mcps_bg: Vec<Arc<McpServer>> =
+                    mcp_servers.iter().map(|m| m.server.clone()).collect();
                 let active_bg = active.clone();
                 let cb_bg = callbacks.clone();
                 let plugin_name_bg = name.to_string();
@@ -1002,13 +1326,28 @@ impl PluginHost {
                         if !active_bg.load(Ordering::SeqCst) {
                             break;
                         }
-                        let pids_arg = root_pids.clone();
+                        let mut live_pids: Vec<u32> = procs_bg
+                            .iter()
+                            .filter_map(|p| p.pid())
+                            .chain(mcps_bg.iter().filter_map(|m| m.pid()))
+                            .collect();
+                        live_pids.sort_unstable();
+                        live_pids.dedup();
+                        if live_pids.is_empty() {
+                            if has_local_mcp {
+                                continue;
+                            }
+                            break;
+                        }
                         let usage =
-                            tokio::task::spawn_blocking(move || measure_process_trees(&pids_arg))
+                            tokio::task::spawn_blocking(move || measure_process_trees(&live_pids))
                                 .await
                                 .ok()
                                 .flatten();
                         let Some(usage) = usage else {
+                            if has_local_mcp {
+                                continue;
+                            }
                             break;
                         };
                         if !active_bg.load(Ordering::SeqCst) {
@@ -1023,6 +1362,9 @@ impl PluginHost {
                                 );
                                 for p in &procs_bg {
                                     p.force_kill(&reason).await;
+                                }
+                                for m in &mcps_bg {
+                                    m.retire().await;
                                 }
                                 let cb_fire = cb_bg.clone();
                                 let name_fire = plugin_name_bg.clone();
@@ -1040,6 +1382,9 @@ impl PluginHost {
                                 );
                                 for p in &procs_bg {
                                     p.force_kill(&reason).await;
+                                }
+                                for m in &mcps_bg {
+                                    m.retire().await;
                                 }
                                 let cb_fire = cb_bg.clone();
                                 let name_fire = plugin_name_bg.clone();
@@ -1081,11 +1426,13 @@ impl PluginHost {
                     instance_id,
                     active,
                     version: ver.to_string(),
-                    plugin_dir: plugin_dir.to_path_buf(),
+                    plugin_dir: plugin_dir_abs.clone(),
                     plugin_config: plugin_cfg.clone(),
                     manifest: manifest.clone(),
                     processes,
                     unique_processes,
+                    mcp_servers,
+                    runtime_dir,
                     resource_task,
                     negotiated,
                     undo,
@@ -1164,6 +1511,291 @@ impl PluginHost {
         Some(sa_tools::HookRunner::from_backend(backend, workdir).with_context(ctx))
     }
 
+    /// 将用户的技能目录（`<数据目录>/skills/`）自动登记为内置纯数据插件 `my-skills`（总纲 §5.10，P2-5）：
+    /// 与标准 v1.0 清单声明 `[provides] skills = "skills/"` 的技能插件共享同一注册表与撤销表。
+    pub fn register_my_skills(&self, dir: PathBuf) {
+        let mut slot = self.inner.legacy_skills.lock().unwrap();
+        if let Some(mut old) = slot.take() {
+            old.undo.unwind(&self.inner.registry);
+        }
+        let mut undo = UndoTable::default();
+        self.inner.registry.register_data_asset(
+            MY_SKILLS_PLUGIN_NAME,
+            DataAssetKind::Skills,
+            dir.clone(),
+            &mut undo,
+        );
+        let detail = format!("内置纯数据技能插件（我的技能：{}）", dir.display());
+        *slot = Some(LegacySkillsEntry { undo });
+        drop(slot);
+        self.set_status(PluginStatus {
+            name: MY_SKILLS_PLUGIN_NAME.into(),
+            version: MY_SKILLS_VERSION.into(),
+            state: PluginState::Running,
+            capabilities: vec!["skills".into()],
+            detail,
+        });
+    }
+
+    /// 返回当前全部生效的技能目录列表（按优先级排列：内置「我的技能」优先，其余已启用技能插件按插件名排序；
+    /// 对所有第三方技能插件目录做实时边界与符号链接复核，禁止越出已安装插件包根目录）。
+    pub fn skill_dirs(&self) -> Vec<PathBuf> {
+        let mut assets: Vec<_> = self
+            .inner
+            .registry
+            .data_assets()
+            .into_iter()
+            .filter(|a| a.kind == DataAssetKind::Skills)
+            .collect();
+        assets.sort_by(|a, b| {
+            let a_builtin = a.plugin_name == MY_SKILLS_PLUGIN_NAME;
+            let b_builtin = b.plugin_name == MY_SKILLS_PLUGIN_NAME;
+            b_builtin
+                .cmp(&a_builtin)
+                .then_with(|| a.plugin_name.cmp(&b.plugin_name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let plugin_roots: BTreeMap<String, PathBuf> = self
+            .inner
+            .running
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.plugin_dir.clone()))
+            .collect();
+        assets
+            .into_iter()
+            .filter(|a| {
+                if a.plugin_name == MY_SKILLS_PLUGIN_NAME {
+                    return true;
+                }
+                let Some(root) = plugin_roots.get(&a.plugin_name) else {
+                    return false;
+                };
+                is_path_strictly_contained_without_symlinks(root, &a.path)
+            })
+            .map(|a| a.path)
+            .collect()
+    }
+
+    /// 从当前所有已启用的技能插件（含内置「我的技能」目录）实时聚合加载技能集。
+    pub fn load_skills(&self) -> sa_tools::SkillSet {
+        let dirs = self.skill_dirs();
+        if dirs.is_empty() {
+            return sa_tools::SkillSet::default();
+        }
+        sa_tools::SkillSet::load_many(&dirs)
+    }
+
+    /// 返回当前兼容 `[mcp.*]` 注册表的代际号（用于后台并发连接与热重载防竞态）。
+    pub fn legacy_mcp_generation(&self) -> u64 {
+        self.inner.legacy_mcp.lock().unwrap().generation
+    }
+
+    /// 记录当前 `config.toml` 配置的兼容 `[mcp.*]` 服务规格（供外部 CLI Harness 透传）。
+    pub fn set_legacy_mcp_specs(&self, specs: Vec<McpSpec>) {
+        self.inner.legacy_mcp.lock().unwrap().specs = specs;
+    }
+
+    /// 开始一次兼容 `[mcp.*]` 热重载：递增代际、撤销并清空全部旧兼容 MCP 插件工具表，
+    /// 返回 `(新代际号, 待退役的旧 McpServer 列表)` 供调用方在锁外异步 `retire().await`。
+    pub fn begin_legacy_mcp_reload(&self, specs: Vec<McpSpec>) -> (u64, Vec<Arc<McpServer>>) {
+        let (gen, previous) = {
+            let mut state = self.inner.legacy_mcp.lock().unwrap();
+            state.generation += 1;
+            let gen = state.generation;
+            state.specs = specs;
+            let mut previous = Vec::with_capacity(state.entries.len());
+            for mut entry in state.entries.drain(..) {
+                entry.undo.unwind(&self.inner.registry);
+                previous.push(entry.server);
+            }
+            (gen, previous)
+        };
+        {
+            let mut statuses = self.inner.statuses.lock().unwrap();
+            statuses.retain(|k, _| !k.starts_with(LEGACY_MCP_PLUGIN_PREFIX));
+        }
+        (gen, previous)
+    }
+
+    /// 将单个老配置 `[mcp.*]` 服务作为兼容内置工具插件接入 `PluginHost`（总纲 §5.10，P2-5）。
+    pub async fn connect_legacy_mcp(
+        &self,
+        server: Arc<McpServer>,
+        cancel: CancellationToken,
+    ) -> std::result::Result<Vec<String>, McpError> {
+        let gen = self.legacy_mcp_generation();
+        self.connect_legacy_mcp_in_gen(server, gen, cancel).await
+    }
+
+    /// 在指定热重载代际内连接单个兼容 `[mcp.*]` 插件并原子发布其工具到 `PluginRegistry` + `UndoTable`。
+    pub async fn connect_legacy_mcp_in_gen(
+        &self,
+        server: Arc<McpServer>,
+        gen: u64,
+        cancel: CancellationToken,
+    ) -> std::result::Result<Vec<String>, McpError> {
+        if cancel.is_cancelled() {
+            return Err(McpError("服务正在关闭".into()));
+        }
+        let server_name = server.name().to_string();
+        let plugin_name = {
+            let mut state = self.inner.legacy_mcp.lock().unwrap();
+            if state.generation != gen {
+                return Err(McpError("MCP 配置已热重载，取消旧连接".into()));
+            }
+            if state.entries.iter().any(|e| e.info.name == server_name) {
+                return Err(McpError(format!(
+                    "已经有一个叫「{server_name}」的 MCP 服务了"
+                )));
+            }
+            let mut pname = legacy_mcp_plugin_name(&server_name);
+            let mut suffix = 2u32;
+            while state.entries.iter().any(|e| e.plugin_name == pname) {
+                pname = legacy_mcp_plugin_name(&format!("{server_name}#{suffix}"));
+                suffix += 1;
+            }
+            state.entries.push(LegacyMcpEntry {
+                plugin_name: pname.clone(),
+                server: server.clone(),
+                info: McpServerInfo {
+                    name: server_name.clone(),
+                    state: McpState::Connecting,
+                    tools: vec![],
+                    error: None,
+                },
+                undo: UndoTable::default(),
+            });
+            pname
+        };
+
+        let connected = tokio::select! {
+            connected = server.connect() => connected,
+            _ = cancel.cancelled() => Err(McpError("服务正在关闭".into())),
+        };
+
+        match connected {
+            Ok(infos) => {
+                let tools_to_add = server.tools(&infos);
+                let published = {
+                    let mut state = self.inner.legacy_mcp.lock().unwrap();
+                    if state.generation != gen {
+                        None
+                    } else if let Some(entry) = state
+                        .entries
+                        .iter_mut()
+                        .find(|e| Arc::ptr_eq(&e.server, &server))
+                    {
+                        let mut added = Vec::new();
+                        let mut seen_names = BTreeSet::new();
+                        for tool in tools_to_add {
+                            let full_name = tool.name().to_string();
+                            let remote = tool.remote_name().to_string();
+                            if seen_names.insert(full_name) {
+                                self.inner.registry.register_tool(
+                                    &entry.plugin_name,
+                                    Arc::new(tool),
+                                    &mut entry.undo,
+                                );
+                                added.push(remote);
+                            }
+                        }
+                        entry.info.state = McpState::Ready;
+                        entry.info.tools = added.clone();
+                        entry.info.error = None;
+                        Some((entry.live_plugin_status(), added))
+                    } else {
+                        None
+                    }
+                };
+                match published {
+                    Some((st, added)) => {
+                        self.set_status(st);
+                        tracing::info!(
+                            plugin = %plugin_name,
+                            "MCP 服务「{server_name}」已作为插件就绪，{} 个工具",
+                            added.len()
+                        );
+                        Ok(added)
+                    }
+                    None => {
+                        server.retire().await;
+                        Err(McpError("MCP 配置已热重载，丢弃旧连接".into()))
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    plugin = %plugin_name,
+                    "MCP 服务「{server_name}」没连上：{error}"
+                );
+                server.retire().await;
+                let failed_status = {
+                    let mut state = self.inner.legacy_mcp.lock().unwrap();
+                    state
+                        .entries
+                        .iter_mut()
+                        .find(|e| Arc::ptr_eq(&e.server, &server))
+                        .map(|entry| {
+                            entry.info.state = McpState::Failed;
+                            entry.info.error = Some(error.0.clone());
+                            entry.live_plugin_status()
+                        })
+                };
+                if let Some(st) = failed_status {
+                    self.set_status(st);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// 返回所有生效 MCP 服务的连接规格（合并老配置 `[mcp.*]` 规格与已启用的标准 v1.0 `[provides.tools]` 插件规格），
+    /// 供外部 CLI Harness（Claude Code / Codex / ACP）统一透传。
+    pub fn mcp_specs(&self) -> Vec<McpSpec> {
+        let mut out = self.inner.legacy_mcp.lock().unwrap().specs.clone();
+        let mut seen: BTreeSet<String> = out.iter().map(|s| s.name.clone()).collect();
+        let running = self.inner.running.lock().unwrap();
+        for entry in running.values() {
+            for mcp in &entry.mcp_servers {
+                if seen.insert(mcp.spec.name.clone()) {
+                    out.push(mcp.spec.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// 返回所有已登记 MCP 服务的实时状态列表（老配置 `[mcp.*]` 兼容插件 + 已启用的标准 v1.0 `[provides.tools]` 插件）。
+    pub fn mcp_infos(&self) -> Vec<McpServerInfo> {
+        let mut out: Vec<McpServerInfo> = {
+            let state = self.inner.legacy_mcp.lock().unwrap();
+            state
+                .entries
+                .iter()
+                .map(LegacyMcpEntry::live_info)
+                .collect()
+        };
+        let running = self.inner.running.lock().unwrap();
+        for (name, entry) in running.iter() {
+            for mcp in &entry.mcp_servers {
+                let problem = mcp.server.problem();
+                let (state, error) = match problem {
+                    Some(err) => (McpState::Failed, Some(err)),
+                    None => (McpState::Ready, None),
+                };
+                out.push(McpServerInfo {
+                    name: name.clone(),
+                    state,
+                    tools: mcp.tools.clone(),
+                    error,
+                });
+            }
+        }
+        out
+    }
+
     /// 停用插件：按 LIFO 倒序执行撤销表（彻底撤销该插件注册的钩子、观察器、工具、卡片和数据资产），
     /// 并优雅关闭其子进程（`shutdown` → `exit` → 回收进程树）。
     pub async fn disable(&self, name: &str) -> Result<()> {
@@ -1198,6 +1830,51 @@ impl PluginHost {
             }
             return Ok(());
         }
+        if name == MY_SKILLS_PLUGIN_NAME {
+            let had_skills = {
+                let mut slot = self.inner.legacy_skills.lock().unwrap();
+                if let Some(mut old) = slot.take() {
+                    old.undo.unwind(&self.inner.registry);
+                    true
+                } else {
+                    false
+                }
+            };
+            if had_skills {
+                self.set_status(PluginStatus {
+                    name: MY_SKILLS_PLUGIN_NAME.into(),
+                    version: MY_SKILLS_VERSION.into(),
+                    state: PluginState::Disabled,
+                    capabilities: vec![],
+                    detail: "已停用".into(),
+                });
+            }
+            return Ok(());
+        }
+        if name.starts_with(LEGACY_MCP_PLUGIN_PREFIX) {
+            let removed = {
+                let mut state = self.inner.legacy_mcp.lock().unwrap();
+                if let Some(pos) = state.entries.iter().position(|e| e.plugin_name == name) {
+                    let mut entry = state.entries.remove(pos);
+                    entry.undo.unwind(&self.inner.registry);
+                    state.specs.retain(|s| s.name != entry.info.name);
+                    Some(entry.server)
+                } else {
+                    None
+                }
+            };
+            if let Some(server) = removed {
+                server.retire().await;
+                self.set_status(PluginStatus {
+                    name: name.to_string(),
+                    version: LEGACY_MCP_VERSION.into(),
+                    state: PluginState::Disabled,
+                    capabilities: vec![],
+                    detail: "已停用".into(),
+                });
+            }
+            return Ok(());
+        }
         // 停用前立即终止监督重试任务并清除期望状态，防止退避定时器复活已停用插件。
         self.reset_supervisor(name);
         let removed = {
@@ -1216,6 +1893,12 @@ impl PluginHost {
             }
             for proc in &entry.unique_processes {
                 proc.shutdown().await;
+            }
+            for mcp in &entry.mcp_servers {
+                mcp.server.retire().await;
+            }
+            if let Some(rt_dir) = &entry.runtime_dir {
+                let _ = std::fs::remove_dir_all(rt_dir);
             }
             Some(entry.version)
         } else {
@@ -1261,9 +1944,9 @@ impl PluginHost {
                 "非法插件名称「{name}」"
             )));
         }
-        if name == LEGACY_HOOKS_PLUGIN_NAME {
+        if is_reserved_builtin_plugin(name) {
             return Err(PluginError::Conflict(format!(
-                "内置兼容插件「{LEGACY_HOOKS_PLUGIN_NAME}」由 config.toml [[hooks]] 管理，不可直接卸载"
+                "内置兼容插件「{name}」由核心配置自动管理，不可直接卸载"
             )));
         }
         self.disable_inner(name, false).await?;
@@ -1305,6 +1988,19 @@ impl PluginHost {
     pub async fn shutdown_all(&self) {
         let _guard = self.inner.lifecycle_lock.lock().await;
         let _ = self.disable_inner(LEGACY_HOOKS_PLUGIN_NAME, false).await;
+        let _ = self.disable_inner(MY_SKILLS_PLUGIN_NAME, false).await;
+        let legacy_mcp_names: Vec<String> = self
+            .inner
+            .legacy_mcp
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.plugin_name.clone())
+            .collect();
+        for name in legacy_mcp_names {
+            let _ = self.disable_inner(&name, false).await;
+        }
         let mut names: BTreeSet<String> =
             self.inner.running.lock().unwrap().keys().cloned().collect();
         names.extend(self.inner.supervisors.lock().unwrap().keys().cloned());
@@ -1740,6 +2436,9 @@ impl HostCallbacks for HostCallbackBridge {
             }
             entry.undo.lock().unwrap().unwind(&self.inner.registry);
             let procs = entry.unique_processes;
+            let mcps: Vec<Arc<McpServer>> =
+                entry.mcp_servers.into_iter().map(|m| m.server).collect();
+            let runtime_dir = entry.runtime_dir;
             let (tx, rx) = watch::channel(false);
             {
                 let mut sups = self.inner.supervisors.lock().unwrap();
@@ -1751,6 +2450,12 @@ impl HostCallbacks for HostCallbackBridge {
             tokio::spawn(async move {
                 for proc in &procs {
                     proc.shutdown().await;
+                }
+                for server in &mcps {
+                    server.retire().await;
+                }
+                if let Some(rt_dir) = &runtime_dir {
+                    let _ = std::fs::remove_dir_all(rt_dir);
                 }
                 let _ = tx.send(true);
             });
@@ -1835,4 +2540,145 @@ fn schedule_failure_recovery(
         .unwrap()
         .insert(status.name.clone(), status.clone());
     let _ = inner.events.send(status);
+}
+
+/// 校验并解析插件清单中纯数据资产路径（`skills`/`prompts`/`strategies`），确保：
+/// 1. 为合法插件相对路径（无 `..`、无绝对路径、无盘符）；
+/// 2. 沿途每一级目录及目标本身均不是符号链接；
+/// 3. 目标存在时其规范化真实路径严格落在插件安装包根目录以内。
+fn resolve_contained_asset_path(plugin_dir_abs: &Path, rel: &str) -> Result<PathBuf> {
+    if !is_safe_plugin_rel_path(rel) {
+        return Err(PluginError::InvalidManifest(format!(
+            "纯数据资产路径「{rel}」越出插件包目录"
+        )));
+    }
+    let candidate = plugin_dir_abs.join(rel);
+    if !is_path_strictly_contained_without_symlinks(plugin_dir_abs, &candidate) {
+        return Err(PluginError::InvalidManifest(format!(
+            "纯数据资产路径「{rel}」包含符号链接或越出插件包根目录"
+        )));
+    }
+    Ok(candidate)
+}
+
+/// 检查 `target` 是否在无符号链接跳出的前提下严格位于 `root` 内。
+fn is_path_strictly_contained_without_symlinks(root: &Path, target: &Path) -> bool {
+    let Ok(root_canon) = root.canonicalize() else {
+        return false;
+    };
+    let Ok(rel) = target
+        .strip_prefix(&root_canon)
+        .or_else(|_| target.strip_prefix(root))
+    else {
+        return false;
+    };
+    let mut cur = root_canon.clone();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(part) => {
+                cur.push(part);
+                if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                    if meta.file_type().is_symlink() {
+                        return false;
+                    }
+                }
+            }
+            std::path::Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    if cur.exists() {
+        let Ok(cur_canon) = cur.canonicalize() else {
+            return false;
+        };
+        cur_canon.starts_with(&root_canon)
+    } else {
+        cur.starts_with(&root_canon)
+    }
+}
+
+/// 校验远程 HTTP MCP 端点 URL 是否满足清单 `[permissions].network` 声明（总纲 §5.8）：
+/// 复用与 `sa-tools::mcp::http` 完全一致的 `parse_http_mcp_url`（WHATWG `reqwest::Url`），
+/// 返回规范化后的 URL 字符串，杜绝权限校验与实际请求目标之间的解析差异。
+fn validate_url_against_network_permission(
+    raw_url: &str,
+    perm: &NetworkPermission,
+) -> std::result::Result<String, String> {
+    let (canonical_url, host) = sa_tools::mcp::parse_http_mcp_url(raw_url).map_err(|e| e.0)?;
+    match perm {
+        NetworkPermission::Flag(false) => Err(format!(
+            "插件未声明 network 权限（network = false），禁止连接远程 MCP 地址「{raw_url}」"
+        )),
+        NetworkPermission::Flag(true) => Ok(canonical_url),
+        NetworkPermission::Domains(domains) => {
+            let allowed = domains.iter().any(|entry| {
+                let d = entry.trim().trim_end_matches('.').to_ascii_lowercase();
+                if d.is_empty() {
+                    return false;
+                }
+                if let Some(suffix) = d.strip_prefix("*.") {
+                    !suffix.is_empty() && (host == suffix || host.ends_with(&format!(".{suffix}")))
+                } else {
+                    host == d
+                }
+            });
+            if allowed {
+                Ok(canonical_url)
+            } else {
+                Err(format!(
+                    "远程 MCP 主机「{host}」不在插件 permissions.network 允许域名列表中"
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_permission_gates_http_mcp_urls() {
+        assert!(validate_url_against_network_permission(
+            "https://api.github.com/mcp",
+            &NetworkPermission::Flag(false)
+        )
+        .is_err());
+        assert!(validate_url_against_network_permission(
+            "https://api.github.com/mcp",
+            &NetworkPermission::Flag(true)
+        )
+        .is_ok());
+        let domains =
+            NetworkPermission::Domains(vec!["api.github.com".into(), "*.internal.example".into()]);
+        assert!(validate_url_against_network_permission(
+            "https://API.GITHUB.COM:8443/mcp",
+            &domains
+        )
+        .is_ok());
+        assert!(validate_url_against_network_permission(
+            "https://mcp.internal.example/rpc",
+            &domains
+        )
+        .is_ok());
+        assert!(
+            validate_url_against_network_permission("https://evil.example.org/mcp", &domains)
+                .is_err()
+        );
+        assert!(validate_url_against_network_permission(
+            "file:///etc/passwd",
+            &NetworkPermission::Flag(true)
+        )
+        .is_err());
+        assert!(validate_url_against_network_permission(
+            "https://api.github.com@evil.example.org/mcp",
+            &domains
+        )
+        .is_err());
+        assert!(validate_url_against_network_permission(
+            "https://evil.example.org\\@api.github.com/mcp",
+            &domains
+        )
+        .is_err());
+    }
 }

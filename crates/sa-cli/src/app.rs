@@ -161,6 +161,18 @@ impl App {
 }
 
 impl App {
+    /// 加载 `plugins.lock` 中所有已启用的插件（钩子、工具、技能等）；单个插件失败不影响核心启动。
+    /// 所有会触发 Bot 轮次或任务执行的入口（`sa serve`、`sa chat`、`sa task add/resume/reject`）统一调用此方法。
+    pub async fn load_plugins(&self) -> Vec<sa_plugin::PluginStatus> {
+        match self.orchestrator.plugin_host().load().await {
+            Ok(statuses) => statuses,
+            Err(error) => {
+                tracing::warn!("加载 plugins.lock 失败（忽略继续启动）：{error}");
+                vec![]
+            }
+        }
+    }
+
     /// 配置里启用着的 MCP 服务。它们在工作目录里启动。
     pub fn mcp_specs(&self) -> Vec<sa_tools::mcp::McpSpec> {
         let env = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
@@ -341,5 +353,63 @@ mod tests {
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("工作目录"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn load_plugins_exposes_enabled_skill_plugin_to_terminal_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+
+        // 先往同一数据目录安装并启用一个纯数据技能插件（写入 plugins.lock）。
+        let pkg_src = dir.path().join("pkg-cli-skills");
+        std::fs::create_dir_all(pkg_src.join("skills/deploy")).unwrap();
+        std::fs::write(
+            pkg_src.join("myriad-plugin.toml"),
+            r#"[plugin]
+name = "cli-skills"
+version = "1.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+skills = "skills/"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_src.join("skills/deploy/SKILL.md"),
+            "---\nname: 终端部署\ndescription: CLI 入口也必须可见的插件技能\n---\n执行部署。\n",
+        )
+        .unwrap();
+
+        {
+            let app1 = open(&data, &work).unwrap();
+            app1.orchestrator
+                .plugin_host()
+                .install_dir(&pkg_src)
+                .await
+                .unwrap();
+            app1.orchestrator
+                .plugin_host()
+                .enable("cli-skills", Some("1.0.0"))
+                .await
+                .unwrap();
+            app1.orchestrator.shutdown().await;
+        }
+
+        // 模拟 `sa chat` / `sa task` 重新打开 App 并调用共享的 `app.load_plugins().await`。
+        let app2 = open(&data, &work).unwrap();
+        let statuses = app2.load_plugins().await;
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].state, sa_plugin::PluginState::Running);
+        let skills = app2.orchestrator.extensions().skills;
+        assert!(
+            skills.iter().any(|s| s.name == "终端部署"),
+            "终端入口加载插件后应能看到已启用的技能插件：{skills:?}"
+        );
+        app2.orchestrator.shutdown().await;
     }
 }

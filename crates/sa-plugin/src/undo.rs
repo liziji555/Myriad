@@ -118,7 +118,7 @@ impl PluginRegistry {
 
     fn alloc_id(inner: &mut RegistryInner, prefix: &str) -> String {
         inner.next_seq += 1;
-        format!("{prefix}_{}", inner.next_seq)
+        format!("{prefix}_{:020}", inner.next_seq)
     }
 
     pub fn register_hook(
@@ -280,14 +280,21 @@ impl PluginRegistry {
             .collect()
     }
 
+    /// 返回全部已注册工具：与 `PluginHost::mcp_specs()` 保持一致的冲突优先级——
+    /// 老配置 `[mcp.*]` 兼容插件优先于标准 v1.0 插件，同类内严格保持注册先后顺序。
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        self.inner
-            .read()
-            .unwrap()
-            .tools
-            .values()
-            .map(|(_, tool)| tool.clone())
-            .collect()
+        let g = self.inner.read().unwrap();
+        let mut legacy = Vec::new();
+        let mut standard = Vec::new();
+        for (plugin_name, tool) in g.tools.values() {
+            if plugin_name.starts_with(crate::legacy_mcp::LEGACY_MCP_PLUGIN_PREFIX) {
+                legacy.push(tool.clone());
+            } else {
+                standard.push(tool.clone());
+            }
+        }
+        legacy.extend(standard);
+        legacy
     }
 
     pub fn cards(&self) -> Vec<RegisteredCard> {
