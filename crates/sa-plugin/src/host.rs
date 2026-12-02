@@ -862,6 +862,35 @@ impl PluginHost {
         self.enable_inner(name, version, None, true).await
     }
 
+    /// 重新启用被停用的内置纯数据插件 `my-skills`（保留 `PluginHost::enable` 对保留名称的独占拒绝约束，
+    /// 供插件管理接口 `/api/plugins/my-skills/enable` 恢复使用）。
+    pub async fn restore_builtin(&self, name: &str, version: Option<&str>) -> Result<PluginStatus> {
+        let _guard = self.inner.lifecycle_lock.lock().await;
+        if name != MY_SKILLS_PLUGIN_NAME {
+            return Err(PluginError::Conflict(format!(
+                "内置兼容插件「{name}」由 config.toml 自动管理，请在「技能和 MCP」页通过热重载恢复"
+            )));
+        }
+        if let Some(requested) = version {
+            if requested != MY_SKILLS_VERSION {
+                return Err(PluginError::NotFound(format!(
+                    "内置插件「{name}」没有版本 {requested}"
+                )));
+            }
+        }
+        let dir = self.inner.legacy_skills_dir.lock().unwrap().clone();
+        let Some(dir) = dir else {
+            return Err(PluginError::NotFound(format!(
+                "内置插件「{name}」尚未初始化技能目录"
+            )));
+        };
+        self.register_my_skills(dir);
+        self.status()
+            .into_iter()
+            .find(|s| s.name == MY_SKILLS_PLUGIN_NAME)
+            .ok_or_else(|| PluginError::NotFound(name.to_string()))
+    }
+
     /// 手动重启已安装插件（重置熔断器与退避计数，供操作者从熔断状态恢复，总纲 §5.7）。
     pub async fn restart(&self, name: &str) -> Result<PluginStatus> {
         let _guard = self.inner.lifecycle_lock.lock().await;
@@ -890,27 +919,6 @@ impl PluginHost {
             return Err(PluginError::InvalidManifest(format!(
                 "非法插件名称「{name}」"
             )));
-        }
-        if name == MY_SKILLS_PLUGIN_NAME && override_locked.is_none() {
-            if let Some(requested) = version {
-                if requested != MY_SKILLS_VERSION {
-                    return Err(PluginError::NotFound(format!(
-                        "内置插件「{name}」没有版本 {requested}"
-                    )));
-                }
-            }
-            let dir = self.inner.legacy_skills_dir.lock().unwrap().clone();
-            let Some(dir) = dir else {
-                return Err(PluginError::NotFound(format!(
-                    "内置插件「{name}」尚未初始化技能目录"
-                )));
-            };
-            self.register_my_skills(dir);
-            return self
-                .status()
-                .into_iter()
-                .find(|s| s.name == MY_SKILLS_PLUGIN_NAME)
-                .ok_or_else(|| PluginError::NotFound(name.to_string()));
         }
         if is_reserved_builtin_plugin(name) {
             return Err(PluginError::Conflict(format!(

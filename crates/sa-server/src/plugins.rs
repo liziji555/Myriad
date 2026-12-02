@@ -84,7 +84,11 @@ pub async fn enable_plugin(
 ) -> Result<Json<PluginSummary>, AppError> {
     let version = body.and_then(|Json(b)| b.version);
     let host = state.orchestrator.plugin_host();
-    let st = host.enable(&name, version.as_deref()).await?;
+    let st = if sa_plugin::is_reserved_builtin_plugin(&name) {
+        host.restore_builtin(&name, version.as_deref()).await?
+    } else {
+        host.enable(&name, version.as_deref()).await?
+    };
     state.orchestrator.evict_harness_pools();
     let summary = fetch_summary(&state, &name, &st).await?;
     audit_and_emit(
