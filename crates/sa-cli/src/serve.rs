@@ -91,6 +91,19 @@ pub fn serve_until(
             let workdir = format!("工作目录：{}", app.workdir);
             app.engine
                 .audit(Audit::system("server.started", summary).detail(workdir));
+            // 先加载并完成已启用插件的握手，再恢复房间/任务与后台调度器，
+            // 确保重启恢复的第一轮就会经过已安装的钩子等插件（单个插件失败不影响核心启动）。
+            match app.orchestrator.plugin_host().load().await {
+                Ok(statuses) if !statuses.is_empty() => {
+                    let running = statuses
+                        .iter()
+                        .filter(|s| s.state == sa_plugin::PluginState::Running)
+                        .count();
+                    println!("已加载 {} 个插件（{} 个运行中）。", statuses.len(), running);
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!("加载 plugins.lock 失败（忽略继续启动）：{error}"),
+            }
             // 上次退出时没做完的任务接着排队。
             app.orchestrator.resume_tasks();
             // 上次退出时还没有 Bot 接的话，现在接着回应。

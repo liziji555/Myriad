@@ -101,15 +101,11 @@ impl Orchestrator {
             Some(Arc::new(sa_tools::CheckpointStore::new(dir)));
     }
 
-    /// 启用生命周期钩子（`PreToolUse` / `PostToolUse` / `Stop`）。
+    /// 启用生命周期钩子（`PreToolUse` / `PostToolUse` / `Stop`）：
+    /// 按 P2-4 归位规则自动作为兼容内置插件 `legacy-config-hooks` 登记到 `PluginHost`。
     pub fn use_hooks(&self, rules: Vec<sa_tools::HookRule>) {
-        if rules.is_empty() {
-            *self.shared.hooks.lock().unwrap() = None;
-        } else {
-            let workdir = self.shared.settings.fence.root().to_path_buf();
-            *self.shared.hooks.lock().unwrap() =
-                Some(Arc::new(sa_tools::HookRunner::new(rules, workdir)));
-        }
+        let workdir = self.shared.settings.fence.root().to_path_buf();
+        self.shared.plugins.register_legacy_hooks(rules, workdir);
     }
 
     /// 设置回复因 `MaxTokens` 截断时的自动续写次数上限。

@@ -437,10 +437,67 @@ impl Tool for PlanUpdateTool {
             crate::work::notify_plan_updated(&self.shared);
         }
 
+        let mut hook_suffix = String::new();
+        if !self
+            .shared
+            .plugins
+            .registry()
+            .hooks_for_event(sa_protocol::plugin::HookEvent::PlanUpdated)
+            .is_empty()
+        {
+            let params = sa_protocol::plugin::HookRunParams {
+                event: sa_protocol::plugin::HookEvent::PlanUpdated,
+                room: Some(self.room_id.to_string()),
+                bot: None,
+                task: Some(task_id.to_string()),
+                node: None,
+                tool: Some("plan_update".into()),
+                input: None,
+                output: Some(serde_json::json!({
+                    "revision": plan.revision,
+                    "steps": plan.steps.len(),
+                })),
+            };
+            match self
+                .shared
+                .plugins
+                .run_hooks(params, ctx.cancel.clone())
+                .await
+            {
+                Ok(hook_res) => {
+                    let msg = hook_res
+                        .message
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    match hook_res.decision {
+                        sa_protocol::plugin::HookDecision::Allow
+                        | sa_protocol::plugin::HookDecision::Other => {}
+                        sa_protocol::plugin::HookDecision::Annotate => {
+                            if let Some(note) = msg {
+                                hook_suffix = format!("\n\n[plan_updated 钩子附注] {note}");
+                            }
+                        }
+                        sa_protocol::plugin::HookDecision::Block => {
+                            let reason = msg.unwrap_or("钩子要求继续完善或调整计划");
+                            hook_suffix = format!(
+                                "\n\n[plan_updated 钩子要求继续] {reason}（计划第 {} 版已落盘，请根据上述要求继续补充或调整后再推进。）",
+                                plan.revision
+                            );
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(task = %task_id, "plan_updated 钩子出错（放行主流程）：{err}");
+                }
+            }
+        }
+
         Ok(format!(
-            "计划已落盘（第 {} 版）。\n{}",
+            "计划已落盘（第 {} 版）。\n{}{}",
             plan.revision,
-            format_plan_brief(&plan)
+            format_plan_brief(&plan),
+            hook_suffix
         ))
     }
 }

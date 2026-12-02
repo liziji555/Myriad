@@ -5,6 +5,7 @@
 //! 宿主不向插件暴露任何核心内部对象，插件仅通过 `sa_protocol::plugin` 协议边界通信。
 
 pub mod host;
+pub mod legacy_hooks;
 pub mod manifest;
 pub mod resource;
 pub mod supervisor;
@@ -12,6 +13,7 @@ pub mod transport;
 pub mod undo;
 
 pub use host::{HostConfig, PluginHost, PluginState, PluginStatus};
+pub use legacy_hooks::{PluginHookBackend, LEGACY_HOOKS_PLUGIN_NAME, LEGACY_HOOKS_VERSION};
 pub use manifest::{
     hash_directory, load_lock, load_manifest, save_lock, LOCK_FILENAME, MANIFEST_FILENAME,
 };

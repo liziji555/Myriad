@@ -54,7 +54,9 @@ pub use plans::{
     format_plan_brief, next_plan_steps, step_status_label, validate_plan_revision, PlanStepPatch,
     MAX_PLAN_REASON_CHARS, MAX_PLAN_STEPS, MAX_STEP_ID_CHARS, MAX_STEP_TEXT_CHARS,
 };
-pub use result_card::{extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY};
+pub use result_card::{
+    extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY, NODE_END_VETO_PREFIX,
+};
 pub use routines::{
     RoutinePatch, MAX_ROOM_ROUTINES, MAX_ROUTINE_FAILURES, MAX_ROUTINE_TITLE_CHARS,
 };

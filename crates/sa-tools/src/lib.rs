@@ -32,7 +32,7 @@ pub use edit::EditTool;
 pub use fence::Fence;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
-pub use hooks::{HookEvent, HookOutcome, HookRule, HookRunner};
+pub use hooks::{HookBackend, HookEvent, HookInvocationContext, HookOutcome, HookRule, HookRunner};
 pub use list_dir::ListDirTool;
 pub use memory::{MemoryListTool, MemoryReadTool, MemoryStore, MemoryWriteTool};
 pub use multi_edit::MultiEditTool;

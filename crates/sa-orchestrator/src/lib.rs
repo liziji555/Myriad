@@ -183,8 +183,8 @@ pub(crate) struct Shared {
     pub memory: Mutex<Option<Arc<sa_tools::MemoryStore>>>,
     /// 对话轮次级文件检查点存储（支持内置 Bot 改动回滚）。
     pub checkpoints: Mutex<Option<Arc<sa_tools::CheckpointStore>>>,
-    /// 生命周期钩子（PreToolUse / PostToolUse / Stop）。
-    pub hooks: Mutex<Option<Arc<sa_tools::HookRunner>>>,
+    /// 插件宿主（统一管理标准 v1.0 钩子插件与 `[[hooks]]` 兼容适配器，Layer 5 → Layer 4）。
+    pub plugins: Arc<sa_plugin::PluginHost>,
     /// 后台长耗时命令管理器（服务关闭时统一清理进程树）。
     pub bg_shell: Arc<sa_tools::BgShellManager>,
     /// 持久 ACP 会话池（保持同工位 ACP 进程常驻，服务关闭或工位重置时自动回收）。
@@ -292,6 +292,15 @@ impl Orchestrator {
                 limit: Some(1),
             })
             .map_or(true, |open| !open.is_empty());
+        let plugins_dir = settings
+            .sessions_dir
+            .parent()
+            .map(|d| d.join("plugins"))
+            .unwrap_or_else(|| settings.work_dir.join("plugins"));
+        let plugins = Arc::new(sa_plugin::PluginHost::new(
+            plugins_dir,
+            sa_plugin::HostConfig::default(),
+        ));
         Self {
             shared: Arc::new(Shared {
                 rooms: Mutex::new(HashMap::new()),
@@ -316,7 +325,7 @@ impl Orchestrator {
                 context: desks::ContextCache::default(),
                 memory: Mutex::default(),
                 checkpoints: Mutex::default(),
-                hooks: Mutex::default(),
+                plugins,
                 bg_shell: sa_tools::BgShellManager::new(),
                 acp_pool: harness::AcpPool::default(),
                 codex_pool: codex_app_server::CodexPool::default(),
@@ -326,6 +335,11 @@ impl Orchestrator {
                 master_auto_retry: std::sync::atomic::AtomicBool::new(true),
             }),
         }
+    }
+
+    /// 返回编排层持有的插件宿主句柄（用于加载 `plugins.lock`、安装/启停插件与查询状态）。
+    pub fn plugin_host(&self) -> &Arc<sa_plugin::PluginHost> {
+        &self.shared.plugins
     }
 
     /// 开关「节点客观失败后的主控自动重试 / 说明卡回路」（默认开启；单轮手动续跑测试可按需关闭）。
@@ -532,6 +546,7 @@ impl Orchestrator {
         self.shared.codex_pool.evict_all();
         self.shared.claude_pool.evict_all();
         self.shared.bg_shell.kill_all();
+        self.shared.plugins.shutdown_all().await;
         extensions::shutdown(&self.shared).await;
     }
 

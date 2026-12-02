@@ -22,6 +22,7 @@ sa-adapters.workspace = true
 sa-engine.workspace = true
 sa-llm.workspace = true
 sa-orchestrator.workspace = true
+sa-plugin.workspace = true
 sa-protocol.workspace = true
 sa-server.workspace = true
 sa-store.workspace = true
