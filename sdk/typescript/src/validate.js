@@ -58,14 +58,17 @@ export function assertMatchesRule(ruleName, value, errorCode = ERROR_CODES.INVAL
     throw new PluginRpcError(errorCode, `${ruleName} must be an object`);
   }
   for (const req of rule.required) {
-    if (value[req] === undefined || value[req] === null) {
+    if (!Object.prototype.hasOwnProperty.call(value, req) || value[req] === undefined) {
       throw new PluginRpcError(errorCode, `${ruleName} missing required field '${req}'`);
     }
   }
   for (const [key, propRule] of Object.entries(rule.properties)) {
     const propVal = value[key];
-    if (propVal === undefined || propVal === null) {
-      if (propVal === null && !propRule.nullable && rule.required.includes(key)) {
+    if (propVal === undefined) {
+      continue;
+    }
+    if (propVal === null) {
+      if (!propRule.nullable) {
         throw new PluginRpcError(errorCode, `${ruleName}.${key} cannot be null`);
       }
       continue;

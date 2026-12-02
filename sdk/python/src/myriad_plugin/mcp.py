@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional, TextIO
 
 from ._generated import ERROR_CODES
-from .runtime import _RpcPeer
+from .runtime import _RpcPeer, resolve_protocol_streams
 
 
 @dataclass
@@ -54,12 +54,8 @@ class McpServer:
         stdout: Optional[TextIO] = None,
         stderr: Optional[TextIO] = None,
     ) -> None:
-        peer = _RpcPeer(
-            self.name,
-            stdin or sys.stdin,
-            stdout or sys.stdout,
-            stderr or sys.stderr,
-        )
+        in_stream, out_stream, err_stream = resolve_protocol_streams(stdin, stdout, stderr)
+        peer = _RpcPeer(self.name, in_stream, out_stream, err_stream)
 
         for raw in peer.stdin:
             line = raw.strip()

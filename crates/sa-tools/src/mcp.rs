@@ -124,6 +124,8 @@ pub struct Pipe {
     pub writer: Writer,
     /// 线那头的东西（进程）。线断开时一起丢掉。
     pub keep: Option<Box<dyn Send>>,
+    /// 若为通过 `Tree::spawn` 拉起的子进程，保留 `Tree` 以便停用/卸载时等待进程彻底释放文件句柄。
+    process_tree: Option<Tree>,
     /// 若为本地子进程传输，记录根进程 PID（供插件宿主资源巡检追踪，重连后自动更新）。
     pub pid: Option<u32>,
     /// 服务打到标准错误的最后一段。
@@ -139,6 +141,7 @@ impl Pipe {
             reader: Box::new(reader),
             writer: Box::new(writer),
             keep: None,
+            process_tree: None,
             pid: None,
             stderr: Arc::default(),
         }
@@ -161,6 +164,7 @@ struct Connection {
     pid: Option<u32>,
     reader: tokio::task::JoinHandle<()>,
     _keep: Mutex<Option<Box<dyn Send>>>,
+    process_tree: tokio::sync::Mutex<Option<Tree>>,
 }
 
 impl Drop for Connection {
@@ -189,6 +193,7 @@ impl Connection {
             pid: pipe.pid,
             reader,
             _keep: Mutex::new(pipe.keep),
+            process_tree: tokio::sync::Mutex::new(pipe.process_tree),
         }
     }
 
@@ -196,11 +201,20 @@ impl Connection {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// 立即强杀底层进程树并唤醒全部在途请求，不受调用方仍持有的 `Arc<Connection>` 延长生命周期影响。
-    fn force_kill(&self) {
+    /// 退役时关闭管道、终止进程树并等待进程退出，确保 Windows 等平台在随后删除目录时不再被句柄占用。
+    async fn retire_and_wait(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.reader.abort();
+        if let Ok(mut writer) =
+            tokio::time::timeout(Duration::from_millis(200), self.writer.lock()).await
+        {
+            let _ = writer.shutdown().await;
+        }
         let _ = self._keep.lock().unwrap().take();
+        if let Some(mut tree) = self.process_tree.lock().await.take() {
+            tree.kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), tree.wait()).await;
+        }
         let drained: Vec<_> = self.waiting.lock().unwrap().drain().collect();
         for (_, tx) in drained {
             let _ = tx.send(Err("MCP 服务已因超限或停用被强制终止。".into()));
@@ -621,7 +635,7 @@ impl McpServer {
         self.current_pid.store(0, Ordering::SeqCst);
         let old = self.conn.lock().await.take();
         if let Some(conn) = old {
-            conn.force_kill();
+            conn.retire_and_wait().await;
         }
     }
 
@@ -780,8 +794,8 @@ fn spawn_pipe(spec: &McpSpec) -> Result<Pipe, McpError> {
         return Ok(Pipe {
             reader: Box::new(stdout),
             writer: Box::new(stdin),
-            // 先丢守卫（杀进程树），再丢进程本身。
-            keep: Some(Box::new(child)),
+            keep: None,
+            process_tree: Some(child),
             pid,
             stderr,
         });

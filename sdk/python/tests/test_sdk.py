@@ -11,7 +11,15 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from myriad_plugin import ERROR_CODES, METHODS, McpServer, PluginRpcError, PluginServer
+from myriad_plugin import (
+    ERROR_CODES,
+    METHODS,
+    McpServer,
+    PluginRpcError,
+    PluginServer,
+    assert_matches_rule,
+)
+from myriad_plugin.runtime import resolve_protocol_streams
 
 
 class _Harness:
@@ -149,6 +157,122 @@ class PythonSdkTests(unittest.TestCase):
                 }
             )
             self.assertEqual(h.recv()["result"]["content"][0]["text"], "py:world")
+        finally:
+            h.close()
+
+    def test_validate_allows_nullable_data_null_and_rejects_nonnullable_null(self) -> None:
+        assert_matches_rule("CardUpdateParams", {"card": "c_1", "data": None})
+        assert_matches_rule("CardShowParams", {"kind": "markdown", "title": "Empty", "data": None})
+        with self.assertRaises(PluginRpcError) as cm:
+            assert_matches_rule("HostNotifyParams", {"message": "hi", "level": None})
+        self.assertEqual(cm.exception.code, ERROR_CODES["INVALID_PARAMS"])
+
+    def test_on_initialize_host_callback_non_blocking_and_worker_reaping(self) -> None:
+        observed_cfg = {}
+        srv = PluginServer("py-init-cb", "0.1.0")
+        srv.on_initialize(lambda _state, host: observed_cfg.update(host.get_config("greeting")["config"]))
+        srv.on_hook(["pre_tool_use"], lambda _p, _ctx: {"decision": "allow"})
+
+        h = _Harness(srv)
+        try:
+            h.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": METHODS["INITIALIZE"],
+                    "params": {
+                        "protocol": "1.0",
+                        "host": {"name": "myriad", "version": "1.2.2"},
+                        "data_dir": "/tmp/py-init",
+                    },
+                }
+            )
+            cb_req = h.recv()
+            self.assertEqual(cb_req["method"], METHODS["HOST_CONFIG_GET"])
+            h.send({"jsonrpc": "2.0", "id": cb_req["id"], "result": {"config": {"greeting": "startup-ok"}}})
+            init_resp = h.recv()
+            self.assertEqual(init_resp["id"], 1)
+            self.assertEqual(observed_cfg.get("greeting"), "startup-ok")
+
+            h.send({"jsonrpc": "2.0", "method": METHODS["INITIALIZED"], "params": {}})
+            for seq in range(2, 102):
+                h.send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": seq,
+                        "method": METHODS["HOOK_RUN"],
+                        "params": {"event": "pre_tool_use"},
+                    }
+                )
+                self.assertEqual(h.recv()["result"]["decision"], "allow")
+
+            h.send({"jsonrpc": "2.0", "id": 999, "method": METHODS["SHUTDOWN"], "params": {}})
+            self.assertIsNone(h.recv()["result"])
+        finally:
+            h.close()
+
+    def test_back_to_back_cancel_and_default_utf8_stream_reconfigure(self) -> None:
+        cp_in = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        cp_out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        cp_err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        orig_in, orig_out, orig_err = sys.stdin, sys.stdout, sys.stderr
+        try:
+            sys.stdin, sys.stdout, sys.stderr = cp_in, cp_out, cp_err
+            in_s, out_s, err_s = resolve_protocol_streams(None, None, None)
+            self.assertEqual(in_s.encoding.lower(), "utf-8")
+            self.assertEqual(out_s.encoding.lower(), "utf-8")
+            self.assertEqual(err_s.encoding.lower(), "utf-8")
+            out_s.write("中文描述 ✓\n")
+            out_s.flush()
+        finally:
+            sys.stdin, sys.stdout, sys.stderr = orig_in, orig_out, orig_err
+
+        called_when_cancelled = []
+        gate = threading.Event()
+        srv = PluginServer("py-early-cancel", "0.1.0")
+        srv.on_hook(
+            ["pre_tool_use"],
+            lambda params, ctx: (
+                called_when_cancelled.append((params, ctx.cancel_token.cancelled)),
+                gate.set(),
+                {"decision": "allow"},
+            )[-1],
+        )
+        h = _Harness(srv)
+        try:
+            h.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": METHODS["INITIALIZE"],
+                    "params": {
+                        "protocol": "1.0",
+                        "host": {"name": "myriad", "version": "1.2.2"},
+                        "data_dir": "/tmp/py-cancel",
+                    },
+                }
+            )
+            h.recv()
+            h.send({"jsonrpc": "2.0", "method": METHODS["INITIALIZED"], "params": {}})
+            # Send request and cancel back-to-back in a single write
+            h.in_w.write(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": METHODS["HOOK_RUN"],
+                        "params": {"event": "pre_tool_use"},
+                    }
+                )
+                + "\n"
+                + json.dumps({"jsonrpc": "2.0", "method": METHODS["CANCEL"], "params": {"id": 2}})
+                + "\n"
+            )
+            h.in_w.flush()
+            resp = h.recv()
+            self.assertIn(resp.get("id"), (2,))
+            if "error" in resp:
+                self.assertEqual(resp["error"]["code"], ERROR_CODES["CANCELLED"])
         finally:
             h.close()
 

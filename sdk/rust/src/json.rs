@@ -122,6 +122,7 @@ impl JsonValue {
 
     pub fn parse(input: &str) -> Result<Self, String> {
         let mut p = Parser {
+            input,
             bytes: input.as_bytes(),
             pos: 0,
         };
@@ -205,6 +206,7 @@ fn write_escaped_string(s: &str, out: &mut String) {
 }
 
 struct Parser<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -325,6 +327,22 @@ impl<'a> Parser<'a> {
         }
         let mut out = String::new();
         while self.pos < self.bytes.len() {
+            // Fast O(N) scan across unescaped UTF-8 text runs: every delimiter (`"`, `\`, `< 0x20`)
+            // is single-byte ASCII, so `run_start` and `self.pos` always sit on valid UTF-8 boundaries.
+            let run_start = self.pos;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if b == b'"' || b == b'\\' || b < 0x20 {
+                    break;
+                }
+                self.pos += 1;
+            }
+            if self.pos > run_start {
+                out.push_str(&self.input[run_start..self.pos]);
+            }
+            if self.pos >= self.bytes.len() {
+                break;
+            }
             let b = self.bytes[self.pos];
             if b == b'"' {
                 self.pos += 1;
@@ -365,17 +383,7 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
-            if b < 0x20 {
-                return Err("unescaped control character in JSON string".into());
-            }
-            let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
-            let ch = rest
-                .chars()
-                .next()
-                .ok_or_else(|| "unexpected EOF".to_string())?;
-            out.push(ch);
-            self.pos += ch.len_utf8();
+            return Err("unescaped control character in JSON string".into());
         }
         Err("unterminated JSON string".into())
     }

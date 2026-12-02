@@ -438,6 +438,12 @@ fn validate_memory_query_params(params: &MemoryQueryParams) -> Result<(), Plugin
     Ok(())
 }
 
+#[derive(Default)]
+struct ShutdownCoord {
+    active_workers: usize,
+    pending_shutdown: Option<JsonRpcId>,
+}
+
 type RouteFn =
     Arc<dyn Fn(JsonValue, &PluginContext) -> Result<JsonValue, PluginRpcError> + Send + Sync>;
 
@@ -628,10 +634,18 @@ impl PluginServer {
         let mut shutting_down = false;
         let mut init_state: Option<InitializeParams> = None;
         let routes = Arc::new(self.routes);
-        let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
+        let mut workers: HashMap<u64, std::thread::JoinHandle<()>> = HashMap::new();
+        let mut next_worker_id: u64 = 0;
+        let (done_tx, done_rx) = mpsc::channel::<u64>();
+        let shutdown_coord = Arc::new(Mutex::new(ShutdownCoord::default()));
         let mut line = String::new();
 
         loop {
+            while let Ok(done_id) = done_rx.try_recv() {
+                if let Some(handle) = workers.remove(&done_id) {
+                    let _ = handle.join();
+                }
+            }
             line.clear();
             let read = reader.read_line(&mut line)?;
             if read == 0 {
@@ -747,10 +761,18 @@ impl PluginServer {
 
             if method == methods::SHUTDOWN {
                 shutting_down = true;
-                for w in workers.drain(..) {
-                    let _ = w.join();
+                let immediate = {
+                    let mut coord = shutdown_coord.lock().unwrap();
+                    if coord.active_workers == 0 {
+                        true
+                    } else {
+                        coord.pending_shutdown = Some(req_id.clone());
+                        false
+                    }
+                };
+                if immediate {
+                    peer.send_result(&req_id, JsonValue::Null);
                 }
-                peer.send_result(&req_id, JsonValue::Null);
                 continue;
             }
 
@@ -802,26 +824,54 @@ impl PluginServer {
                 peer: peer.clone(),
                 request_id: req_id.clone(),
             };
+            next_worker_id += 1;
+            let worker_id = next_worker_id;
+            {
+                shutdown_coord.lock().unwrap().active_workers += 1;
+            }
             let peer_clone = peer.clone();
-            workers.push(std::thread::spawn(move || {
-                let res = handler(params, &ctx);
+            let done_tx_clone = done_tx.clone();
+            let coord_clone = shutdown_coord.clone();
+            let handle = std::thread::spawn(move || {
                 if token.is_cancelled() {
                     peer_clone.send_error(
                         Some(&req_id),
                         &PluginRpcError::new(error_code::CANCELLED, "request cancelled"),
                     );
                 } else {
-                    match res {
+                    match handler(params, &ctx) {
+                        Ok(_) if token.is_cancelled() => peer_clone.send_error(
+                            Some(&req_id),
+                            &PluginRpcError::new(error_code::CANCELLED, "request cancelled"),
+                        ),
+                        Err(_) if token.is_cancelled() => peer_clone.send_error(
+                            Some(&req_id),
+                            &PluginRpcError::new(error_code::CANCELLED, "request cancelled"),
+                        ),
                         Ok(val) => peer_clone.send_result(&req_id, val),
                         Err(err) => peer_clone.send_error(Some(&req_id), &err),
                     }
                 }
                 peer_clone.unregister_cancel(&req_id);
-            }));
+                let pending_shutdown_id = {
+                    let mut coord = coord_clone.lock().unwrap();
+                    coord.active_workers = coord.active_workers.saturating_sub(1);
+                    if coord.active_workers == 0 {
+                        coord.pending_shutdown.take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(sid) = pending_shutdown_id {
+                    peer_clone.send_result(&sid, JsonValue::Null);
+                }
+                let _ = done_tx_clone.send(worker_id);
+            });
+            workers.insert(worker_id, handle);
         }
 
         peer.reject_all_pending("stdin closed");
-        for w in workers {
+        for (_, w) in workers {
             let _ = w.join();
         }
         Ok(())

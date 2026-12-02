@@ -41,13 +41,16 @@ def assert_matches_rule(
 
     required: list[str] = rule["required"]
     for req in required:
-        if req not in value or value[req] is None:
+        if req not in value:
             raise PluginRpcError(error_code, f"{rule_name} missing required field '{req}'")
 
     props: dict[str, dict[str, Any]] = rule["properties"]
     for key, prop_rule in props.items():
-        if key not in value or value[key] is None:
-            if key in value and value[key] is None and not prop_rule["nullable"] and key in required:
+        if key not in value:
+            continue
+        prop_val = value[key]
+        if prop_val is None:
+            if not prop_rule["nullable"]:
                 raise PluginRpcError(error_code, f"{rule_name}.{key} cannot be null")
             continue
         prop_val = value[key]

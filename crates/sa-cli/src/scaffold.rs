@@ -216,6 +216,14 @@ pub fn prepare_dir_for_compat_test(
         return Ok((plugin_dir.to_path_buf(), None));
     };
 
+    // 安全边界：严格校验清单相对命令路径，拒绝任何 `..`、绝对根目录或盘符，防止覆盖暂存目录之外的文件。
+    let safe_rel = validate_safe_rel_bin_path(&rel_cmd)?;
+
+    // 若开发者目录里已经存在打包后的可执行文件，直接原样测它，绝不用调试构建覆盖掉已发布产物。
+    if existing_packaged_binary(plugin_dir, &safe_rel).is_some() {
+        return Ok((plugin_dir.to_path_buf(), None));
+    }
+
     let tmp = tempfile::tempdir().context("创建 Rust 插件兼容测试临时目录失败")?;
     let staged_src = tmp.path().join("staged");
     let target_dir = tmp.path().join("target");
@@ -243,10 +251,12 @@ pub fn prepare_dir_for_compat_test(
         bail!("未找到编译产物 {}", built_bin.display());
     }
 
-    let dest_rel = rel_cmd.trim_start_matches("./");
-    let mut dest_path = staged_src.join(dest_rel);
+    let mut dest_path = staged_src.join(&safe_rel);
     if !std::env::consts::EXE_SUFFIX.is_empty() && dest_path.extension().is_none() {
         dest_path.set_extension("exe");
+    }
+    if !dest_path.starts_with(&staged_src) {
+        bail!("非法插件命令路径「{rel_cmd}」超出暂存目录边界");
     }
     if let Some(parent) = dest_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -255,6 +265,43 @@ pub fn prepare_dir_for_compat_test(
         .with_context(|| format!("复制编译产物到 {} 失败", dest_path.display()))?;
 
     Ok((staged_src, Some(tmp)))
+}
+
+fn validate_safe_rel_bin_path(raw: &str) -> Result<PathBuf> {
+    let stripped = raw.trim_start_matches("./").trim_start_matches(".\\");
+    if stripped.is_empty() {
+        bail!("插件命令相对路径不能为空：「{raw}」");
+    }
+    let mut clean = PathBuf::new();
+    for comp in Path::new(stripped).components() {
+        match comp {
+            std::path::Component::Normal(part) => clean.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                bail!("插件命令路径「{raw}」包含不允许的父目录或绝对路径成分");
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        bail!("插件命令相对路径无效：「{raw}」");
+    }
+    Ok(clean)
+}
+
+fn existing_packaged_binary(plugin_dir: &Path, safe_rel: &Path) -> Option<PathBuf> {
+    let direct = plugin_dir.join(safe_rel);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    if !std::env::consts::EXE_SUFFIX.is_empty() && safe_rel.extension().is_none() {
+        let with_exe = direct.with_extension("exe");
+        if with_exe.is_file() {
+            return Some(with_exe);
+        }
+    }
+    None
 }
 
 fn primary_relative_bin(manifest: &sa_protocol::plugin::PluginManifest) -> Option<String> {

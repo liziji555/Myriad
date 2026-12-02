@@ -1250,5 +1250,69 @@ hooks = { command = ["nonexistent-myriad-binary-xyz"], events = ["pre_tool_use"]
         )
         .await
         .is_err());
+
+        // 安全边界：清单中的相对二进制路径含 `..` 时，兼容测试准备工作必须直接拒绝，禁止向暂存目录之外写入文件。
+        let escape_dir = tmp.path().join("escape-rust");
+        create_plugin_project(
+            "escape-hook",
+            PluginKind::Hook,
+            PluginLang::Rust,
+            Some(&escape_dir),
+            false,
+        )
+        .unwrap();
+        let manifest_path = escape_dir.join("myriad-plugin.toml");
+        let patched = std::fs::read_to_string(&manifest_path)
+            .unwrap()
+            .replace("./bin/", "./../../");
+        std::fs::write(&manifest_path, patched).unwrap();
+        assert!(
+            prepare_dir_for_compat_test(&escape_dir).is_err(),
+            "必须拒绝含 .. 逃逸路径的 Rust 插件清单"
+        );
+
+        // 既已打包二进制不可被调试构建绕过：bin/ 中已有可执行文件时原样测试该二进制而非重写调试版。
+        let pkg_dir = tmp.path().join("pkg-rust");
+        create_plugin_project(
+            "pkg-hook",
+            PluginKind::Hook,
+            PluginLang::Rust,
+            Some(&pkg_dir),
+            false,
+        )
+        .unwrap();
+        let pkg_target = tmp.path().join("pkg-target");
+        let build_out = std::process::Command::new("cargo")
+            .arg("build")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(pkg_dir.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&pkg_target)
+            .output()
+            .unwrap();
+        assert!(build_out.status.success());
+        let bin_name = format!("pkg-hook{}", std::env::consts::EXE_SUFFIX);
+        let pkg_bin_dir = pkg_dir.join("bin");
+        std::fs::create_dir_all(&pkg_bin_dir).unwrap();
+        std::fs::copy(
+            pkg_target.join("debug").join(&bin_name),
+            pkg_bin_dir.join(&bin_name),
+        )
+        .unwrap();
+        // 故意破坏 src/main.rs 源码：因为已打包 bin/ 存在，compat test 必须只运行打包好的二进制而不触发重编！
+        std::fs::write(pkg_dir.join("src/main.rs"), "invalid rust syntax !!!").unwrap();
+        let (prepared_dir, stage_guard) = prepare_dir_for_compat_test(&pkg_dir).unwrap();
+        assert!(stage_guard.is_none());
+        assert_eq!(prepared_dir, pkg_dir);
+        let mut pkg_test_out = Vec::new();
+        execute(
+            &data_dir,
+            PluginCommand::Test { dir: pkg_dir },
+            &mut Cursor::new(""),
+            &mut pkg_test_out,
+        )
+        .await
+        .unwrap();
     }
 }

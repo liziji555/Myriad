@@ -115,18 +115,40 @@ test("plugin lifecycle, schema validation, cancellation, and host callback", asy
   const hookResp = await h.nextFrame();
   assert.deepEqual(hookResp.result, { decision: "annotate", message: "hello-sdk" });
 
+  // Card helper allows data: null (required nullable any) and rejects null for non-nullable optional fields
+  h.send({
+    jsonrpc: "2.0",
+    id: 6,
+    method: METHODS.HOOK_RUN,
+    params: { event: "pre_tool_use" },
+  });
+  // Hook calls getConfig first; let's verify assertMatchesRule directly via imported helper below as well.
+  const cbReqNull = await h.nextFrame();
+  h.send({ jsonrpc: "2.0", id: cbReqNull.id, result: { config: { greeting: "ok" } } });
+  await h.nextFrame();
+
   // $/cancel
-  h.send({ jsonrpc: "2.0", id: 6, method: METHODS.HOOK_RUN, params: { event: "pre_tool_use", tool: "slow" } });
-  h.send({ jsonrpc: "2.0", method: METHODS.CANCEL, params: { id: 6 } });
+  h.send({ jsonrpc: "2.0", id: 7, method: METHODS.HOOK_RUN, params: { event: "pre_tool_use", tool: "slow" } });
+  h.send({ jsonrpc: "2.0", method: METHODS.CANCEL, params: { id: 7 } });
   const cancelResp = await h.nextFrame();
-  assert.equal(cancelResp.id, 6);
+  assert.equal(cancelResp.id, 7);
   assert.equal(cancelResp.error.code, ERROR_CODES.CANCELLED);
   assert.equal(cancelled, true);
 
   // Shutdown
-  h.send({ jsonrpc: "2.0", id: 7, method: METHODS.SHUTDOWN, params: {} });
+  h.send({ jsonrpc: "2.0", id: 8, method: METHODS.SHUTDOWN, params: {} });
   assert.equal((await h.nextFrame()).result, null);
   await h.close();
+});
+
+test("validate rejects non-nullable null while allowing required data: null", async () => {
+  const { assertMatchesRule } = await import("../src/index.js");
+  assertMatchesRule("CardUpdateParams", { card: "c_1", data: null });
+  assertMatchesRule("CardShowParams", { kind: "markdown", title: "Empty", data: null });
+  assert.throws(
+    () => assertMatchesRule("HostNotifyParams", { message: "hi", level: null }),
+    (err) => err instanceof PluginRpcError && err.code === ERROR_CODES.INVALID_PARAMS
+  );
 });
 
 test("mcp server lists and invokes tools", async () => {

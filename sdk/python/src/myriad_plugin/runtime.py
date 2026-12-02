@@ -28,6 +28,25 @@ def _parse_major_version(version: Any) -> Optional[int]:
     return None
 
 
+def _force_utf8(stream: TextIO) -> TextIO:
+    reconf = getattr(stream, "reconfigure", None)
+    if callable(reconf):
+        reconf(encoding="utf-8", errors="replace")
+    return stream
+
+
+def resolve_protocol_streams(
+    stdin: Optional[TextIO],
+    stdout: Optional[TextIO],
+    stderr: Optional[TextIO],
+) -> tuple[TextIO, TextIO, TextIO]:
+    return (
+        stdin if stdin is not None else _force_utf8(sys.stdin),
+        stdout if stdout is not None else _force_utf8(sys.stdout),
+        stderr if stderr is not None else _force_utf8(sys.stderr),
+    )
+
+
 class CancelToken:
     """Thread-safe cancellation signal triggered when the host sends `$/cancel`."""
 
@@ -367,12 +386,8 @@ class PluginServer:
         stdout: Optional[TextIO] = None,
         stderr: Optional[TextIO] = None,
     ) -> None:
-        peer = _RpcPeer(
-            self.name,
-            stdin or sys.stdin,
-            stdout or sys.stdout,
-            stderr or sys.stderr,
-        )
+        in_stream, out_stream, err_stream = resolve_protocol_streams(stdin, stdout, stderr)
+        peer = _RpcPeer(self.name, in_stream, out_stream, err_stream)
         host_api = HostClient(peer)
         state: dict[str, Any] = {
             "initialized": False,
@@ -383,10 +398,29 @@ class PluginServer:
             "data_dir": "",
             "locale": "zh-CN",
         }
-        workers: list[threading.Thread] = []
+        workers_lock = threading.Lock()
+        workers: set[threading.Thread] = set()
+        pending_shutdown: list[Any] = []
 
-        def run_route(req_id: Any, method: str, params: Any, route: _Route) -> None:
-            token = peer.register_cancel(req_id)
+        def finish_worker(worker_ref: threading.Thread) -> None:
+            shutdown_id = None
+            shutdown_error = None
+            with workers_lock:
+                workers.discard(worker_ref)
+                if not workers and pending_shutdown:
+                    shutdown_id = pending_shutdown.pop(0)
+            if shutdown_id is not None:
+                try:
+                    if self._on_shutdown is not None:
+                        self._on_shutdown()
+                except Exception as err:  # noqa: BLE001
+                    shutdown_error = str(err)
+                if shutdown_error is not None:
+                    peer.send_error(shutdown_id, ERROR_CODES["INTERNAL_ERROR"], shutdown_error)
+                else:
+                    peer.send_result(shutdown_id, None)
+
+        def run_route(req_id: Any, method: str, params: Any, route: _Route, token: CancelToken) -> None:
             ctx = PluginContext(
                 plugin={"name": self.name, "version": self.version},
                 host_info=state["host_info"],
@@ -401,6 +435,9 @@ class PluginServer:
                 _method=method,
             )
             try:
+                if token.cancelled:
+                    peer.send_error(req_id, ERROR_CODES["CANCELLED"], "request cancelled")
+                    return
                 payload = params if params is not None else {}
                 if route.param_rule is not None:
                     assert_matches_rule(route.param_rule, payload)
@@ -424,6 +461,26 @@ class PluginServer:
                 peer.send_error(req_id, ERROR_CODES["INTERNAL_ERROR"], str(err))
             finally:
                 peer.unregister_cancel(req_id)
+                finish_worker(threading.current_thread())
+
+        def run_initialize(req_id: Any) -> None:
+            try:
+                if self._on_initialize is not None:
+                    self._on_initialize(state, host_api)
+                peer.send_result(
+                    req_id,
+                    {
+                        "protocol": PROTOCOL_VERSION,
+                        "plugin": {"name": self.name, "version": self.version},
+                        "capabilities": self._declared_caps,
+                    },
+                )
+            except PluginRpcError as err:
+                peer.send_error(req_id, err.code, err.message, err.data)
+            except Exception as err:  # noqa: BLE001
+                peer.send_error(req_id, ERROR_CODES["INTERNAL_ERROR"], str(err))
+            finally:
+                finish_worker(threading.current_thread())
 
         for raw in peer.stdin:
             if len(raw.encode("utf-8")) > MAX_MESSAGE_BYTES:
@@ -484,15 +541,21 @@ class PluginServer:
                     state["data_dir"] = params["data_dir"]
                     state["locale"] = params.get("locale") or "zh-CN"
                     if self._on_initialize is not None:
-                        self._on_initialize(state, host_api)
-                    peer.send_result(
-                        req_id,
-                        {
-                            "protocol": PROTOCOL_VERSION,
-                            "plugin": {"name": self.name, "version": self.version},
-                            "capabilities": self._declared_caps,
-                        },
-                    )
+                        worker = threading.Thread(
+                            target=run_initialize, args=(req_id,), daemon=True
+                        )
+                        with workers_lock:
+                            workers.add(worker)
+                        worker.start()
+                    else:
+                        peer.send_result(
+                            req_id,
+                            {
+                                "protocol": PROTOCOL_VERSION,
+                                "plugin": {"name": self.name, "version": self.version},
+                                "capabilities": self._declared_caps,
+                            },
+                        )
                 except PluginRpcError as err:
                     peer.send_error(req_id, err.code, err.message, err.data)
                 except Exception as err:  # noqa: BLE001
@@ -501,12 +564,17 @@ class PluginServer:
 
             if method == METHODS["SHUTDOWN"]:
                 state["shutting_down"] = True
-                try:
-                    if self._on_shutdown is not None:
-                        self._on_shutdown()
-                    peer.send_result(req_id, None)
-                except Exception as err:  # noqa: BLE001
-                    peer.send_error(req_id, ERROR_CODES["INTERNAL_ERROR"], str(err))
+                with workers_lock:
+                    has_active = bool(workers)
+                    if has_active:
+                        pending_shutdown.append(req_id)
+                if not has_active:
+                    try:
+                        if self._on_shutdown is not None:
+                            self._on_shutdown()
+                        peer.send_result(req_id, None)
+                    except Exception as err:  # noqa: BLE001
+                        peer.send_error(req_id, ERROR_CODES["INTERNAL_ERROR"], str(err))
                 continue
 
             if state["shutting_down"]:
@@ -521,12 +589,16 @@ class PluginServer:
                 peer.send_error(req_id, ERROR_CODES["METHOD_NOT_FOUND"], f"method not found: {method}")
                 continue
 
+            token = peer.register_cancel(req_id)
             worker = threading.Thread(
-                target=run_route, args=(req_id, method, params, route), daemon=True
+                target=run_route, args=(req_id, method, params, route, token), daemon=True
             )
-            workers.append(worker)
+            with workers_lock:
+                workers.add(worker)
             worker.start()
 
         peer.reject_all_pending("stdin closed")
-        for worker in workers:
+        with workers_lock:
+            remaining = list(workers)
+        for worker in remaining:
             worker.join(timeout=1.0)
