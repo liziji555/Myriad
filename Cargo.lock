@@ -2081,6 +2081,7 @@ version = "1.2.0"
 dependencies = [
  "async-trait",
  "hex",
+ "jsonschema",
  "sa-protocol",
  "sa-tools",
  "serde",

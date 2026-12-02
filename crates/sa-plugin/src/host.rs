@@ -2238,6 +2238,48 @@ impl PluginHost {
         Ok(val)
     }
 
+    /// 调用支持流式 `$/progress` 通知的插件能力方法（如 `model/complete`），
+    /// 实时截断并转发每条流式载荷至 `progress_tx`，同时在返回前确保全部已到达帧投递完毕。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call_plugin_with_progress(
+        &self,
+        name: &str,
+        capability: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: CancellationToken,
+        progress_tx: tokio::sync::mpsc::UnboundedSender<Value>,
+    ) -> Result<Value> {
+        let proc = {
+            let running = self.inner.running.lock().unwrap();
+            let entry = running
+                .get(name)
+                .ok_or_else(|| PluginError::NotFound(format!("插件「{name}」未运行")))?;
+            entry.processes.get(capability).cloned().ok_or_else(|| {
+                PluginError::Incompatible(format!("插件「{name}」未提供 {capability} 能力"))
+            })?
+        };
+        let bounded_timeout = timeout.min(self.inner.config.fault_policy.max_call_timeout);
+        let max_out = self.inner.config.fault_policy.max_output_bytes;
+        let (raw_tx, mut raw_rx) = tokio::sync::mpsc::unbounded_channel();
+        let forward = tokio::spawn(async move {
+            while let Some(mut item) = raw_rx.recv().await {
+                truncate_json_value(&mut item, max_out);
+                if progress_tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        let call_res = proc
+            .call_with_progress(method, params, bounded_timeout, cancel, raw_tx)
+            .await;
+        let _ = forward.await;
+        let mut val = call_res?;
+        truncate_json_value(&mut val, max_out);
+        Ok(val)
+    }
+
     /// 主动对运行中插件发一次心跳 `ping`。
     pub async fn ping_plugin(&self, name: &str, timeout: Duration) -> Result<()> {
         let proc = {

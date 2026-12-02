@@ -46,6 +46,8 @@ jobs:
       - run: pnpm --dir web build
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
+      - name: 插件协议化石兼容测试（02 §8.3，不通过禁止发布）
+        run: cargo test --locked -p sa-plugin --test fossil_compat -- --nocapture
       - run: cargo build --release --locked -p sa-cli
       - name: 重命名产物
         shell: bash

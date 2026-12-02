@@ -1,0 +1,37 @@
+[plugin]
+name = "fossil-v1-0"
+version = "1.0.0"
+description = "Myriad 插件协议 v1.0 冻结化石插件（无 SDK 朴素实现，覆盖全部 v1.0 能力，写好后永不修改）"
+authors = ["Myriad Contributors"]
+license = "MIT"
+origin = "human"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+tools = { command = ["node", "mcp.mjs"] }
+hooks = { command = ["node", "plugin.mjs"], events = ["pre_tool_use", "post_tool_use", "turn_end", "node_end", "task_end", "plan_updated"], priority = 50 }
+observer = { command = ["node", "plugin.mjs"] }
+channel = { command = ["node", "plugin.mjs"] }
+model = { command = ["node", "plugin.mjs"] }
+memory = { command = ["node", "plugin.mjs"] }
+skills = "skills/"
+prompts = "prompts/"
+strategies = "strategies.toml"
+
+[permissions]
+read = ["data"]
+write = ["data"]
+exec = false
+network = false
+secrets = []
+trace = { read = false }
+
+[limits]
+memory_mb = 512
+timeout_secs = 15
+max_processes = 16
+
+[config]
+greeting = { type = "string", default = "hello-from-fossil-1.0", label = "问候语", description = "化石插件兼容测试默认配置项" }
