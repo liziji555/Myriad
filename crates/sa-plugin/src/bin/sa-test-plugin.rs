@@ -88,6 +88,10 @@ impl PluginRuntime {
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().any(|a| a == "--mcp") {
+        let _ = sa_tools::mcp::run_demo_server(tokio::io::stdin(), tokio::io::stdout()).await;
+        return;
+    }
     if std::env::args().any(|a| a == "--sleep-child") {
         tokio::time::sleep(Duration::from_secs(60)).await;
         return;

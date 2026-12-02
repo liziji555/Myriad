@@ -347,3 +347,132 @@ async fn a_server_that_died_after_connecting_is_not_shown_as_connected() {
     assert_eq!((ready.state, ready.error), (McpState::Ready, None));
     rig.orchestrator.shutdown().await;
 }
+
+#[tokio::test]
+async fn v1_skill_plugin_merges_with_my_skills_and_hot_unloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let skills = dir.path().join("skills");
+    std::fs::create_dir_all(&skills).unwrap();
+    std::fs::write(
+        skills.join("local.md"),
+        "---\nname: 本地技能\ndescription: 来自内置我的技能目录\n---\n本地技能正文。\n",
+    )
+    .unwrap();
+
+    let plugin_src = dir.path().join("plugin-extra-skills");
+    std::fs::create_dir_all(plugin_src.join("skills/deploy")).unwrap();
+    std::fs::write(
+        plugin_src.join("myriad-plugin.toml"),
+        r#"[plugin]
+name = "extra-skills"
+version = "1.0.0"
+description = "扩展技能插件"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+skills = "skills/"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugin_src.join("skills/deploy/SKILL.md"),
+        "---\nname: 插件部署\ndescription: 来自标准技能插件\n---\n按插件部署清单执行。\n",
+    )
+    .unwrap();
+
+    let rig = start(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("c1", "skill", r#"{"name":"插件部署"}"#)]),
+            MockReply::text("已按插件部署执行。"),
+            MockReply::text("插件停用后仅剩本地技能。"),
+        ],
+        Budget::default(),
+    );
+    rig.orchestrator.use_skills(skills);
+    rig.orchestrator
+        .plugin_host()
+        .install_dir(&plugin_src)
+        .await
+        .unwrap();
+    rig.orchestrator
+        .plugin_host()
+        .enable("extra-skills", Some("1.0.0"))
+        .await
+        .unwrap();
+
+    rig.say("帮我执行插件部署").await;
+    rig.replied("已按插件部署执行。").await;
+    let first = rig.request(0);
+    assert!(
+        first.contains("- 本地技能：来自内置我的技能目录"),
+        "{first}"
+    );
+    assert!(first.contains("- 插件部署：来自标准技能插件"), "{first}");
+    assert!(rig.request(1).contains("按插件部署清单执行。"));
+
+    let listed = rig.orchestrator.extensions();
+    let skill_names: Vec<&str> = listed.skills.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(skill_names, ["插件部署", "本地技能"]);
+
+    // 停用标准技能插件后，下一轮提示词立刻不再出现插件技能，而内置 my-skills 照常工作。
+    rig.orchestrator
+        .plugin_host()
+        .disable("extra-skills")
+        .await
+        .unwrap();
+    rig.say("再看看现在还有哪些技能").await;
+    rig.replied("插件停用后仅剩本地技能。").await;
+    let third = rig.request(2);
+    assert!(
+        third.contains("- 本地技能：来自内置我的技能目录"),
+        "{third}"
+    );
+    assert!(!third.contains("插件部署："), "{third}");
+
+    rig.orchestrator.shutdown().await;
+}
+
+#[tokio::test]
+async fn legacy_mcp_and_my_skills_appear_in_plugin_host_and_can_be_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let skills = dir.path().join("skills");
+    std::fs::create_dir_all(&skills).unwrap();
+    std::fs::write(skills.join("check.md"), "# 检查\n\n跑一遍测试。\n").unwrap();
+
+    let rig = start(
+        dir.path(),
+        vec![MockReply::text("收到。")],
+        Budget::default(),
+    );
+    rig.orchestrator.use_skills(skills);
+    rig.orchestrator
+        .connect_mcp(demo_server(&["add"]))
+        .await
+        .unwrap();
+
+    let statuses = rig.orchestrator.plugin_host().status();
+    assert!(statuses.iter().any(|s| {
+        s.name == sa_plugin::MY_SKILLS_PLUGIN_NAME && s.state == sa_plugin::PluginState::Running
+    }));
+    assert!(statuses
+        .iter()
+        .any(|s| { s.name == "legacy-mcp-demo" && s.state == sa_plugin::PluginState::Running }));
+
+    // 停用兼容 MCP 插件后，下一轮 Bot 不再看到 mcp__demo__* 工具。
+    rig.orchestrator
+        .plugin_host()
+        .disable("legacy-mcp-demo")
+        .await
+        .unwrap();
+    rig.say("看看工具表").await;
+    rig.replied("收到。").await;
+    assert!(rig.mock.requests()[0]
+        .tools
+        .iter()
+        .all(|t| !t.name.starts_with("mcp__demo__")));
+
+    rig.orchestrator.shutdown().await;
+}

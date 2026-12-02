@@ -146,12 +146,8 @@ pub(crate) struct Shared {
     /// 有活动的房间，每个一个后台任务。
     rooms: Mutex<HashMap<RoomId, RoomHandle>>,
     pub models: Arc<dyn ModelRouter>,
-    /// 每个 Bot 都有的工具。连上外部 MCP 服务之后会变多，所以每一轮开始时取一份当时的。
+    /// 每个 Bot 都有的内置/手动添加工具；MCP 与插件工具由 `plugins` 动态合并，每轮取最新快照。
     pub tools: std::sync::RwLock<ToolRegistry>,
-    /// 技能放在哪个目录。没有设就是没有技能。
-    pub skills_dir: Mutex<Option<PathBuf>>,
-    /// 外部 MCP 服务与当前代际（与工具注册在同一锁边界内同步，防止热重载竞态）。
-    pub mcp: Mutex<extensions::McpRegistry>,
     /// 串行化 MCP 热重载，防止并发重载产生重复连接或进程泄漏。
     pub mcp_reload_lock: tokio::sync::Mutex<()>,
     pub settings: Settings,
@@ -183,7 +179,7 @@ pub(crate) struct Shared {
     pub memory: Mutex<Option<Arc<sa_tools::MemoryStore>>>,
     /// 对话轮次级文件检查点存储（支持内置 Bot 改动回滚）。
     pub checkpoints: Mutex<Option<Arc<sa_tools::CheckpointStore>>>,
-    /// 插件宿主（统一管理标准 v1.0 钩子插件与 `[[hooks]]` 兼容适配器，Layer 5 → Layer 4）。
+    /// 插件宿主（统一管理标准 v1.0 插件与兼容内置钩子 / 我的技能 / `[mcp.*]` 插件，Layer 5 → Layer 4）。
     pub plugins: Arc<sa_plugin::PluginHost>,
     /// 后台长耗时命令管理器（服务关闭时统一清理进程树）。
     pub bg_shell: Arc<sa_tools::BgShellManager>,
@@ -193,8 +189,6 @@ pub(crate) struct Shared {
     pub codex_pool: codex_app_server::CodexPool,
     /// 持久 Claude Code 流式会话池（保持同工位常驻 Claude Code 进程，支持运行中插话与双向审批）。
     pub claude_pool: claude_stream::ClaudePool,
-    /// 已配置的 MCP 服务规格列表（用于透传注入到外部 CLI Harness / ACP）。
-    pub mcp_specs: Mutex<Vec<sa_tools::mcp::McpSpec>>,
     /// 单次输出超限被截断时的自动续写次数上限（生产默认 2，测试默认 0）。
     pub max_truncated_recoveries: std::sync::atomic::AtomicUsize,
     /// 节点客观失败后是否自动触发主控换做法重试 / 放弃说明卡回路（默认开启）。
@@ -307,8 +301,6 @@ impl Orchestrator {
                 engine,
                 models,
                 tools: std::sync::RwLock::new(ToolRegistry::standard()),
-                skills_dir: Mutex::default(),
-                mcp: Mutex::default(),
                 mcp_reload_lock: tokio::sync::Mutex::new(()),
                 settings,
                 shutdown: CancellationToken::new(),
@@ -330,7 +322,6 @@ impl Orchestrator {
                 acp_pool: harness::AcpPool::default(),
                 codex_pool: codex_app_server::CodexPool::default(),
                 claude_pool: claude_stream::ClaudePool::default(),
-                mcp_specs: Mutex::default(),
                 max_truncated_recoveries: std::sync::atomic::AtomicUsize::new(0),
                 master_auto_retry: std::sync::atomic::AtomicBool::new(true),
             }),
@@ -547,7 +538,6 @@ impl Orchestrator {
         self.shared.claude_pool.evict_all();
         self.shared.bg_shell.kill_all();
         self.shared.plugins.shutdown_all().await;
-        extensions::shutdown(&self.shared).await;
     }
 
     fn wake(&self, room_id: &RoomId) {

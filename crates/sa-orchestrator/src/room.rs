@@ -1548,7 +1548,7 @@ async fn harness_turn(
             };
             let resume = resume_of(bot, &desk);
             let prompt = harness_prompt(bot, &said, resume.is_some(), &workdir.path);
-            let mcp_servers = shared.mcp_specs.lock().unwrap().clone();
+            let mcp_servers = shared.mcp_specs();
             let acp_scope = crate::harness::acp_scope(room_id, &bot.id);
             let launch = crate::harness::Launch {
                 harness: bot.harness,

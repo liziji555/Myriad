@@ -6,6 +6,8 @@
 
 pub mod host;
 pub mod legacy_hooks;
+pub mod legacy_mcp;
+pub mod legacy_skills;
 pub mod manifest;
 pub mod resource;
 pub mod supervisor;
@@ -14,6 +16,8 @@ pub mod undo;
 
 pub use host::{HostConfig, PluginHost, PluginState, PluginStatus};
 pub use legacy_hooks::{PluginHookBackend, LEGACY_HOOKS_PLUGIN_NAME, LEGACY_HOOKS_VERSION};
+pub use legacy_mcp::{legacy_mcp_plugin_name, LEGACY_MCP_PLUGIN_PREFIX, LEGACY_MCP_VERSION};
+pub use legacy_skills::{MY_SKILLS_PLUGIN_NAME, MY_SKILLS_VERSION};
 pub use manifest::{
     hash_directory, load_lock, load_manifest, save_lock, LOCK_FILENAME, MANIFEST_FILENAME,
 };

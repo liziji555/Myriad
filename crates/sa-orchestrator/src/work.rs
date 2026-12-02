@@ -930,7 +930,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                                     message_seq: input.message_seq,
                                 });
                             }
-                            let mcp_servers = shared.mcp_specs.lock().unwrap().clone();
+                            let mcp_servers = shared.mcp_specs();
                             let launch = crate::harness::Launch {
                                 harness: bot.harness,
                                 command: &bot.harness_command,
