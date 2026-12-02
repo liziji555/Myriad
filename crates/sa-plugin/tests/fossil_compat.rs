@@ -11,8 +11,9 @@
 //! 5. 同时加载全部化石插件（不足两个版本时并行加载临时副本验证多插件并发隔离），单个崩溃或卸载互不影响。
 
 use sa_plugin::{
-    hash_directory, load_lock, load_manifest, save_lock, DataAssetKind, FaultPolicy, HostConfig,
-    PluginError, PluginHost, PluginState, DEFAULT_MAX_OUTPUT_BYTES,
+    default_compat_host_config, hash_directory, load_lock, load_manifest, save_lock,
+    schema_validator, test_plugin_directory, validate_schema_value, DataAssetKind, PluginError,
+    PluginHost, PluginState, DEFAULT_MAX_OUTPUT_BYTES,
 };
 use sa_protocol::plugin::{
     error_code, methods, HookDecision, HookEvent, HookRunParams, ObjectiveSummary, ObjectiveTests,
@@ -31,10 +32,6 @@ fn workspace_root() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("workspace root should resolve")
-}
-
-fn schema_dir() -> PathBuf {
-    workspace_root().join("protocol/plugin/v1")
 }
 
 fn fossils_root() -> PathBuf {
@@ -80,56 +77,16 @@ fn assert_node_available() {
     );
 }
 
-/// 从 `protocol/plugin/v1/<filename>` 构造 Draft 2020-12 JSON Schema 校验器。
 fn validator_for(filename: &str, def_name: Option<&str>) -> jsonschema::Validator {
-    let raw = std::fs::read_to_string(schema_dir().join(filename))
-        .unwrap_or_else(|e| panic!("无法读取 Schema {filename}：{e}"));
-    let mut doc: Value = serde_json::from_str(&raw).unwrap();
-    if let Some(def) = def_name {
-        let defs = doc.get("$defs").cloned().unwrap_or_else(|| json!({}));
-        doc = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$defs": defs,
-            "$ref": format!("#/$defs/{def}")
-        });
-    }
-    jsonschema::draft202012::new(&doc)
-        .unwrap_or_else(|e| panic!("编译 Schema {filename} ({def_name:?}) 失败：{e}"))
+    schema_validator(filename, def_name).expect("embedded protocol schema should compile")
 }
 
 fn assert_matches_schema(validator: &jsonschema::Validator, value: &Value, context: &str) {
-    let errors: Vec<String> = validator
-        .iter_errors(value)
-        .map(|e| format!("{}: {e}", e.instance_path))
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "{context} 未通过 JSON Schema 校验：\n{}\n实际载荷：{value}",
-        errors.join("\n")
-    );
+    validate_schema_value(validator, value, context).unwrap_or_else(|e| panic!("{e}"));
 }
 
-fn test_host_config() -> HostConfig {
-    let fault_policy = FaultPolicy {
-        default_call_timeout: Duration::from_secs(10),
-        max_call_timeout: Duration::from_secs(30),
-        initial_backoff: Duration::from_millis(150),
-        max_backoff: Duration::from_millis(600),
-        circuit_threshold: 5,
-        circuit_window: Duration::from_secs(60),
-        resource_poll_interval: Duration::from_secs(5),
-        max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
-        max_consecutive_protocol_errors: 3,
-        auto_restart: true,
-    };
-    HostConfig {
-        handshake_timeout: Duration::from_secs(15),
-        heartbeat_interval: Duration::from_secs(30),
-        heartbeat_timeout: Duration::from_secs(5),
-        default_call_timeout: fault_policy.default_call_timeout,
-        fault_policy,
-        ..HostConfig::default()
-    }
+fn test_host_config() -> sa_plugin::HostConfig {
+    default_compat_host_config()
 }
 
 /// 递归复制化石插件到临时目录并仅改写 `[plugin].name`，用于在当前仅有一个协议小版本时
@@ -1141,4 +1098,19 @@ async fn fossil_all_loaded_simultaneously_without_interference() {
     }
 
     host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn shared_compat_runner_passes_all_fossils() {
+    assert_node_available();
+    for (label, dir) in discover_fossil_dirs() {
+        let report = test_plugin_directory(&dir)
+            .await
+            .unwrap_or_else(|e| panic!("化石 {label} 共享兼容引擎失败：{e}"));
+        assert!(
+            report.all_passed(),
+            "化石 {label} 兼容检查未全通过：{:#?}",
+            report.checks
+        );
+    }
 }

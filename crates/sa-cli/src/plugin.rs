@@ -7,8 +7,11 @@
 //!     绝不绕过运行中的服务直接删改磁盘插件文件。
 
 use crate::paths::DataDir;
+use crate::scaffold::{create_plugin_project, prepare_dir_for_compat_test, PluginKind, PluginLang};
 use anyhow::{anyhow, bail, Context, Result};
-use sa_plugin::{HostConfig, PendingInstallManager, PluginHost};
+use sa_plugin::{
+    test_plugin_directory, CompatReport, HostConfig, PendingInstallManager, PluginHost,
+};
 use sa_protocol::{
     ApiError, ConfirmPluginInstallRequest, EnablePluginRequest, Health, PluginApiState,
     PluginInstallPreview, PluginLogsResponse, PluginPermissionView, PluginSummary,
@@ -79,6 +82,29 @@ pub enum PluginCommand {
         /// 同时删除该插件的 data/ 数据目录
         #[arg(long)]
         purge_data: bool,
+    },
+    /// 用脚手架创建可运行的插件工程（02 §10、05 §5）
+    New {
+        /// 插件名称（符合 `^[a-z][a-z0-9-]{1,40}$`）
+        name: String,
+        /// 插件能力类型
+        #[arg(long, value_enum, default_value_t = PluginKind::Hook)]
+        kind: PluginKind,
+        /// 模板开发语言
+        #[arg(long, value_enum, default_value_t = PluginLang::Ts)]
+        lang: PluginLang,
+        /// 输出目录（默认为当前目录下的 `<名字>`）
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+        /// 覆盖已存在的非空目录
+        #[arg(long)]
+        force: bool,
+    },
+    /// 用与 CI 相同的协议兼容测试检查本地插件目录（02 §8.3、§10）
+    Test {
+        /// 插件目录路径（默认当前目录 `.`）
+        #[arg(default_value = ".")]
+        dir: std::path::PathBuf,
     },
 }
 
@@ -267,6 +293,18 @@ async fn execute(
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<()> {
+    match command {
+        PluginCommand::New {
+            name,
+            kind,
+            lang,
+            dir,
+            force,
+        } => return execute_new(&name, kind, lang, dir.as_deref(), force, out),
+        PluginCommand::Test { dir } => return execute_test(&dir, out).await,
+        _ => {}
+    }
+
     data_dir.create()?;
     match crate::app::try_acquire_data_dir_lock(&data_dir.lock())? {
         Some(_lock_guard) => execute_offline(data_dir, command, input, out).await,
@@ -275,6 +313,63 @@ async fn execute(
             execute_live(&client, command, input, out).await
         }
     }
+}
+
+fn execute_new(
+    name: &str,
+    kind: PluginKind,
+    lang: PluginLang,
+    dir: Option<&Path>,
+    force: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    let created = create_plugin_project(name, kind, lang, dir, force)?;
+    writeln!(
+        out,
+        "✓ 已创建插件工程「{}」（能力：{}，语言：{}）",
+        sanitize_terminal_text(name),
+        kind.as_str(),
+        lang.as_str()
+    )?;
+    writeln!(out, "  目录：{}", created.display())?;
+    writeln!(out, "  下一步：sa plugin test {}", created.display())?;
+    Ok(())
+}
+
+async fn execute_test(dir: &Path, out: &mut impl Write) -> Result<()> {
+    let (test_dir, _guard) = prepare_dir_for_compat_test(dir)?;
+    let report = test_plugin_directory(&test_dir)
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
+    print_compat_report(&report, out)?;
+    if !report.all_passed() {
+        let failed = report.checks.iter().filter(|c| !c.passed).count();
+        bail!(
+            "插件「{}」兼容测试失败（{failed} 项未通过）",
+            report.plugin_name
+        );
+    }
+    Ok(())
+}
+
+fn print_compat_report(report: &CompatReport, out: &mut impl Write) -> Result<()> {
+    writeln!(
+        out,
+        "插件兼容测试：{}@{}",
+        sanitize_terminal_text(&report.plugin_name),
+        sanitize_terminal_text(&report.version)
+    )?;
+    for item in &report.checks {
+        let mark = if item.passed { "✓" } else { "✗" };
+        writeln!(
+            out,
+            "  {mark} [{}] {} — {}",
+            sanitize_terminal_text(&item.id),
+            sanitize_terminal_text(&item.label),
+            sanitize_terminal_text(&item.detail)
+        )?;
+    }
+    Ok(())
 }
 
 /// 在线调用服务端时，把调用方当前目录的相对本地路径预先解析为绝对 `path:...`，
@@ -454,6 +549,9 @@ async fn execute_live(
                 if keep_data { "保留" } else { "已清理" }
             )?;
         }
+        PluginCommand::New { .. } | PluginCommand::Test { .. } => {
+            unreachable!("new/test commands do not require live server lock")
+        }
     }
     Ok(())
 }
@@ -585,6 +683,9 @@ async fn execute_offline(
                     sanitize_terminal_text(&name),
                     if purge_data { "已清理" } else { "保留" }
                 )?;
+            }
+            PluginCommand::New { .. } | PluginCommand::Test { .. } => {
+                unreachable!("new/test commands do not require offline lock")
             }
         }
         Ok(())
@@ -1016,5 +1117,138 @@ limit = {{ type = "integer", default = 5 }}
         .await
         .unwrap();
         assert!(marker.exists());
+    }
+
+    async fn run_scaffold_matrix(lang: PluginLang) {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::resolve(Some(tmp.path().join("data"))).unwrap();
+        let kinds = [
+            PluginKind::Hook,
+            PluginKind::Observer,
+            PluginKind::Channel,
+            PluginKind::Model,
+            PluginKind::Memory,
+            PluginKind::Tools,
+        ];
+        for kind in kinds {
+            let name = format!("demo-{}-{}", lang.as_str(), kind.as_str());
+            let target = tmp.path().join(&name);
+
+            let mut new_out = Vec::new();
+            execute(
+                &data_dir,
+                PluginCommand::New {
+                    name: name.clone(),
+                    kind,
+                    lang,
+                    dir: Some(target.clone()),
+                    force: false,
+                },
+                &mut Cursor::new(""),
+                &mut new_out,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("sa plugin new {name} failed: {e}"));
+
+            let mut test_out = Vec::new();
+            execute(
+                &data_dir,
+                PluginCommand::Test {
+                    dir: target.clone(),
+                },
+                &mut Cursor::new(""),
+                &mut test_out,
+            )
+            .await
+            .unwrap_or_else(|e| {
+                let text = String::from_utf8_lossy(&test_out);
+                panic!("sa plugin test {name} failed: {e}\n{text}");
+            });
+            let report_text = String::from_utf8(test_out).unwrap();
+            assert!(
+                report_text.contains("✓ [manifest-schema]"),
+                "missing manifest-schema check in:\n{report_text}"
+            );
+            assert!(
+                report_text.contains("✓ [hot-uninstall]"),
+                "missing hot-uninstall check in:\n{report_text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scaffold_ts_all_kinds_pass_plugin_test_unmodified() {
+        run_scaffold_matrix(PluginLang::Ts).await;
+    }
+
+    #[tokio::test]
+    async fn scaffold_python_all_kinds_pass_plugin_test_unmodified() {
+        run_scaffold_matrix(PluginLang::Py).await;
+    }
+
+    #[tokio::test]
+    async fn scaffold_rust_all_kinds_pass_plugin_test_unmodified() {
+        run_scaffold_matrix(PluginLang::Rust).await;
+    }
+
+    #[tokio::test]
+    async fn scaffold_validation_and_test_failure_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::resolve(Some(tmp.path().join("data"))).unwrap();
+
+        assert!(execute(
+            &data_dir,
+            PluginCommand::New {
+                name: "Bad_Name".into(),
+                kind: PluginKind::Hook,
+                lang: PluginLang::Ts,
+                dir: Some(tmp.path().join("bad")),
+                force: false,
+            },
+            &mut Cursor::new(""),
+            &mut Vec::new(),
+        )
+        .await
+        .is_err());
+
+        assert!(execute(
+            &data_dir,
+            PluginCommand::New {
+                name: "my-skills".into(),
+                kind: PluginKind::Hook,
+                lang: PluginLang::Ts,
+                dir: Some(tmp.path().join("reserved")),
+                force: false,
+            },
+            &mut Cursor::new(""),
+            &mut Vec::new(),
+        )
+        .await
+        .is_err());
+
+        let broken_dir = tmp.path().join("broken-plugin");
+        std::fs::create_dir_all(&broken_dir).unwrap();
+        std::fs::write(
+            broken_dir.join("myriad-plugin.toml"),
+            r#"[plugin]
+name = "broken-hook"
+version = "0.1.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+hooks = { command = ["nonexistent-myriad-binary-xyz"], events = ["pre_tool_use"] }
+"#,
+        )
+        .unwrap();
+        assert!(execute(
+            &data_dir,
+            PluginCommand::Test { dir: broken_dir },
+            &mut Cursor::new(""),
+            &mut Vec::new(),
+        )
+        .await
+        .is_err());
     }
 }
