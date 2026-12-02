@@ -127,29 +127,38 @@ export function configDraftOf(
   return out;
 }
 
-/** 把配置表单草稿按声明类型解析回提交给 `PUT /api/plugins/{name}/config` 的 JSON 对象。 */
-export function parseConfigDraft(
+/**
+ * 仅解析用户实际编辑过的「脏字段」：
+ * - 返回 `{ updates, unset }` 供服务端 `PUT /api/plugins/{name}/config` (`merge: true`) 原子合并；
+ * - 绝不覆盖表单未展示的 CLI 自定义键，也不覆盖打开表单期间其他端通过 SSE 更新的未修改字段。
+ */
+export function parseDirtyConfigDraft(
   schema: readonly PluginConfigField[],
-  draft: Record<string, string>,
-): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
-  const value: Record<string, unknown> = {};
+  dirty: Record<string, string>,
+): { ok: true; updates: Record<string, unknown>; unset: string[] } | { ok: false; error: string } {
+  const updates: Record<string, unknown> = {};
+  const unset: string[] = [];
   for (const field of schema) {
-    const raw = (draft[field.key] ?? "").trim();
+    if (!Object.prototype.hasOwnProperty.call(dirty, field.key)) {
+      continue;
+    }
+    const raw = (dirty[field.key] ?? "").trim();
     if (raw === "") {
       if (field.required && field.default_value === undefined) {
         return { ok: false, error: `配置项「${field.label}」不能为空` };
       }
+      unset.push(field.key);
       continue;
     }
     switch (field.field_type) {
       case "string":
-        value[field.key] = draft[field.key] ?? "";
+        updates[field.key] = dirty[field.key] ?? "";
         break;
       case "integer": {
         if (!/^-?\d+$/.test(raw)) {
           return { ok: false, error: `配置项「${field.label}」必须是整数` };
         }
-        value[field.key] = Number.parseInt(raw, 10);
+        updates[field.key] = Number.parseInt(raw, 10);
         break;
       }
       case "number": {
@@ -157,11 +166,11 @@ export function parseConfigDraft(
         if (!Number.isFinite(parsed)) {
           return { ok: false, error: `配置项「${field.label}」必须是数字` };
         }
-        value[field.key] = parsed;
+        updates[field.key] = parsed;
         break;
       }
       case "boolean":
-        value[field.key] = raw === "true";
+        updates[field.key] = raw === "true";
         break;
       case "array":
       case "object": {
@@ -176,16 +185,21 @@ export function parseConfigDraft(
           ) {
             return { ok: false, error: `配置项「${field.label}」必须是 JSON 对象` };
           }
-          value[field.key] = parsed;
+          updates[field.key] = parsed;
         } catch {
           return { ok: false, error: `配置项「${field.label}」不是合法 JSON` };
         }
         break;
       }
       default:
-        value[field.key] = draft[field.key] ?? "";
+        updates[field.key] = dirty[field.key] ?? "";
         break;
     }
   }
-  return { ok: true, value };
+  return { ok: true, updates, unset };
+}
+
+/** 该插件是否允许在界面里通过 `/enable` 与 `/disable` 往返切换（标准插件 + 内置 `my-skills`）。 */
+export function canTogglePluginEnabled(plugin: { name: string; builtin: boolean }): boolean {
+  return !plugin.builtin || plugin.name === "my-skills";
 }

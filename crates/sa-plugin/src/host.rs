@@ -23,6 +23,7 @@ use crate::supervisor::{
 };
 use crate::transport::{
     default_host_capabilities, resolve_program, HostCallbacks, PluginProcess, ProcessConfig,
+    MAX_STDERR_LOG_LINES,
 };
 use crate::undo::{DataAssetKind, PluginRegistry, UndoTable};
 use crate::{PluginError, Result};
@@ -42,7 +43,7 @@ use sa_tools::mcp::{McpError, McpServer, McpSpec, McpTimeouts};
 use sa_tools::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -184,8 +185,12 @@ struct HostInner {
     supervisors: Mutex<BTreeMap<String, SupervisorEntry>>,
     legacy_hooks: Mutex<Option<LegacyHooksEntry>>,
     legacy_skills: Mutex<Option<LegacySkillsEntry>>,
+    /// 记住内置「我的技能」目录，允许停用后通过 `enable("my-skills")` 原地恢复。
+    legacy_skills_dir: Mutex<Option<PathBuf>>,
     legacy_mcp: Mutex<LegacyMcpState>,
     statuses: Mutex<BTreeMap<String, PluginStatus>>,
+    /// 跨实例保留的有界插件诊断与 stderr 历史日志（崩溃、重启或停用后仍可查看，卸载时清理）。
+    log_history: Mutex<BTreeMap<String, VecDeque<String>>>,
     notifications: Mutex<Vec<(String, HostNotifyParams)>>,
     events: broadcast::Sender<PluginStatus>,
 }
@@ -212,8 +217,10 @@ impl PluginHost {
                 supervisors: Mutex::new(BTreeMap::new()),
                 legacy_hooks: Mutex::new(None),
                 legacy_skills: Mutex::new(None),
+                legacy_skills_dir: Mutex::new(None),
                 legacy_mcp: Mutex::new(LegacyMcpState::default()),
                 statuses: Mutex::new(BTreeMap::new()),
+                log_history: Mutex::new(BTreeMap::new()),
                 notifications: Mutex::new(Vec::new()),
                 events,
             }),
@@ -267,17 +274,35 @@ impl PluginHost {
         by_name.into_values().collect()
     }
 
-    /// 读取指定运行中插件的 stderr 日志。
+    /// 读取指定插件的诊断与 stderr 日志（包含崩溃/停用前归档的历史日志与当前运行中进程日志，最多保留最近 500 行）。
     pub fn logs(&self, name: &str) -> Vec<String> {
-        let running = self.inner.running.lock().unwrap();
-        let Some(entry) = running.get(name) else {
-            return vec![];
+        let mut combined: Vec<String> = self
+            .inner
+            .log_history
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default();
+        let live: Vec<String> = {
+            let running = self.inner.running.lock().unwrap();
+            running
+                .get(name)
+                .map(|entry| {
+                    entry
+                        .unique_processes
+                        .iter()
+                        .flat_map(|p| p.logs())
+                        .collect()
+                })
+                .unwrap_or_default()
         };
-        entry
-            .unique_processes
-            .iter()
-            .flat_map(|p| p.logs())
-            .collect()
+        combined.extend(live);
+        if combined.len() > MAX_STDERR_LOG_LINES {
+            let drop_n = combined.len() - MAX_STDERR_LOG_LINES;
+            combined.drain(..drop_n);
+        }
+        combined
     }
 
     /// 从本地目录安装一个插件：校验 `myriad-plugin.toml`、计算 SHA-256、复制到 `<plugins_dir>/<name>/<version>/`、
@@ -334,14 +359,19 @@ impl PluginHost {
         save_installed_versions(&plugin_root, &versions)?;
 
         let mut lock = load_lock(&self.inner.plugins_dir)?;
+        let mut keep_active_selection = running_ver.is_some();
         if let Some(existing) = lock
             .plugin
             .iter_mut()
             .find(|p| p.name == manifest.plugin.name)
         {
-            // 若旧版本正在运行，仅落盘新版本包与 .installed.toml，不提前改写 plugins.lock 的激活版本，
-            // 待 enable/switch_version 真正成功后再原子切换，避免新版本启动失败回滚时锁文件漂移。
-            if running_ver.is_none() {
+            if existing.enabled {
+                keep_active_selection = true;
+            }
+            // 若该插件当前正在运行或已在 plugins.lock 中处于启用状态，仅落盘新版本包与 .installed.toml，
+            // 不提前改写 plugins.lock 的激活版本（避免离线 `--no-enable` 升级在下次重启时意外激活，
+            // 以及避免新版本启动失败回滚时锁文件漂移）。
+            if !keep_active_selection {
                 existing.version = manifest.plugin.version.clone();
                 existing.source = source_label.to_string();
                 existing.sha256 = sha256;
@@ -358,7 +388,7 @@ impl PluginHost {
         }
         save_lock(&self.inner.plugins_dir, &lock)?;
 
-        if running_ver.is_none() {
+        if !keep_active_selection {
             self.set_status(PluginStatus {
                 name: manifest.plugin.name.clone(),
                 version: manifest.plugin.version.clone(),
@@ -549,6 +579,27 @@ impl PluginHost {
         name: &str,
         config: BTreeMap<String, Value>,
     ) -> Result<PluginStatus> {
+        self.apply_config_change(name, config, &[], false).await
+    }
+
+    /// 原子增量合并插件配置：在 `lifecycle_lock` 下读取最新 `plugins.lock` 配置，
+    /// 仅覆盖 `updates` 中的键并删除 `unset` 中的键，保留所有未展示或并发修改的其余配置项。
+    pub async fn patch_config(
+        &self,
+        name: &str,
+        updates: BTreeMap<String, Value>,
+        unset: &[String],
+    ) -> Result<PluginStatus> {
+        self.apply_config_change(name, updates, unset, true).await
+    }
+
+    async fn apply_config_change(
+        &self,
+        name: &str,
+        incoming: BTreeMap<String, Value>,
+        unset: &[String],
+        merge: bool,
+    ) -> Result<PluginStatus> {
         let _guard = self.inner.lifecycle_lock.lock().await;
         if !is_valid_plugin_name(name) {
             return Err(PluginError::InvalidManifest(format!(
@@ -568,11 +619,24 @@ impl PluginHost {
         let was_enabled = entry.enabled;
         let previous_config = entry.config.clone();
 
+        let next_config = if merge {
+            let mut merged = previous_config.clone();
+            for key in unset {
+                merged.remove(key);
+            }
+            for (k, v) in incoming {
+                merged.insert(k, v);
+            }
+            merged
+        } else {
+            incoming
+        };
+
         if let Some(manifest) = self.plugin_manifest(name, Some(&version)) {
-            crate::admin::validate_config_values(&manifest, &config)?;
+            crate::admin::validate_config_values(&manifest, &next_config)?;
         }
 
-        entry.config = config;
+        entry.config = next_config;
         save_lock(&self.inner.plugins_dir, &lock)?;
 
         let is_running = self.inner.running.lock().unwrap().contains_key(name);
@@ -819,6 +883,20 @@ impl PluginHost {
                 "非法插件名称「{name}」"
             )));
         }
+        if name == MY_SKILLS_PLUGIN_NAME && override_locked.is_none() {
+            let dir = self.inner.legacy_skills_dir.lock().unwrap().clone();
+            let Some(dir) = dir else {
+                return Err(PluginError::NotFound(format!(
+                    "内置插件「{name}」尚未初始化技能目录"
+                )));
+            };
+            self.register_my_skills(dir);
+            return self
+                .status()
+                .into_iter()
+                .find(|s| s.name == MY_SKILLS_PLUGIN_NAME)
+                .ok_or_else(|| PluginError::NotFound(name.to_string()));
+        }
         if is_reserved_builtin_plugin(name) {
             return Err(PluginError::Conflict(format!(
                 "内置兼容插件「{name}」由核心配置自动管理，不可通过 plugins.lock 直接启用"
@@ -968,6 +1046,7 @@ impl PluginHost {
                 for proc in &old.unique_processes {
                     proc.shutdown().await;
                 }
+                archive_process_logs(&self.inner, name, &old.unique_processes, None);
                 for mcp in &old.mcp_servers {
                     mcp.server.retire().await;
                 }
@@ -1874,6 +1953,7 @@ impl PluginHost {
     /// 将用户的技能目录（`<数据目录>/skills/`）自动登记为内置纯数据插件 `my-skills`（总纲 §5.10，P2-5）：
     /// 与标准 v1.0 清单声明 `[provides] skills = "skills/"` 的技能插件共享同一注册表与撤销表。
     pub fn register_my_skills(&self, dir: PathBuf) {
+        *self.inner.legacy_skills_dir.lock().unwrap() = Some(dir.clone());
         let mut slot = self.inner.legacy_skills.lock().unwrap();
         if let Some(mut old) = slot.take() {
             old.undo.unwind(&self.inner.registry);
@@ -2254,6 +2334,7 @@ impl PluginHost {
             for proc in &entry.unique_processes {
                 proc.shutdown().await;
             }
+            archive_process_logs(&self.inner, name, &entry.unique_processes, None);
             for mcp in &entry.mcp_servers {
                 mcp.server.retire().await;
             }
@@ -2341,6 +2422,7 @@ impl PluginHost {
 
         self.inner.statuses.lock().unwrap().remove(name);
         self.inner.supervisors.lock().unwrap().remove(name);
+        self.inner.log_history.lock().unwrap().remove(name);
         Ok(())
     }
 
@@ -2841,6 +2923,9 @@ impl HostCallbacks for HostCallbackBridge {
             let mcps: Vec<Arc<McpServer>> =
                 entry.mcp_servers.into_iter().map(|m| m.server).collect();
             let runtime_dir = entry.runtime_dir;
+            let inner_logs = self.inner.clone();
+            let plugin_logs_name = self.plugin_name.clone();
+            let diag_reason = reason.clone();
             let (tx, rx) = watch::channel(false);
             {
                 let mut sups = self.inner.supervisors.lock().unwrap();
@@ -2849,10 +2934,25 @@ impl HostCallbacks for HostCallbackBridge {
                     .retiring
                     .push(rx);
             }
+            // 先立即归档故障瞬间的已有 stderr 与宿主诊断原因，确保随后收到的 plugin.updated 就能立刻查到致命日志；
+            // 退场 shutdown 结束后再补充收尾排空的新增 stderr 行（避免丢掉退出前最后一行致命日志且不重复）。
+            let snapshot_lens: Vec<usize> = procs.iter().map(|p| p.logs().len()).collect();
+            archive_process_logs(
+                &inner_logs,
+                &plugin_logs_name,
+                &procs,
+                Some(format!("[宿主诊断] {diag_reason}")),
+            );
             tokio::spawn(async move {
                 for proc in &procs {
                     proc.shutdown().await;
                 }
+                let tail: Vec<String> = procs
+                    .iter()
+                    .zip(snapshot_lens.iter().copied())
+                    .flat_map(|(p, prev)| p.logs().into_iter().skip(prev))
+                    .collect();
+                append_log_lines(&inner_logs, &plugin_logs_name, tail);
                 for server in &mcps {
                     server.retire().await;
                 }
@@ -3032,6 +3132,36 @@ fn validate_url_against_network_permission(
                 ))
             }
         }
+    }
+}
+
+fn archive_process_logs(
+    inner: &HostInner,
+    name: &str,
+    procs: &[Arc<PluginProcess>],
+    diagnostic: Option<String>,
+) {
+    let mut lines: Vec<String> = procs.iter().flat_map(|p| p.logs()).collect();
+    if let Some(diag) = diagnostic {
+        lines.push(diag);
+    }
+    append_log_lines(inner, name, lines);
+}
+
+fn append_log_lines(inner: &HostInner, name: &str, lines: impl IntoIterator<Item = String>) {
+    let mut iter = lines.into_iter().peekable();
+    if iter.peek().is_none() {
+        return;
+    }
+    let mut history = inner.log_history.lock().unwrap();
+    let q = history
+        .entry(name.to_string())
+        .or_insert_with(|| VecDeque::with_capacity(MAX_STDERR_LOG_LINES));
+    for line in iter {
+        if q.len() >= MAX_STDERR_LOG_LINES {
+            q.pop_front();
+        }
+        q.push_back(line);
     }
 }
 

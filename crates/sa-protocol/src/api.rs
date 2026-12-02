@@ -701,6 +701,14 @@ pub struct SwitchPluginVersionRequest {
 pub struct UpdatePluginConfigRequest {
     #[ts(type = "Record<string, unknown>")]
     pub config: serde_json::Value,
+    /// 为 `true` 时在服务端按字段增量合并进当前配置（保留表单未展示或并发修改的其余键）；默认 `false` 整对象替换。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub merge: Option<bool>,
+    /// 当 `merge = true` 时需要显式清除的可选配置键列表。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unset: Option<Vec<String>>,
 }
 
 /// `GET /api/plugins/{name}/logs` 返回插件 stderr 与宿主诊断日志。

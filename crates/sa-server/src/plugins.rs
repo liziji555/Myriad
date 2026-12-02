@@ -194,7 +194,12 @@ pub async fn update_plugin_config(
     let map: BTreeMap<String, serde_json::Value> =
         obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let host = state.orchestrator.plugin_host();
-    let st = host.set_config(&name, map).await?;
+    let st = if req.merge.unwrap_or(false) {
+        let unset = req.unset.unwrap_or_default();
+        host.patch_config(&name, map, &unset).await?
+    } else {
+        host.set_config(&name, map).await?
+    };
     state.orchestrator.evict_harness_pools();
     let summary = fetch_summary(&state, &name, &st).await?;
     audit_and_emit(

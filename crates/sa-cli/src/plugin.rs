@@ -1,14 +1,16 @@
 //! `sa plugin` 命令行管理入口（docs/框架/05-接口.md 第 3、5 节，P2-7）：
 //!
-//! - 若当前数据目录对应的 `sa serve` 正在运行，优先通过 `/api/plugins…` 在线热操作（实时推送 `plugin.updated` 事件）；
-//! - 若服务未运行，直接离线操作 `<数据目录>/plugins/` 与 `plugins.lock`，方便在服务器上运维或脚本自动化。
+//! - 先尝试获取与 `sa serve` 同一把数据目录独占锁（`serve.lock`）：
+//!   - 拿到锁说明当前没有 `sa serve` 在运行：不向任何端口探测、不发送令牌，持锁安全执行离线管理；
+//!   - 锁已被持有说明服务正在运行：读取该数据目录公布的 `server.addr`，先无鉴权核对 `/api/health`，
+//!     再通过 `/api/plugins…` 在线热操作（实时推送 `plugin.updated` 事件）；在线连不上时明确报错，
+//!     绝不绕过运行中的服务直接删改磁盘插件文件。
 
-use crate::config::Config;
 use crate::paths::DataDir;
 use anyhow::{anyhow, bail, Context, Result};
 use sa_plugin::{HostConfig, PendingInstallManager, PluginHost};
 use sa_protocol::{
-    ApiError, ConfirmPluginInstallRequest, EnablePluginRequest, PluginApiState,
+    ApiError, ConfirmPluginInstallRequest, EnablePluginRequest, Health, PluginApiState,
     PluginInstallPreview, PluginLogsResponse, PluginPermissionView, PluginSummary,
     PreparePluginInstallRequest, SwitchPluginVersionRequest, UpdatePluginConfigRequest,
 };
@@ -17,9 +19,15 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
+
+/// 默认单次在线 API 请求超时。
+const LIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// 安装预检与确认超时（需覆盖服务端 60 秒 Git clone + 拷贝校验 + 握手预算）。
+const LIVE_INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(clap::Subcommand)]
 pub enum PluginCommand {
@@ -92,48 +100,69 @@ struct LiveClient {
 }
 
 impl LiveClient {
-    async fn detect(data_dir: &DataDir) -> Option<Self> {
+    /// 仅在确认 `serve.lock` 已被运行中进程持有后调用：读取该数据目录写出的实际监听地址，
+    /// 先以无鉴权 `/api/health` 确认对端确实是 Myriad，再携带令牌连接。
+    async fn connect_locked_server(data_dir: &DataDir) -> Result<Self> {
+        let addr_path = data_dir.server_addr();
+        let raw_addr = std::fs::read_to_string(&addr_path).map_err(|_| {
+            anyhow!(
+                "数据目录正被另一个 sa 进程占用，但未发现运行中的 HTTP 服务监听地址（{}）；\
+                 若正在运行 sa chat/sa task 请先退出后再操作插件，或确认 sa serve 已正常启动。",
+                addr_path.display()
+            )
+        })?;
+        let addr: SocketAddr = raw_addr.trim().parse().map_err(|_| {
+            anyhow!(
+                "监听地址文件 {} 内容无效，无法连接运行中的 sa serve。",
+                addr_path.display()
+            )
+        })?;
         let token_path = data_dir.token();
-        if !token_path.is_file() {
-            return None;
-        }
         let token = std::fs::read_to_string(&token_path)
-            .ok()?
+            .with_context(|| format!("读取服务访问令牌 {} 失败", token_path.display()))?
             .trim()
             .to_string();
         if token.len() < 32 {
-            return None;
+            bail!("访问令牌无效，无法连接运行中的 sa serve。");
         }
-        let config = Config::load_or_default(&data_dir.config()).ok()?;
-        let host = match config.server.host {
-            h if h.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            h => h,
-        };
-        let addr = SocketAddr::new(host, config.server.port);
         let base = format!("http://{addr}");
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(2))
             .build()
-            .ok()?;
-        // 用本数据目录的令牌探测 `/api/plugins`，确保端口上听着的是同一个数据目录对应的服务。
-        let resp = http
-            .get(format!("{base}/api/plugins"))
-            .bearer_auth(&token)
+            .context("初始化 HTTP 客户端失败")?;
+
+        // 先无鉴权核对 `/api/health`，确认对端确实是 Myriad 服务后再发送 Bearer 令牌。
+        let health_resp = http
+            .get(format!("{base}/api/health"))
+            .timeout(Duration::from_secs(3))
             .send()
             .await
-            .ok()?;
-        if resp.status().is_success() {
-            Some(Self { base, token, http })
-        } else {
-            None
+            .with_context(|| format!("无法连接运行中的 sa serve（{base}）"))?;
+        if !health_resp.status().is_success() {
+            bail!(
+                "运行中的服务健康检查失败（HTTP {}），拒绝发送访问令牌或回退离线修改。",
+                health_resp.status().as_u16()
+            );
         }
+        let health: Health = health_resp
+            .json()
+            .await
+            .context("目标端口响应不是有效的 Myriad /api/health，拒绝发送访问令牌")?;
+        if health.status != "ok" {
+            bail!(
+                "Myriad 服务状态异常（{}），拒绝发送访问令牌。",
+                health.status
+            );
+        }
+
+        Ok(Self { base, token, http })
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let resp = self
             .http
             .get(format!("{}{}", self.base, path))
+            .timeout(LIVE_REQUEST_TIMEOUT)
             .bearer_auth(&self.token)
             .send()
             .await
@@ -141,10 +170,16 @@ impl LiveClient {
         decode_response(resp).await
     }
 
-    async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+    async fn post_with_timeout<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<T> {
         let resp = self
             .http
             .post(format!("{}{}", self.base, path))
+            .timeout(timeout)
             .bearer_auth(&self.token)
             .json(body)
             .send()
@@ -153,10 +188,16 @@ impl LiveClient {
         decode_response(resp).await
     }
 
+    async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+        self.post_with_timeout(path, body, LIVE_REQUEST_TIMEOUT)
+            .await
+    }
+
     async fn post_empty<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let resp = self
             .http
             .post(format!("{}{}", self.base, path))
+            .timeout(LIVE_REQUEST_TIMEOUT)
             .bearer_auth(&self.token)
             .send()
             .await
@@ -168,6 +209,7 @@ impl LiveClient {
         let resp = self
             .http
             .put(format!("{}{}", self.base, path))
+            .timeout(LIVE_REQUEST_TIMEOUT)
             .bearer_auth(&self.token)
             .json(body)
             .send()
@@ -180,6 +222,7 @@ impl LiveClient {
         let resp = self
             .http
             .delete(format!("{}{}", self.base, path))
+            .timeout(LIVE_REQUEST_TIMEOUT)
             .bearer_auth(&self.token)
             .send()
             .await
@@ -202,9 +245,17 @@ async fn extract_error(resp: reqwest::Response) -> anyhow::Error {
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if let Ok(err) = serde_json::from_str::<ApiError>(&text) {
-        anyhow!("{}（HTTP {}）", err.message, status.as_u16())
+        anyhow!(
+            "{}（HTTP {}）",
+            sanitize_terminal_text(&err.message),
+            status.as_u16()
+        )
     } else if !text.trim().is_empty() {
-        anyhow!("{}（HTTP {}）", text.trim(), status.as_u16())
+        anyhow!(
+            "{}（HTTP {}）",
+            sanitize_terminal_text(text.trim()),
+            status.as_u16()
+        )
     } else {
         anyhow!("请求失败（HTTP {}）", status.as_u16())
     }
@@ -216,10 +267,41 @@ async fn execute(
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<()> {
-    if let Some(client) = LiveClient::detect(data_dir).await {
-        return execute_live(&client, command, input, out).await;
+    data_dir.create()?;
+    match crate::app::try_acquire_data_dir_lock(&data_dir.lock())? {
+        Some(_lock_guard) => execute_offline(data_dir, command, input, out).await,
+        None => {
+            let client = LiveClient::connect_locked_server(data_dir).await?;
+            execute_live(&client, command, input, out).await
+        }
     }
-    execute_offline(data_dir, command, input, out).await
+}
+
+/// 在线调用服务端时，把调用方当前目录的相对本地路径预先解析为绝对 `path:...`，
+/// 避免 CLI 与 `sa serve` 工作目录不同导致服务端找错目录；远程 `git+...` / `http(s)://` 保持原样。
+fn resolve_live_install_source(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("git+")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+    {
+        return Ok(trimmed.to_string());
+    }
+    let has_prefix = trimmed.starts_with("path:");
+    let path_str = trimmed.strip_prefix("path:").unwrap_or(trimmed);
+    let path = Path::new(path_str);
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        let cwd = std::env::current_dir().context("无法获取当前工作目录")?;
+        let joined = cwd.join(path);
+        std::fs::canonicalize(&joined).unwrap_or(joined)
+    };
+    if has_prefix {
+        Ok(format!("path:{}", resolved.display()))
+    } else {
+        Ok(resolved.to_string_lossy().into_owned())
+    }
 }
 
 async fn execute_live(
@@ -239,10 +321,15 @@ async fn execute_live(
             yes,
             no_enable,
         } => {
+            let resolved_source = resolve_live_install_source(&source)?;
             let preview: PluginInstallPreview = client
-                .post(
+                .post_with_timeout(
                     "/api/plugins",
-                    &PreparePluginInstallRequest { source, sha256 },
+                    &PreparePluginInstallRequest {
+                        source: resolved_source,
+                        sha256,
+                    },
+                    LIVE_INSTALL_TIMEOUT,
                 )
                 .await?;
             print_preview(&preview, out)?;
@@ -252,7 +339,7 @@ async fn execute_live(
             }
             let path = format!("/api/plugins/{}/confirm", encode_segment(&preview.name));
             let installed: PluginSummary = client
-                .post(
+                .post_with_timeout(
                     &path,
                     &ConfirmPluginInstallRequest {
                         install_id: Some(preview.install_id),
@@ -260,13 +347,14 @@ async fn execute_live(
                         sha256: None,
                         enable: Some(!no_enable),
                     },
+                    LIVE_INSTALL_TIMEOUT,
                 )
                 .await?;
             writeln!(
                 out,
                 "✓ 已安装插件「{}@{}」，状态：{}",
-                installed.name,
-                installed.version,
+                sanitize_terminal_text(&installed.name),
+                sanitize_terminal_text(&installed.version),
                 state_label(installed.state)
             )?;
         }
@@ -277,15 +365,19 @@ async fn execute_live(
             writeln!(
                 out,
                 "✓ 插件「{}@{}」已启用（{}）",
-                summary.name,
-                summary.version,
+                sanitize_terminal_text(&summary.name),
+                sanitize_terminal_text(&summary.version),
                 state_label(summary.state)
             )?;
         }
         PluginCommand::Disable { name } => {
             let path = format!("/api/plugins/{}/disable", encode_segment(&name));
             let summary: PluginSummary = client.post_empty(&path).await?;
-            writeln!(out, "✓ 插件「{}」已停用", summary.name)?;
+            writeln!(
+                out,
+                "✓ 插件「{}」已停用",
+                sanitize_terminal_text(&summary.name)
+            )?;
         }
         PluginCommand::Version { name, version } => {
             let path = format!("/api/plugins/{}/version", encode_segment(&name));
@@ -295,8 +387,8 @@ async fn execute_live(
             writeln!(
                 out,
                 "✓ 插件「{}」已切换至版本 {}（{}）",
-                summary.name,
-                summary.version,
+                sanitize_terminal_text(&summary.name),
+                sanitize_terminal_text(&summary.version),
                 state_label(summary.state)
             )?;
         }
@@ -306,30 +398,37 @@ async fn execute_live(
             writeln!(
                 out,
                 "✓ 插件「{}@{}」已重启（{}）",
-                summary.name,
-                summary.version,
+                sanitize_terminal_text(&summary.name),
+                sanitize_terminal_text(&summary.version),
                 state_label(summary.state)
             )?;
         }
         PluginCommand::Config { name, set } => {
-            let list: Vec<PluginSummary> = client.get("/api/plugins").await?;
-            let current = list
-                .into_iter()
-                .find(|p| p.name == name)
-                .ok_or_else(|| anyhow!("没有叫「{name}」的插件"))?;
             if set.is_empty() {
+                let list: Vec<PluginSummary> = client.get("/api/plugins").await?;
+                let current = list
+                    .into_iter()
+                    .find(|p| p.name == name)
+                    .ok_or_else(|| anyhow!("没有叫「{name}」的插件"))?;
                 writeln!(out, "{}", serde_json::to_string_pretty(&current.config)?)?;
                 return Ok(());
             }
-            let merged = apply_config_assignments(&current.config, &set)?;
+            let patch = parse_config_assignments(&set)?;
             let path = format!("/api/plugins/{}/config", encode_segment(&name));
             let updated: PluginSummary = client
-                .put(&path, &UpdatePluginConfigRequest { config: merged })
+                .put(
+                    &path,
+                    &UpdatePluginConfigRequest {
+                        config: patch,
+                        merge: Some(true),
+                        unset: None,
+                    },
+                )
                 .await?;
             writeln!(
                 out,
                 "✓ 已更新插件「{}」的配置：\n{}",
-                updated.name,
+                sanitize_terminal_text(&updated.name),
                 serde_json::to_string_pretty(&updated.config)?
             )?;
         }
@@ -347,7 +446,8 @@ async fn execute_live(
             client.delete(&path).await?;
             writeln!(
                 out,
-                "✓ 已卸载插件「{name}」（{}数据目录）",
+                "✓ 已卸载插件「{}」（{}数据目录）",
+                sanitize_terminal_text(&name),
                 if keep_data { "保留" } else { "已清理" }
             )?;
         }
@@ -401,8 +501,8 @@ async fn execute_offline(
                 writeln!(
                     out,
                     "✓ 已离线安装插件「{}@{}」（状态：{}；下次启动 sa serve 时生效）",
-                    summary.name,
-                    summary.version,
+                    sanitize_terminal_text(&summary.name),
+                    sanitize_terminal_text(&summary.version),
                     state_label(summary.state)
                 )?;
             }
@@ -414,7 +514,8 @@ async fn execute_offline(
                 writeln!(
                     out,
                     "✓ 插件「{}@{}」已校验通过并标记为启用（下次启动 sa serve 时加载）",
-                    st.name, st.version
+                    sanitize_terminal_text(&st.name),
+                    sanitize_terminal_text(&st.version)
                 )?;
             }
             PluginCommand::Disable { name } => {
@@ -422,14 +523,19 @@ async fn execute_offline(
                     bail!("没有叫「{name}」的插件");
                 }
                 host.disable(&name).await.map_err(|e| anyhow!("{e}"))?;
-                writeln!(out, "✓ 插件「{name}」已标记为停用")?;
+                writeln!(out, "✓ 插件「{}」已标记为停用", sanitize_terminal_text(&name))?;
             }
             PluginCommand::Version { name, version } => {
                 let st = host
                     .switch_version(&name, &version)
                     .await
                     .map_err(|e| anyhow!("{e}"))?;
-                writeln!(out, "✓ 插件「{}」已切换至版本 {}", st.name, st.version)?;
+                writeln!(
+                    out,
+                    "✓ 插件「{}」已切换至版本 {}",
+                    sanitize_terminal_text(&st.name),
+                    sanitize_terminal_text(&st.version)
+                )?;
             }
             PluginCommand::Restart { .. } => {
                 bail!("当前数据目录未检测到正在运行的 sa serve；请先启动服务后再执行 sa plugin restart。");
@@ -442,20 +548,25 @@ async fn execute_offline(
                     writeln!(out, "{}", serde_json::to_string_pretty(&current.config)?)?;
                     return Ok(());
                 }
-                let merged = apply_config_assignments(&current.config, &set)?;
-                let map: BTreeMap<String, Value> = merged
+                let patch = parse_config_assignments(&set)?;
+                let map: BTreeMap<String, Value> = patch
                     .as_object()
                     .cloned()
                     .unwrap_or_default()
                     .into_iter()
                     .collect();
-                host.set_config(&name, map)
+                host.patch_config(&name, map, &[])
                     .await
                     .map_err(|e| anyhow!("{e}"))?;
+                let updated = host
+                    .summary(&name)
+                    .map(|s| s.config)
+                    .unwrap_or(Value::Object(Default::default()));
                 writeln!(
                     out,
-                    "✓ 已更新插件「{name}」的配置：\n{}",
-                    serde_json::to_string_pretty(&merged)?
+                    "✓ 已更新插件「{}」的配置：\n{}",
+                    sanitize_terminal_text(&name),
+                    serde_json::to_string_pretty(&updated)?
                 )?;
             }
             PluginCommand::Logs { .. } => {
@@ -467,7 +578,8 @@ async fn execute_offline(
                     .map_err(|e| anyhow!("{e}"))?;
                 writeln!(
                     out,
-                    "✓ 已卸载插件「{name}」（{}数据目录）",
+                    "✓ 已卸载插件「{}」（{}数据目录）",
+                    sanitize_terminal_text(&name),
                     if purge_data { "已清理" } else { "保留" }
                 )?;
             }
@@ -477,6 +589,25 @@ async fn execute_offline(
     .await;
     host.shutdown_all().await;
     res
+}
+
+/// 转义终端控制字符与 Unicode 双向覆盖字符，防止恶意插件清单利用 ANSI/CSI/CR 序列伪造或隐藏权限提示。
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let is_bidi = matches!(
+            ch,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        );
+        if ch.is_control() || is_bidi {
+            for esc in ch.escape_default() {
+                out.push(esc);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn state_label(state: PluginApiState) -> &'static str {
@@ -502,7 +633,11 @@ fn print_plugin_list(list: &[PluginSummary], out: &mut impl Write) -> Result<()>
         let caps = if item.capabilities.is_empty() {
             "-".to_string()
         } else {
-            item.capabilities.join(",")
+            item.capabilities
+                .iter()
+                .map(|c| sanitize_terminal_text(c))
+                .collect::<Vec<_>>()
+                .join(",")
         };
         let tag = if item.builtin { "[内置]" } else { "" };
         let breaker = if item.circuit_tripped {
@@ -514,32 +649,50 @@ fn print_plugin_list(list: &[PluginSummary], out: &mut impl Write) -> Result<()>
             out,
             "[{}]  {}@{}  {}{}  能力: {}  {}",
             state_label(item.state),
-            item.name,
-            item.version,
+            sanitize_terminal_text(&item.name),
+            sanitize_terminal_text(&item.version),
             tag,
             breaker,
             caps,
-            item.detail
+            sanitize_terminal_text(&item.detail)
         )?;
     }
     Ok(())
 }
 
 fn print_preview(preview: &PluginInstallPreview, out: &mut impl Write) -> Result<()> {
-    writeln!(out, "插件：{}@{}", preview.name, preview.version)?;
+    writeln!(
+        out,
+        "插件：{}@{}",
+        sanitize_terminal_text(&preview.name),
+        sanitize_terminal_text(&preview.version)
+    )?;
     if !preview.description.is_empty() {
-        writeln!(out, "简介：{}", preview.description)?;
+        writeln!(
+            out,
+            "简介：{}",
+            sanitize_terminal_text(&preview.description)
+        )?;
     }
-    writeln!(out, "协议要求：{}", preview.protocol)?;
-    writeln!(out, "来源：{}", preview.source)?;
-    writeln!(out, "SHA-256：{}", preview.sha256)?;
+    writeln!(
+        out,
+        "协议要求：{}",
+        sanitize_terminal_text(&preview.protocol)
+    )?;
+    writeln!(out, "来源：{}", sanitize_terminal_text(&preview.source))?;
+    writeln!(out, "SHA-256：{}", sanitize_terminal_text(&preview.sha256))?;
     writeln!(
         out,
         "提供能力：{}",
         if preview.capabilities.is_empty() {
             "无".into()
         } else {
-            preview.capabilities.join("、")
+            preview
+                .capabilities
+                .iter()
+                .map(|c| sanitize_terminal_text(c))
+                .collect::<Vec<_>>()
+                .join("、")
         }
     )?;
     writeln!(
@@ -550,12 +703,12 @@ fn print_preview(preview: &PluginInstallPreview, out: &mut impl Write) -> Result
     writeln!(
         out,
         "  读取目录：{}",
-        format_list(&preview.permissions.read, "无")
+        format_sanitized_list(&preview.permissions.read, "无")
     )?;
     writeln!(
         out,
         "  写入目录：{}",
-        format_list(&preview.permissions.write, "无")
+        format_sanitized_list(&preview.permissions.write, "无")
     )?;
     writeln!(
         out,
@@ -570,7 +723,7 @@ fn print_preview(preview: &PluginInstallPreview, out: &mut impl Write) -> Result
     writeln!(
         out,
         "  环境变量密钥：{}",
-        format_list(&preview.permissions.secrets, "无")
+        format_sanitized_list(&preview.permissions.secrets, "无")
     )?;
     writeln!(
         out,
@@ -584,7 +737,7 @@ fn print_preview(preview: &PluginInstallPreview, out: &mut impl Write) -> Result
     if !preview.new_permissions.is_empty() {
         writeln!(out, "⚠ 升级新增权限：")?;
         for item in &preview.new_permissions {
-            writeln!(out, "  - {item}")?;
+            writeln!(out, "  - {}", sanitize_terminal_text(item))?;
         }
     }
     Ok(())
@@ -601,16 +754,23 @@ fn enforcement_label(perms: &PluginPermissionView) -> &'static str {
 fn network_label(perms: &PluginPermissionView) -> String {
     match perms.network_mode.as_str() {
         "all" => "允许全部域名".into(),
-        "domains" => format!("仅限：{}", perms.network_domains.join("、")),
+        "domains" => format!(
+            "仅限：{}",
+            format_sanitized_list(&perms.network_domains, "无")
+        ),
         _ => "禁止".into(),
     }
 }
 
-fn format_list(items: &[String], empty: &str) -> String {
+fn format_sanitized_list(items: &[String], empty: &str) -> String {
     if items.is_empty() {
         empty.into()
     } else {
-        items.join("、")
+        items
+            .iter()
+            .map(|s| sanitize_terminal_text(s))
+            .collect::<Vec<_>>()
+            .join("、")
     }
 }
 
@@ -625,7 +785,11 @@ fn ask_confirm(input: &mut impl BufRead, out: &mut impl Write) -> Result<bool> {
 
 fn print_logs(logs: &PluginLogsResponse, tail: Option<usize>, out: &mut impl Write) -> Result<()> {
     if logs.lines.is_empty() {
-        writeln!(out, "插件「{}」暂无日志输出。", logs.name)?;
+        writeln!(
+            out,
+            "插件「{}」暂无日志输出。",
+            sanitize_terminal_text(&logs.name)
+        )?;
         return Ok(());
     }
     let slice = match tail {
@@ -633,13 +797,13 @@ fn print_logs(logs: &PluginLogsResponse, tail: Option<usize>, out: &mut impl Wri
         _ => logs.lines.as_slice(),
     };
     for line in slice {
-        writeln!(out, "{line}")?;
+        writeln!(out, "{}", sanitize_terminal_text(line))?;
     }
     Ok(())
 }
 
-fn apply_config_assignments(base: &Value, pairs: &[String]) -> Result<Value> {
-    let mut obj = base.as_object().cloned().unwrap_or_default();
+fn parse_config_assignments(pairs: &[String]) -> Result<Value> {
+    let mut obj = serde_json::Map::new();
     for pair in pairs {
         let Some((key, raw)) = pair.split_once('=') else {
             bail!("配置参数格式应为 KEY=VALUE，收到：「{pair}」");
@@ -701,8 +865,36 @@ limit = {{ type = "integer", default = 5 }}
         .unwrap();
     }
 
+    #[test]
+    fn sanitize_terminal_text_neutralizes_ansi_and_bidi_controls() {
+        let evil = "ok\x1b[2J\x1b[H\rfake\u{202E}txt\nline2";
+        let safe = sanitize_terminal_text(evil);
+        assert!(!safe.contains('\x1b'));
+        assert!(!safe.contains('\r'));
+        assert!(!safe.contains('\n'));
+        assert!(!safe.contains('\u{202E}'));
+        assert!(safe.contains("ok"));
+        assert!(safe.contains("fake"));
+    }
+
+    #[test]
+    fn resolve_live_install_source_absolutizes_relative_local_paths() {
+        assert_eq!(
+            resolve_live_install_source("git+https://github.com/a/b#v1.0.0").unwrap(),
+            "git+https://github.com/a/b#v1.0.0"
+        );
+        let rel = resolve_live_install_source(".").unwrap();
+        assert!(
+            Path::new(&rel).is_absolute(),
+            "expected absolute path: {rel}"
+        );
+        let prefixed = resolve_live_install_source("path:.").unwrap();
+        assert!(prefixed.starts_with("path:"));
+        assert!(Path::new(prefixed.strip_prefix("path:").unwrap()).is_absolute());
+    }
+
     #[tokio::test]
-    async fn offline_plugin_cli_install_config_switch_and_remove() {
+    async fn offline_plugin_cli_install_no_enable_keeps_active_version_and_lock_guards_server() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = DataDir::resolve(Some(tmp.path().join("data"))).unwrap();
         let src_v1 = tmp.path().join("v1");
@@ -711,7 +903,7 @@ limit = {{ type = "integer", default = 5 }}
         write_sample_plugin(&src_v2, "1.1.0");
 
         let mut out = Vec::new();
-        execute_offline(
+        execute(
             &data_dir,
             PluginCommand::Install {
                 source: src_v1.to_string_lossy().into_owned(),
@@ -728,43 +920,52 @@ limit = {{ type = "integer", default = 5 }}
         assert!(text.contains("权限声明"), "{text}");
         assert!(text.contains("cli-sample@1.0.0"), "{text}");
 
-        // 安装 v1.1.0 并切回 1.0.0
+        // 离线用 --no-enable 安装 v1.1.0 时，plugins.lock 必须继续保持 1.0.0 为激活版本！
         let mut out = Vec::new();
-        execute_offline(
+        execute(
             &data_dir,
             PluginCommand::Install {
                 source: src_v2.to_string_lossy().into_owned(),
                 sha256: None,
                 yes: true,
-                no_enable: false,
+                no_enable: true,
             },
             &mut Cursor::new(""),
             &mut out,
         )
         .await
         .unwrap();
+        let lock = sa_plugin::load_lock(&data_dir.plugins()).unwrap();
+        let entry = lock.plugin.iter().find(|p| p.name == "cli-sample").unwrap();
+        assert_eq!(entry.version, "1.0.0");
+        assert!(entry.enabled);
 
+        // 显式切到 1.1.0 再切回 1.0.0
         let mut out = Vec::new();
-        execute_offline(
+        execute(
             &data_dir,
             PluginCommand::Version {
                 name: "cli-sample".into(),
-                version: "1.0.0".into(),
+                version: "1.1.0".into(),
             },
             &mut Cursor::new(""),
             &mut out,
         )
         .await
         .unwrap();
-        assert!(String::from_utf8(out).unwrap().contains("1.0.0"));
+        assert!(String::from_utf8(out).unwrap().contains("1.1.0"));
 
-        // 配置更新
+        // 配置更新（增量合并，保留额外键）
         let mut out = Vec::new();
-        execute_offline(
+        execute(
             &data_dir,
             PluginCommand::Config {
                 name: "cli-sample".into(),
-                set: vec!["greeting=你好".into(), "limit=20".into()],
+                set: vec![
+                    "greeting=你好".into(),
+                    "limit=20".into(),
+                    "custom_key=keep".into(),
+                ],
             },
             &mut Cursor::new(""),
             &mut out,
@@ -773,12 +974,31 @@ limit = {{ type = "integer", default = 5 }}
         .unwrap();
         let cfg_text = String::from_utf8(out).unwrap();
         assert!(cfg_text.contains("\"limit\": 20"), "{cfg_text}");
+        assert!(cfg_text.contains("\"custom_key\": \"keep\""), "{cfg_text}");
 
-        // 卸载（默认保留 data/）
+        // 若数据目录锁被另一进程持有且没有可用的运行中服务，绝不回退离线删改插件文件。
+        let held_lock = crate::app::try_acquire_data_dir_lock(&data_dir.lock())
+            .unwrap()
+            .expect("lock should be free");
+        let mut out = Vec::new();
+        let blocked = execute(
+            &data_dir,
+            PluginCommand::Remove {
+                name: "cli-sample".into(),
+                purge_data: false,
+            },
+            &mut Cursor::new(""),
+            &mut out,
+        )
+        .await;
+        assert!(blocked.is_err(), "锁被持有时绝不允许离线删除插件");
+        drop(held_lock);
+
+        // 释放锁后卸载（默认保留 data/）
         let marker = data_dir.plugins().join("cli-sample/data/keep.txt");
         std::fs::write(&marker, "ok").unwrap();
         let mut out = Vec::new();
-        execute_offline(
+        execute(
             &data_dir,
             PluginCommand::Remove {
                 name: "cli-sample".into(),

@@ -4,11 +4,12 @@ import { EXTENSIONS_CHANGED } from "../api/extensions";
 import {
   PLUGINS_CHANGED,
   PLUGIN_STATE_LABEL,
+  canTogglePluginEnabled,
   capabilityLabel,
   configDraftOf,
   enforcementLabel,
   originLabel,
-  parseConfigDraft,
+  parseDirtyConfigDraft,
   permissionRows,
   pluginDot,
 } from "../api/plugins";
@@ -31,7 +32,8 @@ export function PluginsPanel() {
   // 单个插件详情展开（版本切换 / 权限 / 配置 / 日志 / 卸载）
   const [expanded, setExpanded] = useState<string | null>(null);
   const [versionPick, setVersionPick] = useState<Record<string, string>>({});
-  const [configDrafts, setConfigDrafts] = useState<Record<string, Record<string, string>>>({});
+  // 仅保存用户实际改动的脏字段；未改动的字段直接派生自最新服务端快照，避免覆盖 CLI/并发改动或隐藏键。
+  const [dirtyConfig, setDirtyConfig] = useState<Record<string, Record<string, string>>>({});
   const [logsByPlugin, setLogsByPlugin] = useState<Record<string, string[]>>({});
   const [logsLoading, setLogsLoading] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<string | null>(null);
@@ -84,12 +86,6 @@ export function PluginsPanel() {
     setRemoveTarget(null);
     setKeepData(true);
     setVersionPick((prev) => ({ ...prev, [plugin.name]: plugin.version }));
-    if (plugin.config_schema.length > 0) {
-      setConfigDrafts((prev) => ({
-        ...prev,
-        [plugin.name]: configDraftOf(plugin.config_schema, plugin.config),
-      }));
-    }
     void loadLogs(plugin.name);
   };
 
@@ -153,15 +149,28 @@ export function PluginsPanel() {
   };
 
   const handleSaveConfig = async (plugin: PluginSummary) => {
-    const draft = configDrafts[plugin.name] ?? configDraftOf(plugin.config_schema, plugin.config);
-    const parsed = parseConfigDraft(plugin.config_schema, draft);
+    const dirty = dirtyConfig[plugin.name] ?? {};
+    if (Object.keys(dirty).length === 0) {
+      setNotice("配置没有改动");
+      return;
+    }
+    const parsed = parseDirtyConfigDraft(plugin.config_schema, dirty);
     if (!parsed.ok) {
       setError(parsed.error);
       return;
     }
-    await runAction(plugin.name, `已保存插件「${plugin.name}」的配置`, () =>
-      api.updatePluginConfig(plugin.name, { config: parsed.value }),
-    );
+    await runAction(plugin.name, `已保存插件「${plugin.name}」的配置`, async () => {
+      await api.updatePluginConfig(plugin.name, {
+        config: parsed.updates,
+        merge: true,
+        ...(parsed.unset.length > 0 ? { unset: parsed.unset } : {}),
+      });
+      setDirtyConfig((prev) => {
+        const copy = { ...prev };
+        delete copy[plugin.name];
+        return copy;
+      });
+    });
   };
 
   if (!plugins) {
@@ -342,8 +351,10 @@ export function PluginsPanel() {
               const isRunning = plugin.state === "running";
               const pickedVer = versionPick[plugin.name] ?? plugin.version;
               const logs = logsByPlugin[plugin.name];
-              const draft =
-                configDrafts[plugin.name] ?? configDraftOf(plugin.config_schema, plugin.config);
+              const baseDraft = configDraftOf(plugin.config_schema, plugin.config);
+              const pluginDirty = dirtyConfig[plugin.name] ?? {};
+              const hasDirtyConfig = Object.keys(pluginDirty).length > 0;
+              const toggleable = canTogglePluginEnabled(plugin);
 
               return (
                 <li key={plugin.name} className="sa-member sa-plugin-card">
@@ -400,21 +411,24 @@ export function PluginsPanel() {
                     <div className="sa-plugin-detail">
                       {/* 生命周期操作 */}
                       <div className="sa-plugin-actions">
-                        {!plugin.builtin && !isRunning && (
+                        {toggleable && !isRunning && (
                           <button
                             type="button"
                             className="sa-button"
                             disabled={isBusy}
                             onClick={() =>
                               void runAction(plugin.name, `已启用插件「${plugin.name}」`, () =>
-                                api.enablePlugin(plugin.name, { version: plugin.version }),
+                                api.enablePlugin(
+                                  plugin.name,
+                                  plugin.builtin ? {} : { version: plugin.version },
+                                ),
                               )
                             }
                           >
                             启用
                           </button>
                         )}
-                        {(isRunning || plugin.state === "degraded") && (
+                        {toggleable && (isRunning || plugin.state === "degraded") && (
                           <button
                             type="button"
                             className="sa-button sa-button-quiet"
@@ -427,6 +441,11 @@ export function PluginsPanel() {
                           >
                             停用
                           </button>
+                        )}
+                        {!toggleable && (
+                          <span className="sa-plugin-meta-line">
+                            由 config.toml 托管，可在「技能和 MCP」页热重载
+                          </span>
                         )}
                         {!plugin.builtin && (
                           <button
@@ -564,52 +583,52 @@ export function PluginsPanel() {
                         <div className="sa-plugin-subblock">
                           <div className="sa-plugin-subhead">插件配置</div>
                           <div className="sa-form">
-                            {plugin.config_schema.map((field) => (
-                              <label key={field.key} className="sa-field">
-                                <span>
-                                  {field.label}
-                                  {field.required ? " *" : ""}
-                                </span>
-                                {field.field_type === "boolean" ? (
-                                  <select
-                                    value={draft[field.key] ?? "false"}
-                                    disabled={isBusy}
-                                    onChange={(event) =>
-                                      setConfigDrafts((prev) => ({
-                                        ...prev,
-                                        [plugin.name]: {
-                                          ...draft,
-                                          [field.key]: event.target.value,
-                                        },
-                                      }))
-                                    }
-                                  >
-                                    <option value="true">开启（true）</option>
-                                    <option value="false">关闭（false）</option>
-                                  </select>
-                                ) : (
-                                  <input
-                                    value={draft[field.key] ?? ""}
-                                    placeholder={field.description || field.field_type}
-                                    disabled={isBusy}
-                                    onChange={(event) =>
-                                      setConfigDrafts((prev) => ({
-                                        ...prev,
-                                        [plugin.name]: {
-                                          ...draft,
-                                          [field.key]: event.target.value,
-                                        },
-                                      }))
-                                    }
-                                  />
-                                )}
-                              </label>
-                            ))}
+                            {plugin.config_schema.map((field) => {
+                              const currentVal = Object.prototype.hasOwnProperty.call(
+                                pluginDirty,
+                                field.key,
+                              )
+                                ? pluginDirty[field.key]!
+                                : (baseDraft[field.key] ?? "");
+                              const onFieldChange = (nextVal: string) =>
+                                setDirtyConfig((prev) => ({
+                                  ...prev,
+                                  [plugin.name]: {
+                                    ...(prev[plugin.name] ?? {}),
+                                    [field.key]: nextVal,
+                                  },
+                                }));
+                              return (
+                                <label key={field.key} className="sa-field">
+                                  <span>
+                                    {field.label}
+                                    {field.required ? " *" : ""}
+                                  </span>
+                                  {field.field_type === "boolean" ? (
+                                    <select
+                                      value={currentVal || "false"}
+                                      disabled={isBusy}
+                                      onChange={(event) => onFieldChange(event.target.value)}
+                                    >
+                                      <option value="true">开启（true）</option>
+                                      <option value="false">关闭（false）</option>
+                                    </select>
+                                  ) : (
+                                    <input
+                                      value={currentVal}
+                                      placeholder={field.description || field.field_type}
+                                      disabled={isBusy}
+                                      onChange={(event) => onFieldChange(event.target.value)}
+                                    />
+                                  )}
+                                </label>
+                              );
+                            })}
                             <div className="sa-plugin-actions">
                               <button
                                 type="button"
                                 className="sa-button sa-button-quiet"
-                                disabled={isBusy}
+                                disabled={isBusy || !hasDirtyConfig}
                                 onClick={() => void handleSaveConfig(plugin)}
                               >
                                 保存配置

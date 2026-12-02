@@ -381,3 +381,184 @@ async fn plugin_http_rejects_bad_sha256_and_remote_git_without_sha256() {
         .unwrap();
     assert_eq!(missing_logs.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn plugin_http_merge_config_preserves_hidden_keys_and_my_skills_re_enables() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, _engine, orchestrator) = build_app(tmp.path());
+
+    // 1. 注册内置 my-skills，停用后再重新启用应无缝恢复
+    let skills_dir = tmp.path().join("my-skills");
+    std::fs::create_dir_all(skills_dir.join("ops")).unwrap();
+    std::fs::write(
+        skills_dir.join("ops/SKILL.md"),
+        "---\nname: 运维\ndescription: 内置运维技能\n---\n正文\n",
+    )
+    .unwrap();
+    orchestrator.use_skills(skills_dir);
+
+    let dis: PluginSummary = read_json(
+        app.clone()
+            .oneshot(req_json("POST", "/api/plugins/my-skills/disable", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(dis.state, PluginApiState::Disabled);
+    assert!(orchestrator.plugin_host().load_skills().skills.is_empty());
+
+    let re_en: PluginSummary = read_json(
+        app.clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/plugins/my-skills/enable",
+                Some(json!({})),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(re_en.state, PluginApiState::Running);
+    assert_eq!(orchestrator.plugin_host().load_skills().skills.len(), 1);
+
+    // 2. merge=true 增量保存配置必须保留表单未展示的自定义键与并发写入的字段
+    let src = tmp.path().join("src-merge");
+    write_skill_plugin(&src, "merge-kit", "1.0.0", false);
+    let preview: PluginInstallPreview = read_json(
+        app.clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/plugins",
+                Some(json!({ "source": src.to_string_lossy() })),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let _: PluginSummary = read_json(
+        app.clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/plugins/merge-kit/confirm",
+                Some(json!({ "install_id": preview.install_id, "enable": true })),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // 先通过全量写入模拟 CLI 设置隐藏键 custom_endpoint 与 max_items
+    let _: PluginSummary = read_json(
+        app.clone()
+            .oneshot(req_json(
+                "PUT",
+                "/api/plugins/merge-kit/config",
+                Some(json!({
+                    "config": { "custom_endpoint": "https://internal.example", "max_items": 42, "greeting": "old" }
+                })),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // 再以 merge=true 仅更新 greeting 并清除 max_items：custom_endpoint 必须完好保留
+    let merged: PluginSummary = read_json(
+        app.clone()
+            .oneshot(req_json(
+                "PUT",
+                "/api/plugins/merge-kit/config",
+                Some(json!({
+                    "config": { "greeting": "new" },
+                    "merge": true,
+                    "unset": ["max_items"]
+                })),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(merged.config["greeting"], json!("new"));
+    assert_eq!(
+        merged.config["custom_endpoint"],
+        json!("https://internal.example")
+    );
+    assert!(merged.config.get("max_items").is_none());
+
+    orchestrator.plugin_host().shutdown_all().await;
+}
+
+#[tokio::test]
+async fn plugin_http_retains_crash_diagnostic_logs_after_process_exit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, _engine, orchestrator) = build_app(tmp.path());
+
+    // 安装冻结 v1.0 化石插件并触发一次受控崩溃，验证退出后通过 /logs 仍能看到崩溃前 stderr 与宿主诊断日志
+    let fossil_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("protocol/plugin/fossils/1.0")
+        .canonicalize()
+        .unwrap();
+    let preview: PluginInstallPreview = read_json(
+        app.clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/plugins",
+                Some(json!({ "source": fossil_dir.to_string_lossy() })),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let _: PluginSummary = read_json(
+        app.clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/plugins/fossil-v1-0/confirm",
+                Some(json!({ "install_id": preview.install_id, "enable": true })),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // 触发插件进程崩溃退出（fossil plugin.mjs 在退出前写 stderr: "simulated crash triggered via channel/send"）
+    let _ = orchestrator
+        .plugin_host()
+        .call_plugin(
+            "fossil-v1-0",
+            "channel",
+            sa_protocol::plugin::methods::CHANNEL_SEND,
+            json!({ "conversation": "fault:crash", "text": "boom", "cards": [] }),
+            Duration::from_secs(5),
+            Default::default(),
+        )
+        .await;
+
+    // 稍等 on_unhealthy 完成归档后，通过 HTTP 读取日志必须包含崩溃诊断或 stderr
+    let mut found_diag = false;
+    for _ in 0..30 {
+        let resp = app
+            .clone()
+            .oneshot(req_json("GET", "/api/plugins/fossil-v1-0/logs", None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let logs: PluginLogsResponse = read_json(resp).await;
+        if logs
+            .lines
+            .iter()
+            .any(|l| l.contains("simulated crash") || l.contains("宿主诊断"))
+        {
+            found_diag = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        found_diag,
+        "插件崩溃退出后 GET /api/plugins/{{name}}/logs 仍应保留致命 stderr 与宿主诊断日志"
+    );
+
+    orchestrator.plugin_host().shutdown_all().await;
+}

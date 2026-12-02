@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  canTogglePluginEnabled,
   capabilityLabel,
   configDraftOf,
   enforcementLabel,
-  parseConfigDraft,
+  parseDirtyConfigDraft,
   permissionRows,
   pluginDot,
   PLUGIN_STATE_LABEL,
@@ -46,7 +47,7 @@ describe("plugins helpers", () => {
     expect(byLabel["读取轨迹"]?.value).toBe("禁止");
   });
 
-  it("round-trips and validates typed plugin config drafts", () => {
+  it("round-trips and validates only dirty config edits without touching hidden or untouched keys", () => {
     const schema: PluginConfigField[] = [
       { key: "greeting", field_type: "string", label: "问候语", description: "", required: true, default_value: "hi" },
       { key: "retries", field_type: "integer", label: "重试次数", description: "", required: false, default_value: 3 },
@@ -61,16 +62,22 @@ describe("plugins helpers", () => {
       tags: '["a"]',
     });
 
-    const parsed = parseConfigDraft(schema, { ...draft, retries: "7", enabled: "false" });
+    // 只改了 retries 且清空了可选 tags，未改动的 greeting/enabled 不出现在增量补丁中
+    const parsed = parseDirtyConfigDraft(schema, { retries: "7", tags: "" });
     expect(parsed).toEqual({
       ok: true,
-      value: { greeting: "hi", retries: 7, enabled: false, tags: ["a"] },
+      updates: { retries: 7 },
+      unset: ["tags"],
     });
 
-    const badInt = parseConfigDraft(schema, { ...draft, retries: "3.5" });
+    const badInt = parseDirtyConfigDraft(schema, { retries: "3.5" });
     expect(badInt.ok).toBe(false);
 
-    const badArr = parseConfigDraft(schema, { ...draft, tags: "{}" });
+    const badArr = parseDirtyConfigDraft(schema, { tags: "{}" });
     expect(badArr.ok).toBe(false);
+
+    expect(canTogglePluginEnabled({ name: "my-skills", builtin: true })).toBe(true);
+    expect(canTogglePluginEnabled({ name: "legacy-config-hooks", builtin: true })).toBe(false);
+    expect(canTogglePluginEnabled({ name: "demo-kit", builtin: false })).toBe(true);
   });
 });
