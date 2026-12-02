@@ -333,10 +333,19 @@ impl PluginHost {
             .unwrap()
             .get(&manifest.plugin.name)
             .map(|r| r.version.clone());
-        // 正在运行的插件版本目录保持不可变，防止同版本覆盖安装破坏正在服务及回滚依赖的文件。
-        if running_ver.as_deref() == Some(manifest.plugin.version.as_str()) {
+        let mut lock = load_lock(&self.inner.plugins_dir)?;
+        let locked_enabled_ver = lock
+            .plugin
+            .iter()
+            .find(|p| p.name == manifest.plugin.name && p.enabled)
+            .map(|p| p.version.clone());
+        // 正在运行或在锁文件中已启用的同一版本目录保持不可变，防止同版本原地覆盖导致
+        // 运行中回滚失效或离线覆盖后 plugins.lock SHA-256 校验失败。
+        if running_ver.as_deref() == Some(manifest.plugin.version.as_str())
+            || locked_enabled_ver.as_deref() == Some(manifest.plugin.version.as_str())
+        {
             return Err(PluginError::InvalidManifest(format!(
-                "插件「{}@{}」正在运行，不允许原地覆盖运行中的版本目录；请先停用或安装新版本号",
+                "插件「{}@{}」当前处于启用状态，不允许原地覆盖同版本目录；请先停用或安装新版本号",
                 manifest.plugin.name, manifest.plugin.version
             )));
         }
@@ -358,7 +367,6 @@ impl PluginHost {
         );
         save_installed_versions(&plugin_root, &versions)?;
 
-        let mut lock = load_lock(&self.inner.plugins_dir)?;
         let mut keep_active_selection = running_ver.is_some();
         if let Some(existing) = lock
             .plugin
@@ -884,6 +892,13 @@ impl PluginHost {
             )));
         }
         if name == MY_SKILLS_PLUGIN_NAME && override_locked.is_none() {
+            if let Some(requested) = version {
+                if requested != MY_SKILLS_VERSION {
+                    return Err(PluginError::NotFound(format!(
+                        "内置插件「{name}」没有版本 {requested}"
+                    )));
+                }
+            }
             let dir = self.inner.legacy_skills_dir.lock().unwrap().clone();
             let Some(dir) = dir else {
                 return Err(PluginError::NotFound(format!(

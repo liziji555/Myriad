@@ -288,7 +288,10 @@ fn resolve_live_install_source(raw: &str) -> Result<String> {
         return Ok(trimmed.to_string());
     }
     let has_prefix = trimmed.starts_with("path:");
-    let path_str = trimmed.strip_prefix("path:").unwrap_or(trimmed);
+    let path_str = trimmed.strip_prefix("path:").unwrap_or(trimmed).trim();
+    if path_str.is_empty() {
+        bail!("插件来源不能为空");
+    }
     let path = Path::new(path_str);
     let resolved = if path.is_absolute() {
         path.to_path_buf()
@@ -891,6 +894,9 @@ limit = {{ type = "integer", default = 5 }}
         let prefixed = resolve_live_install_source("path:.").unwrap();
         assert!(prefixed.starts_with("path:"));
         assert!(Path::new(prefixed.strip_prefix("path:").unwrap()).is_absolute());
+        assert!(resolve_live_install_source("").is_err());
+        assert!(resolve_live_install_source("   ").is_err());
+        assert!(resolve_live_install_source("path:").is_err());
     }
 
     #[tokio::test]
