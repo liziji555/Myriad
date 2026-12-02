@@ -421,6 +421,27 @@ async fn plugin_http_merge_config_preserves_hidden_keys_and_my_skills_re_enables
     assert_eq!(re_en.state, PluginApiState::Running);
     assert_eq!(orchestrator.plugin_host().load_skills().skills.len(), 1);
 
+    // 停用 my-skills 后通过 restart 接口恢复，技能也必须重新可用
+    let dis2: PluginSummary = read_json(
+        app.clone()
+            .oneshot(req_json("POST", "/api/plugins/my-skills/disable", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(dis2.state, PluginApiState::Disabled);
+    assert!(orchestrator.plugin_host().load_skills().skills.is_empty());
+
+    let restarted_skills: PluginSummary = read_json(
+        app.clone()
+            .oneshot(req_json("POST", "/api/plugins/my-skills/restart", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(restarted_skills.state, PluginApiState::Running);
+    assert_eq!(orchestrator.plugin_host().load_skills().skills.len(), 1);
+
     // 2. merge=true 增量保存配置必须保留表单未展示的自定义键与并发写入的字段
     let src = tmp.path().join("src-merge");
     write_skill_plugin(&src, "merge-kit", "1.0.0", false);
