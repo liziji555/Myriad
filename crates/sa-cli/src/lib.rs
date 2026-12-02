@@ -12,6 +12,7 @@ mod paths;
 mod plugin;
 mod remote;
 mod routine;
+mod scaffold;
 mod serve;
 mod service;
 mod share;

@@ -5,6 +5,7 @@
 //! 宿主不向插件暴露任何核心内部对象，插件仅通过 `sa_protocol::plugin` 协议边界通信。
 
 pub mod admin;
+pub mod compat;
 pub mod host;
 pub mod legacy_hooks;
 pub mod legacy_mcp;
@@ -19,6 +20,10 @@ pub use admin::{
     api_state, diff_new_permissions, is_reserved_builtin_plugin, manifest_capability_labels,
     manifest_config_schema, manifest_permissions_view, validate_config_values,
     PendingInstallManager,
+};
+pub use compat::{
+    default_compat_host_config, schema_validator, test_plugin_directory, validate_schema_value,
+    CompatCheckItem, CompatReport,
 };
 pub use host::{HostConfig, PluginHost, PluginState, PluginStatus};
 pub use legacy_hooks::{PluginHookBackend, LEGACY_HOOKS_PLUGIN_NAME, LEGACY_HOOKS_VERSION};

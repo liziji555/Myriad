@@ -2429,7 +2429,7 @@ impl PluginHost {
 
         if plugin_root.exists() {
             if purge_data {
-                std::fs::remove_dir_all(&plugin_root)?;
+                remove_dir_all_retry(&plugin_root).await?;
             } else {
                 for entry in std::fs::read_dir(&plugin_root)? {
                     let entry = entry?;
@@ -2438,9 +2438,9 @@ impl PluginHost {
                     }
                     let path = entry.path();
                     if path.is_dir() {
-                        std::fs::remove_dir_all(&path)?;
+                        remove_dir_all_retry(&path).await?;
                     } else {
-                        std::fs::remove_file(&path)?;
+                        remove_file_retry(&path).await?;
                     }
                 }
             }
@@ -3068,6 +3068,36 @@ fn schedule_failure_recovery(
         .unwrap()
         .insert(status.name.clone(), status.clone());
     let _ = inner.events.send(status);
+}
+
+fn is_transient_windows_lock(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(err.raw_os_error(), Some(32) | Some(5))
+}
+
+async fn remove_path_retry<F>(mut op: F) -> std::io::Result<()>
+where
+    F: FnMut() -> std::io::Result<()>,
+{
+    for attempt in 0..10 {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if attempt < 9 && is_transient_windows_lock(&err) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+async fn remove_dir_all_retry(path: &Path) -> std::io::Result<()> {
+    remove_path_retry(|| std::fs::remove_dir_all(path)).await
+}
+
+async fn remove_file_retry(path: &Path) -> std::io::Result<()> {
+    remove_path_retry(|| std::fs::remove_file(path)).await
 }
 
 /// 校验并解析插件清单中纯数据资产路径（`skills`/`prompts`/`strategies`），确保：

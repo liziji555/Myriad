@@ -39,5 +39,19 @@ jobs:
       - run: cargo test --workspace
       - name: 插件协议化石兼容测试（02 §8.3）
         run: cargo test -p sa-plugin --test fossil_compat -- --nocapture
+      - name: SDK 与 Schema 一致性及三语言单元测试（P2-8）
+        shell: bash
+        run: |
+          node sdk/codegen/generate.mjs --check
+          node --test sdk/typescript/test/sdk.test.mjs
+          pnpm --dir web exec tsc -p ../sdk/typescript/tsconfig.json --noEmit
+          if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+            PY=python3
+          else
+            PY=python
+          fi
+          "$PY" -m unittest sdk/python/tests/test_sdk.py -v
+          cargo clippy --manifest-path sdk/rust/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path sdk/rust/Cargo.toml
       - name: 生成的前端类型与 Rust 一致
         run: git diff --exit-code -- web/src/api/generated

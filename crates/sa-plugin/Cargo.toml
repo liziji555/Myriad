@@ -8,11 +8,13 @@ license.workspace = true
 [dependencies]
 async-trait.workspace = true
 hex.workspace = true
+jsonschema.workspace = true
 sa-protocol.workspace = true
 sa-tools.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
 tokio-util.workspace = true
@@ -20,8 +22,6 @@ toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-jsonschema = { version = "0.29", default-features = false }
-tempfile.workspace = true
 
 [lints]
 workspace = true

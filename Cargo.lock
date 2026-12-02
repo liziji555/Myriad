@@ -1966,6 +1966,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "hex",
+ "regex",
  "reqwest",
  "rustls",
  "sa-adapters",

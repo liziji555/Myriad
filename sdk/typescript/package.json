@@ -1,0 +1,22 @@
+{
+  "name": "@myriad/plugin-sdk",
+  "version": "0.1.0",
+  "description": "TypeScript / JavaScript SDK for Myriad Plugin Protocol v1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "src/"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/sdk.test.mjs"
+  }
+}
