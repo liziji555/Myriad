@@ -551,19 +551,23 @@ impl Engine {
                 }
             }
 
-            // node_end 钩子拦截门禁：若任务尚未进入 Review 且最近已结束节点被 node_end 钩子拦截要求继续，
-            // 则在后续新节点通过清除拦截之前，禁止通过 deliver 手动绕过直接进入 Review。
+            // node_end 钩子拦截门禁：若任务尚未进入 Review，反向扫描已结束节点历史直到遇到一个真正通过的新节点；
+            // 若在任何新通过节点之前存在被 node_end 钩子拦截的节点（中间即使出现被停止/取消/中断的后续节点也不算解除拦截），
+            // 则禁止通过 deliver 手动绕过直接进入 Review。
             if task.state != TaskState::Review {
                 let task_nodes = nodes::list_for_task(tx, &task.id)?;
-                if let Some(latest_finished) =
-                    task_nodes.iter().rev().find(|n| n.state.is_finished())
-                {
-                    if latest_finished.verdict == Some(sa_protocol::NodeVerdict::Failure)
-                        && latest_finished.verdict_note.contains(NODE_END_VETO_PREFIX)
+                for node in task_nodes.iter().rev().filter(|n| n.state.is_finished()) {
+                    if node.state == sa_protocol::NodeState::Succeeded
+                        && node.verdict == Some(sa_protocol::NodeVerdict::Success)
+                    {
+                        break;
+                    }
+                    if node.verdict == Some(sa_protocol::NodeVerdict::Failure)
+                        && node.verdict_note.contains(NODE_END_VETO_PREFIX)
                     {
                         return Ok(Err(EngineError::Invalid(format!(
-                            "最近节点（{}）被 node_end 钩子拦截要求继续，请先完成补充检查并通过新节点后再交付：{}",
-                            latest_finished.id, latest_finished.verdict_note
+                            "节点（{}）被 node_end 钩子拦截要求继续，且尚未有后续通过节点解除拦截，不能直接交付：{}",
+                            node.id, node.verdict_note
                         ))));
                     }
                 }

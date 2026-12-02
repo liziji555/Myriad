@@ -1330,6 +1330,29 @@ impl PluginHost {
         workdir: Option<&Path>,
         cancel: CancellationToken,
     ) -> Result<HookRunResult> {
+        self.run_hooks_inner(params, workdir, cancel, true).await
+    }
+
+    /// 仅通知模式派发钩子（例如已取消节点的终态清理通知）：
+    /// 按 `priority` 依次通知所有订阅者，忽略其决策且绝不因前序插件返回 `block` 而短路跳过后续订阅者；
+    /// 取消令牌触发时由底层传输层发送 `$/cancel` 并清理挂起请求后返回。
+    pub async fn notify_hooks_with_workdir(
+        &self,
+        params: HookRunParams,
+        workdir: Option<&Path>,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        let _ = self.run_hooks_inner(params, workdir, cancel, false).await?;
+        Ok(())
+    }
+
+    async fn run_hooks_inner(
+        &self,
+        params: HookRunParams,
+        workdir: Option<&Path>,
+        cancel: CancellationToken,
+        short_circuit_on_block: bool,
+    ) -> Result<HookRunResult> {
         let hooks = self.inner.registry.hooks_for_event(params.event);
         let max_out = self.inner.config.fault_policy.max_output_bytes;
         let mut annotations: Vec<String> = Vec::new();
@@ -1349,11 +1372,16 @@ impl PluginHost {
                         out.message = Some(bounded);
                     }
                     match out.decision {
-                        HookDecision::Block => return Ok(out),
-                        HookDecision::Annotate | HookDecision::Allow | HookDecision::Other => {
-                            if let Some(msg) = out.message {
-                                if !msg.trim().is_empty() {
-                                    annotations.push(msg);
+                        HookDecision::Block if short_circuit_on_block => return Ok(out),
+                        HookDecision::Block
+                        | HookDecision::Annotate
+                        | HookDecision::Allow
+                        | HookDecision::Other => {
+                            if short_circuit_on_block {
+                                if let Some(msg) = out.message {
+                                    if !msg.trim().is_empty() {
+                                        annotations.push(msg);
+                                    }
                                 }
                             }
                         }
@@ -1388,18 +1416,16 @@ impl PluginHost {
                             out.message = Some(bounded);
                         }
                         match out.decision {
-                            HookDecision::Block => return Ok(out),
-                            HookDecision::Annotate => {
-                                if let Some(msg) = out.message {
-                                    if !msg.trim().is_empty() {
-                                        annotations.push(msg);
-                                    }
-                                }
-                            }
-                            HookDecision::Allow | HookDecision::Other => {
-                                if let Some(msg) = out.message {
-                                    if !msg.trim().is_empty() {
-                                        annotations.push(msg);
+                            HookDecision::Block if short_circuit_on_block => return Ok(out),
+                            HookDecision::Block
+                            | HookDecision::Annotate
+                            | HookDecision::Allow
+                            | HookDecision::Other => {
+                                if short_circuit_on_block {
+                                    if let Some(msg) = out.message {
+                                        if !msg.trim().is_empty() {
+                                            annotations.push(msg);
+                                        }
                                     }
                                 }
                             }

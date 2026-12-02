@@ -81,6 +81,16 @@ fn write_hook_plugin_dir(
     events: &[&str],
     extra_args: &[String],
 ) -> PathBuf {
+    write_hook_plugin_dir_with_priority(root, name, events, 50, extra_args)
+}
+
+fn write_hook_plugin_dir_with_priority(
+    root: &Path,
+    name: &str,
+    events: &[&str],
+    priority: i32,
+    extra_args: &[String],
+) -> PathBuf {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let mut cmd_parts = vec![fake_hook_plugin_bin().to_string()];
@@ -107,7 +117,7 @@ description = "测试用钩子插件"
 protocol = "^1.0"
 
 [provides]
-hooks = {{ command = [{cmd_toml}], events = [{events_toml}], priority = 50 }}
+hooks = {{ command = [{cmd_toml}], events = [{events_toml}], priority = {priority} }}
 "#
     );
     std::fs::write(dir.join("myriad-plugin.toml"), manifest).unwrap();
@@ -714,5 +724,280 @@ async fn plan_updated_hook_feedback_is_returned_and_resumed_turn_enforces_delaye
             "拦截原因应传回给模型：{second_req}"
         );
         orch2.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn dropped_report_vetoed_by_node_end_stays_resumable_and_skips_task_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let task_end_log = dir.path().join("dropped_task_end.log");
+    let report = json!({ "status": "dropped", "summary": "无需迁移" }).to_string();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("判断不需要做。"),
+        ],
+    );
+    orch.set_master_auto_retry(false);
+
+    let blocker_src = write_hook_plugin_dir_with_priority(
+        dir.path(),
+        "drop-veto-hook",
+        &["node_end"],
+        10,
+        &[
+            "--decision".into(),
+            "block".into(),
+            "--message".into(),
+            "请先核对历史表再决定是否放弃".into(),
+        ],
+    );
+    let watcher_src = write_hook_plugin_dir_with_priority(
+        dir.path(),
+        "drop-task-end-watcher",
+        &["task_end"],
+        20,
+        &["--log".into(), task_end_log.display().to_string()],
+    );
+    orch.plugin_host().install_dir(&blocker_src).await.unwrap();
+    orch.plugin_host()
+        .enable("drop-veto-hook", Some("1.0.0"))
+        .await
+        .unwrap();
+    orch.plugin_host().install_dir(&watcher_src).await.unwrap();
+    orch.plugin_host()
+        .enable("drop-task-end-watcher", Some("1.0.0"))
+        .await
+        .unwrap();
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "dropped 被 node_end 拦截".into(),
+                scope: "验证 dropped 也可被拦截并保持可恢复".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    wait_task_state(&engine, &task.id, TaskState::Blocked).await;
+    assert_eq!(engine.get_task(&task.id).unwrap().state, TaskState::Blocked);
+    assert!(
+        read_hook_log(&task_end_log).is_empty(),
+        "被 node_end 拦截的 dropped 报告绝不能触发 task_end"
+    );
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn stopped_followup_does_not_clear_node_end_delivery_veto() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = json!({ "status": "done", "summary": "初版交付" }).to_string();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("提交。"),
+            // 第二次恢复运行挂起等待手动停止。
+            MockReply::Hang(vec![]),
+        ],
+    );
+    orch.set_master_auto_retry(false);
+
+    let plugin_src = write_hook_plugin_dir(
+        dir.path(),
+        "veto-persistence-guard",
+        &["node_end"],
+        &[
+            "--decision".into(),
+            "block".into(),
+            "--message".into(),
+            "缺少校验和，拒绝交付".into(),
+        ],
+    );
+    orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+    orch.plugin_host()
+        .enable("veto-persistence-guard", Some("1.0.0"))
+        .await
+        .unwrap();
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "停止后续运行不得消除拦截".into(),
+                scope: "验证 Cancelled 节点不能清除 node_end 拦截".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+    wait_task_state(&engine, &task.id, TaskState::Blocked).await;
+
+    // 恢复任务后立即在运行中手动停止，写入一条 Cancelled 节点。
+    orch.resume_task(&task.id, "重试一次".into(), None)
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Working).await;
+    assert!(orch.stop_task(&task.id));
+    wait_task_state(&engine, &task.id, TaskState::Blocked).await;
+
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[1].state, NodeState::Cancelled);
+
+    // 即使最新节点是 Cancelled，早先的 node_end 拦截尚未被通过节点清除，手动 deliver 仍须被拒绝。
+    let err = engine
+        .deliver_task(
+            &room_id,
+            &bot.id,
+            &task.id,
+            "绕过交付",
+            &[],
+            &std::collections::HashMap::new(),
+            sa_engine::DEFAULT_CURRENCY,
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("node_end"),
+        "取消后的后续节点不得清除 node_end 拦截：{err}"
+    );
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancellation_node_end_notifies_all_subscribers_and_sends_rpc_cancel_on_deadline() {
+    // 场景 1：priority 10 的阻塞钩子 + priority 20 的清理观察者，停止节点时两者都必须收到通知。
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let first_log = dir.path().join("first_blocker.log");
+        let second_log = dir.path().join("second_cleanup.log");
+        let (engine, orch, _mock, room_id) = boot(dir.path(), vec![MockReply::Hang(vec![])]);
+
+        let first_src = write_hook_plugin_dir_with_priority(
+            dir.path(),
+            "first-blocker",
+            &["node_end"],
+            10,
+            &[
+                "--log".into(),
+                first_log.display().to_string(),
+                "--decision".into(),
+                "block".into(),
+                "--message".into(),
+                "高优阻断".into(),
+            ],
+        );
+        let second_src = write_hook_plugin_dir_with_priority(
+            dir.path(),
+            "second-cleanup",
+            &["node_end"],
+            20,
+            &["--log".into(), second_log.display().to_string()],
+        );
+        orch.plugin_host().install_dir(&first_src).await.unwrap();
+        orch.plugin_host()
+            .enable("first-blocker", Some("1.0.0"))
+            .await
+            .unwrap();
+        orch.plugin_host().install_dir(&second_src).await.unwrap();
+        orch.plugin_host()
+            .enable("second-cleanup", Some("1.0.0"))
+            .await
+            .unwrap();
+
+        let bot = engine.list_bots().unwrap().remove(0);
+        let task = orch
+            .create_task(
+                &room_id,
+                CreateTaskRequest {
+                    title: "多订阅者取消通知".into(),
+                    scope: "高优 block 不得短路后续清理钩子".into(),
+                    acceptance: None,
+                    owner_bot_id: Some(bot.id),
+                },
+            )
+            .await
+            .unwrap();
+        wait_task_state(&engine, &task.id, TaskState::Working).await;
+        assert!(orch.stop_task(&task.id));
+        wait_task_state(&engine, &task.id, TaskState::Blocked).await;
+
+        assert_eq!(read_hook_log(&first_log).len(), 1);
+        assert_eq!(
+            read_hook_log(&second_log).len(),
+            1,
+            "后续清理钩子必须同样收到 cancelled 通知"
+        );
+        orch.shutdown().await;
+    }
+
+    // 场景 2：通知到达截止令牌时真正向插件发送 `$/cancel`，不丢弃未取消的 RPC。
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel_log = dir.path().join("rpc_cancel.log");
+        let signal_file = dir.path().join("slow_notify_entered.sig");
+        let (_engine, orch, _mock, _room_id) = boot(dir.path(), vec![]);
+
+        let slow_src = write_hook_plugin_dir(
+            dir.path(),
+            "slow-cancel-notify",
+            &["node_end"],
+            &[
+                "--delay-hook-ms".into(),
+                "5000".into(),
+                "--signal".into(),
+                signal_file.display().to_string(),
+                "--cancel-log".into(),
+                cancel_log.display().to_string(),
+            ],
+        );
+        orch.plugin_host().install_dir(&slow_src).await.unwrap();
+        orch.plugin_host()
+            .enable("slow-cancel-notify", Some("1.0.0"))
+            .await
+            .unwrap();
+
+        let notify_token = tokio_util::sync::CancellationToken::new();
+        let deadline_token = notify_token.clone();
+        let deadline_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            deadline_token.cancel();
+        });
+        let params = sa_protocol::plugin::HookRunParams {
+            event: sa_protocol::plugin::HookEvent::NodeEnd,
+            room: Some("r_test".into()),
+            bot: Some("Bot".into()),
+            task: Some("t_test".into()),
+            node: Some("n_test".into()),
+            tool: None,
+            input: None,
+            output: Some(json!({ "state": "cancelled" })),
+        };
+        let res = orch
+            .plugin_host()
+            .notify_hooks_with_workdir(params, None, notify_token)
+            .await;
+        deadline_task.abort();
+        assert!(
+            matches!(res, Err(sa_plugin::PluginError::Cancelled(_))),
+            "截止取消应返回 Cancelled：{res:?}"
+        );
+
+        let cancels = read_hook_log(&cancel_log);
+        assert_eq!(
+            cancels.len(),
+            1,
+            "截止时必须通过传输层向插件真正发出 $/cancel"
+        );
+        orch.shutdown().await;
     }
 }

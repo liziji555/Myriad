@@ -1480,20 +1480,21 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             let already_cancelled = cancel.is_cancelled()
                 || matches!(outcome.state, RunState::Cancelled | RunState::Interrupted);
             if already_cancelled {
-                // 节点在派发 node_end 前已处于取消/中断态：用受限的 shutdown 子令牌补发一次终态通知，
-                // 让订阅清理逻辑收到 Cancelled/Interrupted 状态，并忽略任何试图改写已取消结果的决策。
+                // 节点在派发 node_end 前已处于取消/中断态：用仅通知模式按 priority 通知全部订阅者
+                //（绝不因某个订阅者返回 block 而跳过后续清理订阅者），并通过定时触发取消令牌
+                // 让传输层在截止时真正发出 `$/cancel` 并清理挂起请求，而不直接 drop 未取消的 RPC。
                 if !shared.shutdown.is_cancelled() {
                     let notify_token = shared.shutdown.child_token();
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        shared.plugins.run_hooks_with_workdir(
-                            params,
-                            Some(fence.root()),
-                            notify_token.clone(),
-                        ),
-                    )
-                    .await;
-                    notify_token.cancel();
+                    let deadline_token = notify_token.clone();
+                    let deadline_task = tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        deadline_token.cancel();
+                    });
+                    let _ = shared
+                        .plugins
+                        .notify_hooks_with_workdir(params, Some(fence.root()), notify_token.clone())
+                        .await;
+                    deadline_task.abort();
                 }
             } else {
                 let hook_outcome = shared
@@ -1547,7 +1548,10 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                                             }
                                             report.summary.push_str(&line);
                                         }
-                                    } else if outcome.task_state == Some(TaskState::Review) {
+                                    } else if matches!(
+                                        outcome.task_state,
+                                        Some(TaskState::Review | TaskState::Dropped)
+                                    ) {
                                         outcome.state = RunState::Failed;
                                         outcome.report = None;
                                         outcome.error = Some(line.clone());

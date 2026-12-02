@@ -3,24 +3,28 @@
 //! 可选参数：
 //! - `--events <comma-separated>`：握手声明订阅的钩子事件，默认全部 6 类。
 //! - `--delay-init-ms <ms>`：收到 `initialize` 后延迟回复（测启动加载与恢复时序）。
-//! - `--delay-hook-ms <ms>`：收到 `hook/run` 后延迟回复（测 `NodeEnd` 期间 `stop_task` 取消对账）。
+//! - `--delay-hook-ms <ms>`：收到 `hook/run` 后在后台线程延迟回复，期间主循环仍可读 `$/cancel`。
 //! - `--decision <allow|block|annotate>`：返回决策，默认 `allow`。
 //! - `--message <text>`：随决策返回的附注/拦截消息。
 //! - `--only-event <event>`：仅对该事件返回 `--decision`，其他事件返回 `allow`。
 //! - `--log <path>`：每收到一次 `hook/run`，向该文件追加一行 JSON 参数记录。
+//! - `--cancel-log <path>`：每收到一次 `$/cancel`，向该文件追加一行 JSON 参数记录。
 //! - `--signal <path>`：收到 `hook/run` 后立即创建该信号文件（用于测试精确同步取消时机）。
 
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
 
-fn send(val: &Value) {
+fn send(out_lock: &Mutex<()>, val: &Value) {
+    let _g = out_lock.lock().unwrap();
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{val}");
     let _ = out.flush();
@@ -55,7 +59,10 @@ fn main() {
     let message = arg_val(&args, "--message");
     let only_event = arg_val(&args, "--only-event");
     let log_path = arg_val(&args, "--log").map(PathBuf::from);
+    let cancel_log_path = arg_val(&args, "--cancel-log").map(PathBuf::from);
     let signal_path = arg_val(&args, "--signal").map(PathBuf::from);
+    let out_lock = Arc::new(Mutex::new(()));
+    let inflight_cancel = Arc::new(AtomicBool::new(false));
 
     let stdin = io::stdin();
     for line in stdin.lock().lines().map_while(Result::ok) {
@@ -77,23 +84,37 @@ fn main() {
                     std::thread::sleep(Duration::from_millis(delay_init_ms));
                 }
                 if let Some(id) = id {
-                    send(&json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "protocol": "1.0",
-                            "plugin": { "name": "fake-hook-plugin", "version": "1.0.0" },
-                            "capabilities": {
-                                "hook": { "events": events }
+                    send(
+                        &out_lock,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocol": "1.0",
+                                "plugin": { "name": "fake-hook-plugin", "version": "1.0.0" },
+                                "capabilities": {
+                                    "hook": { "events": events }
+                                }
                             }
-                        }
-                    }));
+                        }),
+                    );
                 }
             }
-            "initialized" | "$/cancel" => {}
+            "initialized" => {}
+            "$/cancel" => {
+                inflight_cancel.store(true, Ordering::SeqCst);
+                if let Some(path) = &cancel_log_path {
+                    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+                        let _ = writeln!(f, "{}", val.get("params").cloned().unwrap_or(json!({})));
+                    }
+                }
+            }
             "ping" => {
                 if let Some(id) = id {
-                    send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+                    send(
+                        &out_lock,
+                        &json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                    );
                 }
             }
             "hook/run" => {
@@ -106,10 +127,11 @@ fn main() {
                 if let Some(path) = &signal_path {
                     let _ = std::fs::write(path, "entered");
                 }
-                if delay_hook_ms > 0 {
-                    std::thread::sleep(Duration::from_millis(delay_hook_ms));
-                }
-                let event_name = params.get("event").and_then(|v| v.as_str()).unwrap_or("");
+                let event_name = params
+                    .get("event")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let matched = only_event
                     .as_deref()
                     .is_none_or(|target| target == event_name);
@@ -129,22 +151,60 @@ fn main() {
                     json!({ "decision": "allow" })
                 };
                 if let Some(id) = id {
-                    send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+                    if delay_hook_ms > 0 {
+                        inflight_cancel.store(false, Ordering::SeqCst);
+                        let out_lock = out_lock.clone();
+                        let cancelled = inflight_cancel.clone();
+                        std::thread::spawn(move || {
+                            let step = Duration::from_millis(25);
+                            let mut waited = 0u64;
+                            while waited < delay_hook_ms {
+                                if cancelled.load(Ordering::SeqCst) {
+                                    send(
+                                        &out_lock,
+                                        &json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "error": { "code": -32800, "message": "cancelled" }
+                                        }),
+                                    );
+                                    return;
+                                }
+                                std::thread::sleep(step);
+                                waited += 25;
+                            }
+                            send(
+                                &out_lock,
+                                &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                            );
+                        });
+                    } else {
+                        send(
+                            &out_lock,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                        );
+                    }
                 }
             }
             "shutdown" => {
                 if let Some(id) = id {
-                    send(&json!({ "jsonrpc": "2.0", "id": id, "result": null }));
+                    send(
+                        &out_lock,
+                        &json!({ "jsonrpc": "2.0", "id": id, "result": null }),
+                    );
                 }
             }
             "exit" => break,
             _ => {
                 if let Some(id) = id {
-                    send(&json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32601, "message": format!("unknown method: {method}") }
-                    }));
+                    send(
+                        &out_lock,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": format!("unknown method: {method}") }
+                        }),
+                    );
                 }
             }
         }
