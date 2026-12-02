@@ -586,6 +586,81 @@ fn plan(launch: &Launch<'_>) -> Result<(PathBuf, Vec<String>, bool, TempFileGuar
     Ok((resolved, args, stdin, temp_file))
 }
 
+/// 为不原生支持 `cwd` 字段的外部 Harness（Claude Code `--mcp-config` / ACP `mcpServers`）
+/// 包装工作目录切换启动器，绝不进行 shell 字符串插值，保证含相对入口路径的打包 MCP 插件可正常启动。
+pub(crate) fn wrap_mcp_command_with_cwd(
+    command: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+) -> (String, Vec<String>) {
+    let Some(dir) = cwd else {
+        return (command.to_string(), args.to_vec());
+    };
+    #[cfg(unix)]
+    {
+        let mut wrapped = Vec::with_capacity(args.len() + 5);
+        wrapped.push("-c".into());
+        wrapped.push("cd -- \"$1\" && shift && exec \"$@\"".into());
+        wrapped.push("_".into());
+        wrapped.push(dir.to_string_lossy().into_owned());
+        wrapped.push(command.to_string());
+        wrapped.extend(args.iter().cloned());
+        ("/bin/sh".into(), wrapped)
+    }
+    #[cfg(windows)]
+    {
+        let quote_ps = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let mut script = format!(
+            "Set-Location -LiteralPath {}; & {}",
+            quote_ps(&dir.to_string_lossy()),
+            quote_ps(command)
+        );
+        for arg in args {
+            script.push(' ');
+            script.push_str(&quote_ps(arg));
+        }
+        let encoded = encode_utf16le_base64(&script);
+        (
+            "powershell.exe".into(),
+            vec![
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-EncodedCommand".into(),
+                encoded,
+            ],
+        )
+    }
+}
+
+#[cfg(windows)]
+fn encode_utf16le_base64(text: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 pub(crate) fn write_claude_mcp_config(specs: &[McpSpec]) -> Option<PathBuf> {
     let mut servers = serde_json::Map::new();
     for spec in specs {
@@ -603,14 +678,16 @@ pub(crate) fn write_claude_mcp_config(specs: &[McpSpec]) -> Option<PathBuf> {
             }
             Value::Object(obj)
         } else if !spec.command.trim().is_empty() {
+            let (launch_cmd, launch_args) =
+                wrap_mcp_command_with_cwd(&spec.command, &spec.args, spec.cwd.as_deref());
             let env: serde_json::Map<String, Value> = spec
                 .env
                 .iter()
                 .map(|(k, v)| (k.clone(), Value::String(v.clone())))
                 .collect();
             let mut obj = serde_json::Map::new();
-            obj.insert("command".into(), Value::String(spec.command.clone()));
-            obj.insert("args".into(), json!(spec.args));
+            obj.insert("command".into(), Value::String(launch_cmd));
+            obj.insert("args".into(), json!(launch_args));
             if !env.is_empty() {
                 obj.insert("env".into(), Value::Object(env));
             }
@@ -666,6 +743,10 @@ fn codex_mcp_overrides(spec: &McpSpec) -> Option<Vec<String>> {
             let args = serde_json::to_string(&spec.args).ok()?;
             out.push(format!("mcp_servers.{}.args={args}", spec.name));
         }
+        if let Some(cwd) = &spec.cwd {
+            let cwd_val = serde_json::to_string(&cwd.to_string_lossy()).ok()?;
+            out.push(format!("mcp_servers.{}.cwd={cwd_val}", spec.name));
+        }
     } else {
         return None;
     }
@@ -688,6 +769,8 @@ fn acp_mcp_servers(specs: &[McpSpec]) -> Vec<Value> {
                 "headers": headers,
             }));
         } else if !spec.command.trim().is_empty() {
+            let (launch_cmd, launch_args) =
+                wrap_mcp_command_with_cwd(&spec.command, &spec.args, spec.cwd.as_deref());
             let env: Vec<Value> = spec
                 .env
                 .iter()
@@ -695,8 +778,8 @@ fn acp_mcp_servers(specs: &[McpSpec]) -> Vec<Value> {
                 .collect();
             out.push(json!({
                 "name": spec.name,
-                "command": spec.command,
-                "args": spec.args,
+                "command": launch_cmd,
+                "args": launch_args,
                 "env": env,
             }));
         }
@@ -2983,5 +3066,69 @@ for raw in sys.stdin:
 
         pool.evict_all();
         assert_eq!(pool.len(), 0);
+    }
+
+    #[test]
+    fn mcp_serializers_preserve_plugin_cwd_without_shell_interpolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_dir = dir.path().join("my plugin $dir");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(pkg_dir.join("marker.txt"), "found-in-pkg-dir").unwrap();
+
+        let spec = McpSpec {
+            name: "rel-mcp".into(),
+            command: if cfg!(windows) {
+                "cmd.exe".into()
+            } else {
+                "cat".into()
+            },
+            args: if cfg!(windows) {
+                vec!["/C".into(), "type".into(), "marker.txt".into()]
+            } else {
+                vec!["marker.txt".into()]
+            },
+            cwd: Some(pkg_dir.clone()),
+            ..Default::default()
+        };
+
+        // 1. Codex CLI overrides 显式携带 cwd。
+        let overrides = codex_mcp_overrides(&spec).unwrap();
+        assert!(
+            overrides
+                .iter()
+                .any(|o| o.starts_with("mcp_servers.rel-mcp.cwd=")),
+            "Codex overrides 必须携带 cwd：{overrides:?}"
+        );
+
+        // 2. Claude MCP config 与 ACP mcpServers 通过无插值包装器保留 cwd，实际启动能读到相对文件。
+        let claude_cfg = write_claude_mcp_config(std::slice::from_ref(&spec)).unwrap();
+        let raw = std::fs::read_to_string(&claude_cfg).unwrap();
+        let _ = std::fs::remove_file(&claude_cfg);
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        let entry = &parsed["mcpServers"]["rel-mcp"];
+        let cmd = entry["command"].as_str().unwrap();
+        let args: Vec<String> = entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        let out = std::process::Command::new(cmd)
+            .args(&args)
+            .current_dir(dir.path())
+            .output()
+            .expect("wrapped launcher should execute");
+        assert!(
+            out.status.success(),
+            "wrapped launcher failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "found-in-pkg-dir"
+        );
+
+        let acp = acp_mcp_servers(std::slice::from_ref(&spec));
+        assert_eq!(acp[0]["command"].as_str().unwrap(), cmd);
     }
 }

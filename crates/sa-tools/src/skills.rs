@@ -97,32 +97,52 @@ impl SkillSet {
 }
 
 fn load_dir_into(dir: &Path, set: &mut SkillSet) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(dir_canon) = dir.canonicalize() else {
         return;
     };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    paths.sort();
-    for path in paths {
+    let Ok(entries) = std::fs::read_dir(&dir_canon) else {
+        return;
+    };
+    let mut entries_list: Vec<_> = entries.flatten().collect();
+    entries_list.sort_by_key(|e| e.path());
+    for entry in entries_list {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // 拒绝符号链接，防止技能目录通过符号链接越界读取宿主任意文件。
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
         let stem = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (file, skill_dir) = if path.is_dir() {
+        let (file, skill_dir) = if file_type.is_dir() {
             let main = path.join(MAIN_FILE);
-            if !main.is_file() {
+            let Ok(meta) = std::fs::symlink_metadata(&main) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 continue;
             }
             (main, Some(path.clone()))
-        } else if path.extension().is_some_and(|ext| ext == "md") {
+        } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "md") {
             (path.clone(), None)
         } else {
             continue;
         };
+        let Ok(file_canon) = file.canonicalize() else {
+            continue;
+        };
+        if !file_canon.starts_with(&dir_canon) {
+            continue;
+        }
         let shown = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        match read_skill(&file, skill_dir, &stem) {
+        match read_skill(&file_canon, skill_dir, &stem) {
             Ok(skill) if set.skills.iter().any(|known| known.name == skill.name) => set
                 .problems
                 .push(format!("{shown}：已经有一个叫「{}」的技能了", skill.name)),

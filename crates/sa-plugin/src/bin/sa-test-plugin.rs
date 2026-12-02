@@ -88,11 +88,51 @@ impl PluginRuntime {
 
 #[tokio::main]
 async fn main() {
-    if std::env::args().any(|a| a == "--mcp") {
+    let cli_args: Vec<String> = std::env::args().collect();
+    if cli_args.iter().any(|a| a == "--mcp") {
+        // 可选：启动时在当前工作目录写入运行期文件（用于验证不可变安装包不受运行期写入影响）。
+        if let Some(rel) = cli_args
+            .windows(2)
+            .find(|w| w[0] == "--mcp-write-cwd")
+            .map(|w| w[1].clone())
+        {
+            let p = std::path::PathBuf::from(rel);
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            let _ = std::fs::write(&p, "runtime-generated-cache");
+        }
+        // 可选：启动时派生 N 个休眠子进程（用于验证 MCP 工具插件的 max_processes 资源上限巡检）。
+        let mut _children = Vec::new();
+        if let Some(n) = cli_args
+            .windows(2)
+            .find(|w| w[0] == "--mcp-fork")
+            .and_then(|w| w[1].parse::<usize>().ok())
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                for _ in 0..n {
+                    if let Ok(child) = std::process::Command::new(&exe)
+                        .arg("--sleep-child")
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                    {
+                        _children.push(child);
+                    }
+                }
+            }
+        }
         let _ = sa_tools::mcp::run_demo_server(tokio::io::stdin(), tokio::io::stdout()).await;
+        for mut c in _children {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
         return;
     }
-    if std::env::args().any(|a| a == "--sleep-child") {
+    if cli_args.iter().any(|a| a == "--sleep-child") {
         tokio::time::sleep(Duration::from_secs(60)).await;
         return;
     }

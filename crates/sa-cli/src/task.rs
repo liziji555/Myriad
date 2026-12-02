@@ -110,12 +110,14 @@ pub fn run(data_dir: &DataDir, args: TaskArgs) -> Result<ExitCode> {
         .enable_all()
         .build()?
         .block_on(async move {
-            // 会让 Bot 动手的几个命令，先把外部 MCP 服务连上：任务里也用得到它们的工具。
+            // 会让 Bot 动手的几个命令，先加载已启用插件并连上外部 MCP 服务：任务里用得到它们的工具、技能和钩子。
+            // 只读/元信息命令（list/show/accept/cancel 等）不启动插件。
             let works = matches!(
                 args.command,
                 TaskCommand::Add { .. } | TaskCommand::Resume { .. } | TaskCommand::Reject { .. }
             );
             if works {
+                let _ = app.load_plugins().await;
                 app.connect_mcp().await;
             }
             let mut out = std::io::stdout();

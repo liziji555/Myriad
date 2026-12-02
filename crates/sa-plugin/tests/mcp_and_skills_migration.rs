@@ -270,3 +270,294 @@ async fn legacy_mcp_servers_register_as_plugins_and_support_disable_and_reload()
     host.shutdown_all().await;
     assert!(host.tools().is_empty());
 }
+
+#[tokio::test]
+async fn http_tool_plugin_enforces_network_permissions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = PluginHost::new(tmp.path().join("plugins"), HostConfig::default());
+
+    // 1. 默认 network = false 时，远程 HTTP MCP 工具插件必须被拒绝。
+    let denied_src = tmp.path().join("pkg-net-denied");
+    write_file(
+        &denied_src,
+        "myriad-plugin.toml",
+        r#"[plugin]
+name = "net-denied-tools"
+version = "1.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+tools = { url = "https://api.example.com/mcp" }
+"#,
+    );
+    host.install_dir(&denied_src).await.unwrap();
+    let err = host
+        .enable("net-denied-tools", Some("1.0.0"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("network"),
+        "未授权网络时必须拒绝 HTTP MCP 插件：{err}"
+    );
+
+    // 2. 指定白名单域名时，连接不在白名单中的主机必须被拒绝。
+    let mismatch_src = tmp.path().join("pkg-net-mismatch");
+    write_file(
+        &mismatch_src,
+        "myriad-plugin.toml",
+        r#"[plugin]
+name = "net-mismatch-tools"
+version = "1.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+tools = { url = "https://evil.other.org/mcp" }
+
+[permissions]
+network = ["api.example.com"]
+"#,
+    );
+    host.install_dir(&mismatch_src).await.unwrap();
+    let err2 = host
+        .enable("net-mismatch-tools", Some("1.0.0"))
+        .await
+        .unwrap_err();
+    assert!(
+        err2.to_string().contains("evil.other.org"),
+        "非白名单域名的 HTTP MCP 插件必须被拒绝：{err2}"
+    );
+
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn mcp_tool_plugin_enforces_resource_limits_and_preserves_package_checksum_across_restarts() {
+    // 场景 A：运行期向 cwd 写入文件（如 Python __pycache__）不得破坏安装包目录 SHA-256 校验，
+    // 第二次全新启动 load() 仍通过；篡改已安装原文件则必然检出失败。
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins_dir = tmp.path().join("plugins");
+        let bin_json = serde_json::to_string(test_plugin_bin()).unwrap();
+        let pkg_src = tmp.path().join("pkg-cache-writer");
+        write_file(
+            &pkg_src,
+            "myriad-plugin.toml",
+            &format!(
+                r#"[plugin]
+name = "cache-writer"
+version = "1.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+tools = {{ command = [{bin_json}, "--mcp", "--mcp-write-cwd", "__pycache__/helper.pyc"] }}
+"#
+            ),
+        );
+        write_file(&pkg_src, "helper.py", "VALUE = 1\n");
+
+        let host1 = PluginHost::new(&plugins_dir, HostConfig::default());
+        host1.install_dir(&pkg_src).await.unwrap();
+        let st1 = host1.enable("cache-writer", Some("1.0.0")).await.unwrap();
+        assert_eq!(st1.state, PluginState::Running);
+        // 不可变安装包目录内绝不能出现运行期生成的 __pycache__。
+        assert!(
+            !plugins_dir.join("cache-writer/1.0.0/__pycache__").exists(),
+            "运行期写入必须隔离在 .runtime，不得污染不可变安装包目录"
+        );
+        host1.shutdown_all().await;
+
+        // 第二次启动（全新宿主从 plugins.lock 恢复）：校验和保持完整，照常 Running。
+        let host2 = PluginHost::new(&plugins_dir, HostConfig::default());
+        let loaded = host2.load().await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].state, PluginState::Running);
+        host2.shutdown_all().await;
+
+        // 篡改安装包内原文件后，第三次启动必须因 SHA-256 不一致拒绝加载。
+        std::fs::write(
+            plugins_dir.join("cache-writer/1.0.0/helper.py"),
+            "TAMPERED\n",
+        )
+        .unwrap();
+        let host3 = PluginHost::new(&plugins_dir, HostConfig::default());
+        let tampered = host3.load().await.unwrap();
+        assert_eq!(tampered.len(), 1);
+        assert_eq!(tampered[0].state, PluginState::Failed);
+        assert!(tampered[0].detail.contains("SHA-256"));
+        host3.shutdown_all().await;
+    }
+
+    // 场景 B：仅提供 tools 能力的 MCP 插件若子进程树超过 max_processes，必须被资源巡检强杀并撤销工具。
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = HostConfig::default();
+        cfg.fault_policy.auto_restart = false;
+        cfg.fault_policy.resource_poll_interval = std::time::Duration::from_millis(80);
+        let host = PluginHost::new(tmp.path().join("plugins"), cfg);
+
+        let bin_json = serde_json::to_string(test_plugin_bin()).unwrap();
+        let pkg_src = tmp.path().join("pkg-forking-mcp");
+        write_file(
+            &pkg_src,
+            "myriad-plugin.toml",
+            &format!(
+                r#"[plugin]
+name = "forking-mcp"
+version = "1.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+tools = {{ command = [{bin_json}, "--mcp", "--mcp-fork", "2"] }}
+
+[limits]
+max_processes = 1
+"#
+            ),
+        );
+
+        host.install_dir(&pkg_src).await.unwrap();
+        host.enable("forking-mcp", Some("1.0.0")).await.unwrap();
+
+        let mut killed = false;
+        for _ in 0..80 {
+            let st = host.status().into_iter().find(|s| s.name == "forking-mcp");
+            if st.as_ref().is_some_and(|s| s.state == PluginState::Failed)
+                && !host.registry().has_any_for_plugin("forking-mcp")
+            {
+                killed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            killed,
+            "超限的 MCP 工具插件必须被资源巡检强杀并彻底撤销工具"
+        );
+        host.shutdown_all().await;
+    }
+}
+
+#[tokio::test]
+async fn conflicting_mcp_plugin_and_legacy_server_route_consistently_even_past_nine_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = PluginHost::new(tmp.path().join("plugins"), HostConfig::default());
+    let cancel = CancellationToken::new();
+
+    // 1. 先启用两个标准 v1.0 工具插件（共 10 个工具，跨过 tool_9 -> tool_10 字典序边界）。
+    let bin_json = serde_json::to_string(test_plugin_bin()).unwrap();
+    for pname in ["alpha-tools", "shared-tools"] {
+        let pkg_src = tmp.path().join(format!("pkg-{pname}"));
+        write_file(
+            &pkg_src,
+            "myriad-plugin.toml",
+            &format!(
+                r#"[plugin]
+name = "{pname}"
+version = "1.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+tools = {{ command = [{bin_json}, "--mcp"] }}
+"#
+            ),
+        );
+        host.install_dir(&pkg_src).await.unwrap();
+        host.enable(pname, Some("1.0.0")).await.unwrap();
+    }
+
+    // 2. 后接入同名老配置 `[mcp.shared-tools]`（带 auto_approve=["add"]），其内部 tool ID > 10。
+    let legacy_spec = sa_tools::mcp::McpSpec {
+        name: "shared-tools".into(),
+        command: test_plugin_bin().into(),
+        args: vec!["--mcp".into()],
+        auto_approve: vec!["add".into()],
+        ..Default::default()
+    };
+    host.set_legacy_mcp_specs(vec![legacy_spec]);
+    host.connect_legacy_mcp(demo_mcp_server("shared-tools", &["add"]), cancel)
+        .await
+        .unwrap();
+
+    // 3. 验证碰撞策略完全一致：
+    //    - `mcp_specs()` 中 `shared-tools` 取老配置（auto_approve 含 "add"）；
+    //    - `tools()` 中第一个 `mcp__shared-tools__add` 同样来自老配置（无需审批，Permission::Allow）。
+    let specs = host.mcp_specs();
+    let shared_spec = specs.iter().find(|s| s.name == "shared-tools").unwrap();
+    assert_eq!(shared_spec.auto_approve, vec!["add"]);
+
+    let workdir = tmp.path().join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let ctx = ToolCtx::new(Fence::new(&workdir, &[]).unwrap());
+    let first_add = host
+        .tools()
+        .into_iter()
+        .find(|t| t.name() == "mcp__shared-tools__add")
+        .unwrap();
+    assert!(
+        matches!(
+            first_add
+                .check_permission(&json!({ "a": 1, "b": 2 }), &ctx)
+                .await,
+            sa_tools::Permission::Allow
+        ),
+        "同名冲突时 PluginHost::tools() 与 mcp_specs() 必须一致优先老配置 [mcp.*]"
+    );
+
+    host.shutdown_all().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn skill_plugin_cannot_expose_host_files_via_symlinks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host_secret = tmp.path().join("host-secret.md");
+    std::fs::write(&host_secret, "# 宿主机密\n\n绝对不能暴露给 Bot。\n").unwrap();
+
+    let plugins_dir = tmp.path().join("plugins");
+    let host = PluginHost::new(&plugins_dir, HostConfig::default());
+
+    let pkg_src = tmp.path().join("pkg-safe-skills");
+    write_file(
+        &pkg_src,
+        "myriad-plugin.toml",
+        r#"[plugin]
+name = "safe-skills"
+version = "1.0.0"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+skills = "skills/"
+"#,
+    );
+    write_file(&pkg_src, "skills/ok.md", "# 正常技能\n\n安全内容。\n");
+    host.install_dir(&pkg_src).await.unwrap();
+    host.enable("safe-skills", Some("1.0.0")).await.unwrap();
+
+    // 即使启用后有人在技能目录内放置指向宿主机文件的符号链接，SkillSet 也必须忽略之。
+    std::os::unix::fs::symlink(
+        &host_secret,
+        plugins_dir.join("safe-skills/1.0.0/skills/leak.md"),
+    )
+    .unwrap();
+    let loaded = host.load_skills();
+    let names: Vec<&str> = loaded.skills.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["ok"],
+        "符号链接指向的宿主机文件绝不能被技能加载暴露"
+    );
+
+    host.shutdown_all().await;
+}

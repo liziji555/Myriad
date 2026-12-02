@@ -633,6 +633,7 @@ pub fn protocol_req_matches(req: &str, host_major: u32, host_minor: u32) -> bool
 pub fn is_safe_plugin_rel_path(path: &str) -> bool {
     if path.trim().is_empty()
         || path.contains('\0')
+        || path.contains(':')
         || path.starts_with('/')
         || path.starts_with('\\')
     {

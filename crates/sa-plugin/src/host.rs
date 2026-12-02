@@ -28,13 +28,14 @@ use crate::undo::{DataAssetKind, PluginRegistry, UndoTable};
 use crate::{PluginError, Result};
 use async_trait::async_trait;
 use sa_protocol::plugin::{
-    error_code, is_valid_plugin_name, is_valid_semver, methods, protocol_req_matches, CardKind,
-    CardShowParams, CardShowResult, CardUpdateParams, HookDecision, HookEvent, HookRunParams,
-    HookRunResult, HostConfigGetParams, HostConfigGetResult, HostInfo, HostNotifyParams,
-    LockedPlugin, ObserverJudgeParams, ObserverJudgeResult, PluginCapabilities, PluginManifest,
-    PluginsLock, DEFAULT_HOOK_PRIORITY, DEFAULT_HOOK_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS,
-    HEARTBEAT_INTERVAL_SECS, HEARTBEAT_MAX_MISSES, HEARTBEAT_TIMEOUT_SECS, MAX_HOOK_TIMEOUT_SECS,
-    MAX_MESSAGE_BYTES, PLUGIN_PROTOCOL_MAJOR, PLUGIN_PROTOCOL_MINOR,
+    error_code, is_safe_plugin_rel_path, is_valid_plugin_name, is_valid_semver, methods,
+    protocol_req_matches, CardKind, CardShowParams, CardShowResult, CardUpdateParams, HookDecision,
+    HookEvent, HookRunParams, HookRunResult, HostConfigGetParams, HostConfigGetResult, HostInfo,
+    HostNotifyParams, LockedPlugin, NetworkPermission, ObserverJudgeParams, ObserverJudgeResult,
+    PluginCapabilities, PluginManifest, PluginsLock, DEFAULT_HOOK_PRIORITY,
+    DEFAULT_HOOK_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS, HEARTBEAT_INTERVAL_SECS,
+    HEARTBEAT_MAX_MISSES, HEARTBEAT_TIMEOUT_SECS, MAX_HOOK_TIMEOUT_SECS, MAX_MESSAGE_BYTES,
+    PLUGIN_PROTOCOL_MAJOR, PLUGIN_PROTOCOL_MINOR,
 };
 use sa_protocol::{McpServerInfo, McpState};
 use sa_tools::mcp::{McpError, McpServer, McpSpec, McpTimeouts};
@@ -157,7 +158,10 @@ struct RunningPlugin {
     unique_processes: Vec<Arc<PluginProcess>>,
     /// 标准 v1.0 插件声明 `[provides.tools]` 时连接的 MCP 服务实例列表（停用/卸载/回滚时一并 retire）。
     mcp_servers: Vec<PluginMcpInstance>,
-    /// 插件级聚合资源巡检任务（跨所有不同 `command` 汇总 RSS 与进程数，统一执行清单 `[limits]`）。
+    /// 本次运行隔离出来的只读包运行副本目录（`<plugins_dir>/<name>/.runtime/<ver>-<instance_id>/`），
+    /// 避免语言运行时（如 Python `__pycache__`）污染已校验的不可变安装包目录；退场时自动清理。
+    runtime_dir: Option<PathBuf>,
+    /// 插件级聚合资源巡检任务（跨所有不同 `command` 与本地 MCP 子进程汇总 RSS 与进程数，统一执行清单 `[limits]`）。
     resource_task: Option<JoinHandle<()>>,
     negotiated: PluginCapabilities,
     undo: Arc<Mutex<UndoTable>>,
@@ -607,6 +611,9 @@ impl PluginHost {
                 for mcp in &old.mcp_servers {
                     mcp.server.retire().await;
                 }
+                if let Some(rt_dir) = &old.runtime_dir {
+                    let _ = std::fs::remove_dir_all(rt_dir);
+                }
                 Some((old.version, old.plugin_dir, old.manifest, old.plugin_config))
             } else {
                 None
@@ -812,6 +819,40 @@ impl PluginHost {
         let instance_id = self.inner.next_instance_id.fetch_add(1, Ordering::Relaxed);
         let active = Arc::new(AtomicBool::new(true));
         let undo = Arc::new(Mutex::new(UndoTable::default()));
+        let plugin_dir_abs = resolve_absolute_path(plugin_dir).map_err(|err| SpawnFailure {
+            err,
+            post_handshake_crash: false,
+        })?;
+        std::fs::create_dir_all(data_dir).map_err(|e| SpawnFailure {
+            err: PluginError::Io(e),
+            post_handshake_crash: false,
+        })?;
+        let data_dir_abs = resolve_absolute_path(data_dir).map_err(|err| SpawnFailure {
+            err,
+            post_handshake_crash: false,
+        })?;
+
+        // 0. 预先校验全部纯数据资产相对路径并确认不存在符号链接越界，防止纯数据插件借 skills 等路径暴露宿主任意文件。
+        let mut validated_assets: Vec<(DataAssetKind, PathBuf)> = Vec::new();
+        for (kind, rel) in [
+            (DataAssetKind::Skills, manifest.provides.skills.as_deref()),
+            (DataAssetKind::Prompts, manifest.provides.prompts.as_deref()),
+            (
+                DataAssetKind::Strategies,
+                manifest.provides.strategies.as_deref(),
+            ),
+        ] {
+            if let Some(rel_path) = rel {
+                let abs =
+                    resolve_contained_asset_path(&plugin_dir_abs, rel_path).map_err(|err| {
+                        SpawnFailure {
+                            err,
+                            post_handshake_crash: false,
+                        }
+                    })?;
+                validated_assets.push((kind, abs));
+            }
+        }
 
         // 1. 收集进程型能力入口并按相同 command 去重（02 第 6 节：同 command 共享同一子进程）
         let mut cap_commands: Vec<(&'static str, Vec<String>)> = Vec::new();
@@ -841,6 +882,32 @@ impl PluginHost {
             }
         }
 
+        // 为任何本地子进程型能力准备隔离运行副本（`<plugins_dir>/<name>/.runtime/<ver>-<instance_id>/`），
+        // 保持已校验安装包目录 `<ver>/` 绝对不可变，彻底杜绝 Python `__pycache__` 等运行期产物破坏下次校验和。
+        let needs_local_runtime = !cap_commands.is_empty()
+            || manifest
+                .provides
+                .tools
+                .as_ref()
+                .is_some_and(|t| t.command.is_some());
+        let runtime_dir: Option<PathBuf> = if needs_local_runtime {
+            let rt_dir = plugin_dir_abs
+                .parent()
+                .unwrap_or(&plugin_dir_abs)
+                .join(".runtime")
+                .join(format!("{ver}-{instance_id}"));
+            copy_plugin_dir(&plugin_dir_abs, &rt_dir).map_err(|err| SpawnFailure {
+                err,
+                post_handshake_crash: false,
+            })?;
+            Some(rt_dir)
+        } else {
+            None
+        };
+        let exec_dir = runtime_dir.as_deref().unwrap_or(&plugin_dir_abs);
+        let pycache_dir = data_dir_abs.join(".pycache");
+        let _ = std::fs::create_dir_all(&pycache_dir);
+
         let approved_secrets = self
             .inner
             .config
@@ -869,6 +936,16 @@ impl PluginHost {
             let proc = if let Some(existing) = by_cmd.get(&cmd) {
                 existing.clone()
             } else {
+                let mut proc_extra_env = self.inner.config.extra_env.clone();
+                proc_extra_env
+                    .entry("PYTHONDONTWRITEBYTECODE".into())
+                    .or_insert_with(|| "1".into());
+                proc_extra_env
+                    .entry("PYTHONPYCACHEPREFIX".into())
+                    .or_insert_with(|| pycache_dir.to_string_lossy().into_owned());
+                proc_extra_env
+                    .entry("MYRIAD_PLUGIN_DATA_DIR".into())
+                    .or_insert_with(|| data_dir_abs.to_string_lossy().into_owned());
                 let proc_cfg = ProcessConfig {
                     host_info: self.inner.config.host_info.clone(),
                     host_capabilities: default_host_capabilities(manifest.permissions.trace.read),
@@ -884,11 +961,11 @@ impl PluginHost {
                         .fault_policy
                         .max_consecutive_protocol_errors,
                     approved_secrets: approved_secrets.clone(),
-                    extra_env: self.inner.config.extra_env.clone(),
+                    extra_env: proc_extra_env,
                 };
                 match PluginProcess::spawn_and_handshake(
-                    plugin_dir,
-                    data_dir,
+                    exec_dir,
+                    &data_dir_abs,
                     &cmd,
                     manifest,
                     plugin_cfg.clone(),
@@ -911,6 +988,9 @@ impl PluginHost {
                         }
                         for p in &unique_processes {
                             p.shutdown().await;
+                        }
+                        if let Some(rt_dir) = &runtime_dir {
+                            let _ = std::fs::remove_dir_all(rt_dir);
                         }
                         return Err(SpawnFailure {
                             err,
@@ -941,10 +1021,6 @@ impl PluginHost {
         let mut mcp_servers: Vec<PluginMcpInstance> = Vec::new();
         let mut pending_mcp_tools: Vec<Arc<dyn Tool>> = Vec::new();
         if let Some(tool_ep) = &manifest.provides.tools {
-            let plugin_dir_abs = resolve_absolute_path(plugin_dir).map_err(|err| SpawnFailure {
-                err,
-                post_handshake_crash: false,
-            })?;
             let mut env: Vec<(String, String)> = Vec::new();
             for secret_var in &manifest.permissions.secrets {
                 if approved_secrets.contains(secret_var) {
@@ -955,6 +1031,21 @@ impl PluginHost {
             }
             for (k, v) in &self.inner.config.extra_env {
                 env.push((k.clone(), v.clone()));
+            }
+            if !env.iter().any(|(k, _)| k == "PYTHONDONTWRITEBYTECODE") {
+                env.push(("PYTHONDONTWRITEBYTECODE".into(), "1".into()));
+            }
+            if !env.iter().any(|(k, _)| k == "PYTHONPYCACHEPREFIX") {
+                env.push((
+                    "PYTHONPYCACHEPREFIX".into(),
+                    pycache_dir.to_string_lossy().into_owned(),
+                ));
+            }
+            if !env.iter().any(|(k, _)| k == "MYRIAD_PLUGIN_DATA_DIR") {
+                env.push((
+                    "MYRIAD_PLUGIN_DATA_DIR".into(),
+                    data_dir_abs.to_string_lossy().into_owned(),
+                ));
             }
             let mut headers: Vec<(String, String)> = Vec::new();
             if let Some(token_var) = &tool_ep.token_env {
@@ -972,8 +1063,28 @@ impl PluginHost {
                     );
                 }
             }
-            let (url, command, args) = if let Some(u) = &tool_ep.url {
-                (Some(u.clone()), String::new(), Vec::new())
+            let (url, command, args, cwd) = if let Some(u) = &tool_ep.url {
+                if let Err(reason) =
+                    validate_url_against_network_permission(u, &manifest.permissions.network)
+                {
+                    let any_handshook_died = unique_processes.iter().any(|p| p.is_unhealthy());
+                    {
+                        let mut u = undo.lock().unwrap();
+                        active.store(false, Ordering::SeqCst);
+                        u.unwind(&self.inner.registry);
+                    }
+                    for p in &unique_processes {
+                        p.shutdown().await;
+                    }
+                    if let Some(rt_dir) = &runtime_dir {
+                        let _ = std::fs::remove_dir_all(rt_dir);
+                    }
+                    return Err(SpawnFailure {
+                        err: PluginError::Incompatible(reason),
+                        post_handshake_crash: any_handshook_died,
+                    });
+                }
+                (Some(u.clone()), String::new(), Vec::new(), None)
             } else if let Some(cmd) = &tool_ep.command {
                 if cmd.is_empty() || cmd[0].trim().is_empty() {
                     let any_handshook_died = unique_processes.iter().any(|p| p.is_unhealthy());
@@ -985,6 +1096,9 @@ impl PluginHost {
                     for p in &unique_processes {
                         p.shutdown().await;
                     }
+                    if let Some(rt_dir) = &runtime_dir {
+                        let _ = std::fs::remove_dir_all(rt_dir);
+                    }
                     return Err(SpawnFailure {
                         err: PluginError::InvalidManifest(
                             "插件 [provides.tools].command 不能为空".into(),
@@ -992,8 +1106,13 @@ impl PluginHost {
                         post_handshake_crash: any_handshook_died,
                     });
                 }
-                let prog = resolve_program(&plugin_dir_abs, &cmd[0]);
-                (None, prog.to_string_lossy().into_owned(), cmd[1..].to_vec())
+                let prog = resolve_program(exec_dir, &cmd[0]);
+                (
+                    None,
+                    prog.to_string_lossy().into_owned(),
+                    cmd[1..].to_vec(),
+                    Some(exec_dir.to_path_buf()),
+                )
             } else {
                 let any_handshook_died = unique_processes.iter().any(|p| p.is_unhealthy());
                 {
@@ -1003,6 +1122,9 @@ impl PluginHost {
                 }
                 for p in &unique_processes {
                     p.shutdown().await;
+                }
+                if let Some(rt_dir) = &runtime_dir {
+                    let _ = std::fs::remove_dir_all(rt_dir);
                 }
                 return Err(SpawnFailure {
                     err: PluginError::InvalidManifest(
@@ -1018,7 +1140,7 @@ impl PluginHost {
                 command,
                 args,
                 env,
-                cwd: Some(plugin_dir_abs),
+                cwd,
                 auto_approve: Vec::new(),
                 trust_annotations: false,
             };
@@ -1071,6 +1193,9 @@ impl PluginHost {
                     for p in &unique_processes {
                         p.shutdown().await;
                     }
+                    if let Some(rt_dir) = &runtime_dir {
+                        let _ = std::fs::remove_dir_all(rt_dir);
+                    }
                     return Err(SpawnFailure {
                         err: PluginError::Process(format!("连接工具插件 MCP 服务失败：{err}")),
                         post_handshake_crash: any_handshook_died,
@@ -1083,20 +1208,10 @@ impl PluginHost {
         let mut cap_labels = Vec::new();
         {
             let mut u = undo.lock().unwrap();
-            for (kind, rel) in [
-                (DataAssetKind::Skills, manifest.provides.skills.as_deref()),
-                (DataAssetKind::Prompts, manifest.provides.prompts.as_deref()),
-                (
-                    DataAssetKind::Strategies,
-                    manifest.provides.strategies.as_deref(),
-                ),
-            ] {
-                if let Some(rel_path) = rel {
-                    let abs = plugin_dir.join(rel_path);
-                    self.inner
-                        .registry
-                        .register_data_asset(name, kind, abs, &mut u);
-                }
+            for (kind, abs) in validated_assets {
+                self.inner
+                    .registry
+                    .register_data_asset(name, kind, abs, &mut u);
             }
 
             if let Some(hook_cap) = &negotiated.hook {
@@ -1170,25 +1285,33 @@ impl PluginHost {
                 for mcp in &mcp_servers {
                     mcp.server.retire().await;
                 }
+                if let Some(rt_dir) = &runtime_dir {
+                    let _ = std::fs::remove_dir_all(rt_dir);
+                }
                 return Err(SpawnFailure {
                     err: PluginError::Process("插件进程在握手完成后立即异常退出".into()),
                     post_handshake_crash: true,
                 });
             }
 
-            // 插件级聚合资源巡检：把同一插件去重后的所有能力进程树汇总到同一 memory_mb / max_processes 预算下执行。
+            // 插件级聚合资源巡检：把同一插件去重后的所有能力进程树与本地 MCP 子进程树汇总到同一
+            // memory_mb / max_processes 预算下执行；每轮巡检动态读取最新 PID 以追踪 MCP 重连后的新进程。
             let mem_limit = manifest
                 .limits
                 .memory_mb
                 .map(|mb| u64::from(mb).saturating_mul(1024 * 1024));
             let proc_limit = manifest.limits.max_processes;
             let poll = self.inner.config.fault_policy.resource_poll_interval;
-            let root_pids: Vec<u32> = unique_processes.iter().filter_map(|p| p.pid()).collect();
+            let has_local_mcp = mcp_servers.iter().any(|m| m.spec.url.is_none());
+            let has_local_procs =
+                unique_processes.iter().any(|p| p.pid().is_some()) || has_local_mcp;
             let resource_task = if (mem_limit.is_some() || proc_limit.is_some())
                 && !poll.is_zero()
-                && !root_pids.is_empty()
+                && has_local_procs
             {
                 let procs_bg = unique_processes.clone();
+                let mcps_bg: Vec<Arc<McpServer>> =
+                    mcp_servers.iter().map(|m| m.server.clone()).collect();
                 let active_bg = active.clone();
                 let cb_bg = callbacks.clone();
                 let plugin_name_bg = name.to_string();
@@ -1198,13 +1321,28 @@ impl PluginHost {
                         if !active_bg.load(Ordering::SeqCst) {
                             break;
                         }
-                        let pids_arg = root_pids.clone();
+                        let mut live_pids: Vec<u32> = procs_bg
+                            .iter()
+                            .filter_map(|p| p.pid())
+                            .chain(mcps_bg.iter().filter_map(|m| m.pid()))
+                            .collect();
+                        live_pids.sort_unstable();
+                        live_pids.dedup();
+                        if live_pids.is_empty() {
+                            if has_local_mcp {
+                                continue;
+                            }
+                            break;
+                        }
                         let usage =
-                            tokio::task::spawn_blocking(move || measure_process_trees(&pids_arg))
+                            tokio::task::spawn_blocking(move || measure_process_trees(&live_pids))
                                 .await
                                 .ok()
                                 .flatten();
                         let Some(usage) = usage else {
+                            if has_local_mcp {
+                                continue;
+                            }
                             break;
                         };
                         if !active_bg.load(Ordering::SeqCst) {
@@ -1219,6 +1357,9 @@ impl PluginHost {
                                 );
                                 for p in &procs_bg {
                                     p.force_kill(&reason).await;
+                                }
+                                for m in &mcps_bg {
+                                    m.retire().await;
                                 }
                                 let cb_fire = cb_bg.clone();
                                 let name_fire = plugin_name_bg.clone();
@@ -1236,6 +1377,9 @@ impl PluginHost {
                                 );
                                 for p in &procs_bg {
                                     p.force_kill(&reason).await;
+                                }
+                                for m in &mcps_bg {
+                                    m.retire().await;
                                 }
                                 let cb_fire = cb_bg.clone();
                                 let name_fire = plugin_name_bg.clone();
@@ -1283,6 +1427,7 @@ impl PluginHost {
                     processes,
                     unique_processes,
                     mcp_servers,
+                    runtime_dir,
                     resource_task,
                     negotiated,
                     undo,
@@ -1387,7 +1532,8 @@ impl PluginHost {
         });
     }
 
-    /// 返回当前全部生效的技能目录列表（按优先级排列：内置「我的技能」优先，其余已启用技能插件按插件名排序）。
+    /// 返回当前全部生效的技能目录列表（按优先级排列：内置「我的技能」优先，其余已启用技能插件按插件名排序；
+    /// 对所有第三方技能插件目录做实时边界与符号链接复核，禁止越出已安装插件包根目录）。
     pub fn skill_dirs(&self) -> Vec<PathBuf> {
         let mut assets: Vec<_> = self
             .inner
@@ -1404,7 +1550,27 @@ impl PluginHost {
                 .then_with(|| a.plugin_name.cmp(&b.plugin_name))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        assets.into_iter().map(|a| a.path).collect()
+        let plugin_roots: BTreeMap<String, PathBuf> = self
+            .inner
+            .running
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.plugin_dir.clone()))
+            .collect();
+        assets
+            .into_iter()
+            .filter(|a| {
+                if a.plugin_name == MY_SKILLS_PLUGIN_NAME {
+                    return true;
+                }
+                let Some(root) = plugin_roots.get(&a.plugin_name) else {
+                    return false;
+                };
+                is_path_strictly_contained_without_symlinks(root, &a.path)
+            })
+            .map(|a| a.path)
+            .collect()
     }
 
     /// 从当前所有已启用的技能插件（含内置「我的技能」目录）实时聚合加载技能集。
@@ -1725,6 +1891,9 @@ impl PluginHost {
             }
             for mcp in &entry.mcp_servers {
                 mcp.server.retire().await;
+            }
+            if let Some(rt_dir) = &entry.runtime_dir {
+                let _ = std::fs::remove_dir_all(rt_dir);
             }
             Some(entry.version)
         } else {
@@ -2264,6 +2433,7 @@ impl HostCallbacks for HostCallbackBridge {
             let procs = entry.unique_processes;
             let mcps: Vec<Arc<McpServer>> =
                 entry.mcp_servers.into_iter().map(|m| m.server).collect();
+            let runtime_dir = entry.runtime_dir;
             let (tx, rx) = watch::channel(false);
             {
                 let mut sups = self.inner.supervisors.lock().unwrap();
@@ -2278,6 +2448,9 @@ impl HostCallbacks for HostCallbackBridge {
                 }
                 for server in &mcps {
                     server.retire().await;
+                }
+                if let Some(rt_dir) = &runtime_dir {
+                    let _ = std::fs::remove_dir_all(rt_dir);
                 }
                 let _ = tx.send(true);
             });
@@ -2362,4 +2535,180 @@ fn schedule_failure_recovery(
         .unwrap()
         .insert(status.name.clone(), status.clone());
     let _ = inner.events.send(status);
+}
+
+/// 校验并解析插件清单中纯数据资产路径（`skills`/`prompts`/`strategies`），确保：
+/// 1. 为合法插件相对路径（无 `..`、无绝对路径、无盘符）；
+/// 2. 沿途每一级目录及目标本身均不是符号链接；
+/// 3. 目标存在时其规范化真实路径严格落在插件安装包根目录以内。
+fn resolve_contained_asset_path(plugin_dir_abs: &Path, rel: &str) -> Result<PathBuf> {
+    if !is_safe_plugin_rel_path(rel) {
+        return Err(PluginError::InvalidManifest(format!(
+            "纯数据资产路径「{rel}」越出插件包目录"
+        )));
+    }
+    let candidate = plugin_dir_abs.join(rel);
+    if !is_path_strictly_contained_without_symlinks(plugin_dir_abs, &candidate) {
+        return Err(PluginError::InvalidManifest(format!(
+            "纯数据资产路径「{rel}」包含符号链接或越出插件包根目录"
+        )));
+    }
+    Ok(candidate)
+}
+
+/// 检查 `target` 是否在无符号链接跳出的前提下严格位于 `root` 内。
+fn is_path_strictly_contained_without_symlinks(root: &Path, target: &Path) -> bool {
+    let Ok(root_canon) = root.canonicalize() else {
+        return false;
+    };
+    let Ok(rel) = target.strip_prefix(root) else {
+        return false;
+    };
+    let mut cur = root_canon.clone();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(part) => {
+                cur.push(part);
+                if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                    if meta.file_type().is_symlink() {
+                        return false;
+                    }
+                }
+            }
+            std::path::Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    if cur.exists() {
+        let Ok(cur_canon) = cur.canonicalize() else {
+            return false;
+        };
+        cur_canon.starts_with(&root_canon)
+    } else {
+        cur.starts_with(&root_canon)
+    }
+}
+
+/// 校验远程 HTTP MCP 端点 URL 是否满足清单 `[permissions].network` 声明（总纲 §5.8）：
+/// - `network = false`：禁止连接任何远程 URL；
+/// - `network = true`：允许合法的 `http://` / `https://` URL；
+/// - `network = ["api.example.com", "*.example.com"]`：仅允许主机名匹配白名单的域名。
+fn validate_url_against_network_permission(
+    raw_url: &str,
+    perm: &NetworkPermission,
+) -> std::result::Result<(), String> {
+    let host = extract_http_url_host(raw_url)?;
+    match perm {
+        NetworkPermission::Flag(false) => Err(format!(
+            "插件未声明 network 权限（network = false），禁止连接远程 MCP 地址「{raw_url}」"
+        )),
+        NetworkPermission::Flag(true) => Ok(()),
+        NetworkPermission::Domains(domains) => {
+            let allowed = domains.iter().any(|entry| {
+                let d = entry.trim().to_ascii_lowercase();
+                if d.is_empty() {
+                    return false;
+                }
+                if let Some(suffix) = d.strip_prefix("*.") {
+                    !suffix.is_empty() && (host == suffix || host.ends_with(&format!(".{suffix}")))
+                } else {
+                    host == d
+                }
+            });
+            if allowed {
+                Ok(())
+            } else {
+                Err(format!(
+                    "远程 MCP 主机「{host}」不在插件 permissions.network 允许域名列表中"
+                ))
+            }
+        }
+    }
+}
+
+fn extract_http_url_host(raw_url: &str) -> std::result::Result<String, String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return Err(format!("远程 MCP URL「{raw_url}」格式非法"));
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(format!("远程 MCP URL「{raw_url}」缺少协议头"));
+    };
+    let scheme_low = scheme.to_ascii_lowercase();
+    if scheme_low != "http" && scheme_low != "https" {
+        return Err(format!(
+            "远程 MCP URL 仅支持 http/https 协议，不支持「{scheme}」"
+        ));
+    }
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if authority.is_empty() {
+        return Err(format!("远程 MCP URL「{raw_url}」缺少主机名"));
+    }
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let host = if let Some(rest_v6) = host_port.strip_prefix('[') {
+        let Some((v6, after)) = rest_v6.split_once(']') else {
+            return Err(format!("远程 MCP URL「{raw_url}」IPv6 主机格式非法"));
+        };
+        if !after.is_empty() && !after.starts_with(':') {
+            return Err(format!("远程 MCP URL「{raw_url}」端口格式非法"));
+        }
+        v6.to_ascii_lowercase()
+    } else {
+        host_port
+            .split_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(host_port)
+            .to_ascii_lowercase()
+    };
+    if host.is_empty() {
+        return Err(format!("远程 MCP URL「{raw_url}」主机名为空"));
+    }
+    Ok(host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_permission_gates_http_mcp_urls() {
+        assert!(validate_url_against_network_permission(
+            "https://api.github.com/mcp",
+            &NetworkPermission::Flag(false)
+        )
+        .is_err());
+        assert!(validate_url_against_network_permission(
+            "https://api.github.com/mcp",
+            &NetworkPermission::Flag(true)
+        )
+        .is_ok());
+        let domains =
+            NetworkPermission::Domains(vec!["api.github.com".into(), "*.internal.example".into()]);
+        assert!(validate_url_against_network_permission(
+            "https://API.GITHUB.COM:8443/mcp",
+            &domains
+        )
+        .is_ok());
+        assert!(validate_url_against_network_permission(
+            "https://mcp.internal.example/rpc",
+            &domains
+        )
+        .is_ok());
+        assert!(
+            validate_url_against_network_permission("https://evil.example.org/mcp", &domains)
+                .is_err()
+        );
+        assert!(validate_url_against_network_permission(
+            "file:///etc/passwd",
+            &NetworkPermission::Flag(true)
+        )
+        .is_err());
+    }
 }

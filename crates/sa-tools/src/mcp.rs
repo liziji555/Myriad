@@ -18,7 +18,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -118,6 +118,8 @@ pub struct Pipe {
     pub writer: Writer,
     /// 线那头的东西（进程）。线断开时一起丢掉。
     pub keep: Option<Box<dyn Send>>,
+    /// 若为本地子进程传输，记录根进程 PID（供插件宿主资源巡检追踪，重连后自动更新）。
+    pub pid: Option<u32>,
     /// 服务打到标准错误的最后一段。
     pub stderr: Arc<Mutex<String>>,
 }
@@ -131,6 +133,7 @@ impl Pipe {
             reader: Box::new(reader),
             writer: Box::new(writer),
             keep: None,
+            pid: None,
             stderr: Arc::default(),
         }
     }
@@ -149,6 +152,7 @@ struct Connection {
     next_id: AtomicU64,
     closed: Arc<AtomicBool>,
     stderr: Arc<Mutex<String>>,
+    pid: Option<u32>,
     reader: tokio::task::JoinHandle<()>,
     _keep: Mutex<Option<Box<dyn Send>>>,
 }
@@ -176,6 +180,7 @@ impl Connection {
             next_id: AtomicU64::new(1),
             closed,
             stderr: pipe.stderr,
+            pid: pipe.pid,
             reader,
             _keep: Mutex::new(pipe.keep),
         }
@@ -483,6 +488,8 @@ pub struct McpServer {
     conn: tokio::sync::Mutex<Option<Arc<Connection>>>,
     /// 热重载或停用后置为 `true`：禁止旧实例在已运行轮次中偷偷重连。
     retired: AtomicBool,
+    /// 当前活跃本地子进程的根 PID（0 表示无本地进程或未连接），无锁读取并随重连自动刷新。
+    current_pid: AtomicU32,
     /// 上一次重新连接为什么没成。连上了就清掉。
     trouble: Mutex<Option<String>>,
 }
@@ -517,7 +524,18 @@ impl McpServer {
             timeouts: McpTimeouts::default(),
             conn: tokio::sync::Mutex::new(None),
             retired: AtomicBool::new(false),
+            current_pid: AtomicU32::new(0),
             trouble: Mutex::new(None),
+        }
+    }
+
+    /// 若当前已连接本地子进程，返回其根 PID（随重连实时更新，断开或远程 HTTP 返回 `None`）。
+    pub fn pid(&self) -> Option<u32> {
+        let p = self.current_pid.load(Ordering::SeqCst);
+        if p == 0 {
+            None
+        } else {
+            Some(p)
         }
     }
 
@@ -549,11 +567,14 @@ impl McpServer {
             return Err(McpError("这个 MCP 服务已热重载或停用。".into()));
         }
         *slot = None;
+        self.current_pid.store(0, Ordering::SeqCst);
         let (conn, tools) = self.dial().await?;
         if self.retired.load(Ordering::SeqCst) {
             drop(conn);
             return Err(McpError("这个 MCP 服务已热重载或停用。".into()));
         }
+        self.current_pid
+            .store(conn.pid.unwrap_or(0), Ordering::SeqCst);
         *slot = Some(conn);
         *self.trouble.lock().unwrap() = None;
         Ok(tools)
@@ -571,12 +592,14 @@ impl McpServer {
 
     /// 断开。进程一起结束。
     pub async fn close(&self) {
+        self.current_pid.store(0, Ordering::SeqCst);
         *self.conn.lock().await = None;
     }
 
     /// 永久退役该实例并断开连接：此后任何旧工具引用调用都会直接报错，绝不偷偷重连旧配置。
     pub async fn retire(&self) {
         self.retired.store(true, Ordering::SeqCst);
+        self.current_pid.store(0, Ordering::SeqCst);
         *self.conn.lock().await = None;
     }
 
@@ -593,6 +616,7 @@ impl McpServer {
             return Ok(conn.clone());
         }
         *slot = None;
+        self.current_pid.store(0, Ordering::SeqCst);
         let dialed = self.dial().await;
         if self.retired.load(Ordering::SeqCst) {
             return Err(McpError(format!(
@@ -602,6 +626,8 @@ impl McpServer {
         }
         *self.trouble.lock().unwrap() = dialed.as_ref().err().map(|error| error.0.clone());
         let (conn, _) = dialed?;
+        self.current_pid
+            .store(conn.pid.unwrap_or(0), Ordering::SeqCst);
         *slot = Some(conn.clone());
         Ok(conn)
     }
@@ -728,11 +754,13 @@ fn spawn_pipe(spec: &McpSpec) -> Result<Pipe, McpError> {
                 }
             }
         });
+        let pid = child.id();
         return Ok(Pipe {
             reader: Box::new(stdout),
             writer: Box::new(stdin),
             // 先丢守卫（杀进程树），再丢进程本身。
             keep: Some(Box::new(child)),
+            pid,
             stderr,
         });
     }
