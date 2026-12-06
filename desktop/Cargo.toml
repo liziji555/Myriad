@@ -31,5 +31,7 @@ tracing = "0.1"
 unsafe_code = "forbid"
 
 [profile.release]
-lto = "thin"
+opt-level = "z"
+lto = true
+codegen-units = 1
 strip = true

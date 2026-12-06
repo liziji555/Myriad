@@ -63,5 +63,7 @@ uuid = { version = "1", features = ["v4", "v7"] }
 unsafe_code = "forbid"
 
 [profile.release]
-lto = "thin"
+opt-level = "z"
+lto = true
+codegen-units = 1
 strip = true
