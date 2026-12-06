@@ -5,12 +5,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+adapters = ["dep:sa-adapters", "sa-orchestrator/adapters"]
+
 [dependencies]
 axum.workspace = true
 futures-util.workspace = true
 mime_guess.workspace = true
 rust-embed.workspace = true
-sa-adapters.workspace = true
+sa-adapters = { workspace = true, optional = true }
 sa-engine.workspace = true
 sa-orchestrator.workspace = true
 sa-plugin.workspace = true

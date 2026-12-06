@@ -31,6 +31,7 @@ pub mod scheduler;
 mod serial;
 pub mod share_desk;
 pub mod shares;
+#[cfg(feature = "adapters")]
 mod telegram;
 mod watchdog;
 mod work;
@@ -40,7 +41,9 @@ pub use budget::{Budget, Price};
 pub use episode::{MAX_BOT_TURNS, MAX_HOP, MAX_PAIR_ASKS};
 pub use github::{GitHub, DEFAULT_API_BASE};
 pub use routines::Routines;
+#[cfg(feature = "adapters")]
 pub use sa_adapters::telegram::Telegram;
+#[cfg(feature = "adapters")]
 pub use telegram::TelegramOptions;
 pub use watchdog::Watchdog;
 pub use work::MAX_PARALLEL_RUNS;

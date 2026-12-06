@@ -129,20 +129,36 @@ pub fn serve_until(
             if let Some(models) = &app.models {
                 state = state.with_models(models.clone());
             }
-            // 外面的连接都是可选的：没设对应的环境变量就不开。
-            let github = &app.config.github;
-            if let Some(secret) = env_value(&github.webhook_secret_env) {
-                let options = sa_adapters::github_events::Options {
-                    issue_labels: github.issue_labels.clone(),
-                };
-                state = state.with_github_hook(&secret, options);
-                println!("接收 GitHub 事件：/hooks/github");
+            // 外面的连接都是可选的：没设对应的环境变量就不开；极简内核下提示安装渠道插件或启用 adapters 特性。
+            #[cfg(feature = "adapters")]
+            {
+                let github = &app.config.github;
+                if let Some(secret) = env_value(&github.webhook_secret_env) {
+                    let options = sa_adapters::github_events::Options {
+                        issue_labels: github.issue_labels.clone(),
+                    };
+                    state = state.with_github_hook(&secret, options);
+                    println!("接收 GitHub 事件：/hooks/github");
+                }
+                let telegram = &app.config.telegram;
+                if let Some(token) = env_value(&telegram.token_env) {
+                    let client = sa_orchestrator::Telegram::new(&telegram.api_base, &token);
+                    app.orchestrator.start_telegram(client, Default::default());
+                    println!("正在连接 Telegram。");
+                }
             }
-            let telegram = &app.config.telegram;
-            if let Some(token) = env_value(&telegram.token_env) {
-                let client = sa_orchestrator::Telegram::new(&telegram.api_base, &token);
-                app.orchestrator.start_telegram(client, Default::default());
-                println!("正在连接 Telegram。");
+            #[cfg(not(feature = "adapters"))]
+            {
+                if env_value(&app.config.github.webhook_secret_env).is_some() {
+                    println!(
+                        "检测到 GitHub Webhook 密钥：当前为 2.0 极简内核（未内置外部渠道），请安装渠道插件或以 `--features adapters` 构建。"
+                    );
+                }
+                if env_value(&app.config.telegram.token_env).is_some() {
+                    println!(
+                        "检测到 Telegram 令牌：当前为 2.0 极简内核（未内置外部渠道），请安装 Telegram 渠道插件或以 `--features adapters` 构建。"
+                    );
+                }
             }
             let orchestrator = app.orchestrator.clone();
             // 到这里才算能用了：页面一打开就能连上。

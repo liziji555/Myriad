@@ -9,6 +9,10 @@ license.workspace = true
 name = "sa"
 path = "src/main.rs"
 
+[features]
+default = []
+adapters = ["dep:sa-adapters", "sa-orchestrator/adapters", "sa-server/adapters"]
+
 [dependencies]
 chrono.workspace = true
 anyhow.workspace = true
@@ -19,7 +23,7 @@ reqwest.workspace = true
 rustls.workspace = true
 sha2.workspace = true
 dirs.workspace = true
-sa-adapters.workspace = true
+sa-adapters = { workspace = true, optional = true }
 sa-engine.workspace = true
 sa-llm.workspace = true
 sa-orchestrator.workspace = true

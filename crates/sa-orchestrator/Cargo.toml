@@ -5,6 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+adapters = ["dep:sa-adapters"]
+
+[[test]]
+name = "telegram"
+required-features = ["adapters"]
+
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
@@ -12,7 +20,7 @@ fs4.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
-sa-adapters.workspace = true
+sa-adapters = { workspace = true, optional = true }
 sa-engine.workspace = true
 sa-kernel.workspace = true
 sa-llm.workspace = true

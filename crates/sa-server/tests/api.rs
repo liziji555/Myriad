@@ -1206,6 +1206,7 @@ async fn routines_are_created_changed_and_deleted() {
 }
 
 /// 一次 GitHub 投递：不带访问令牌，带签名。
+#[cfg(feature = "adapters")]
 fn delivery(event: &str, id: &str, secret: &str, body: &str) -> Request<Body> {
     Request::post("/hooks/github")
         .header(CONTENT_TYPE, "application/json")
@@ -1219,6 +1220,7 @@ fn delivery(event: &str, id: &str, secret: &str, body: &str) -> Request<Body> {
         .unwrap()
 }
 
+#[cfg(feature = "adapters")]
 #[tokio::test]
 async fn github_deliveries_are_verified_and_taken_once() {
     let issue = serde_json::json!({
