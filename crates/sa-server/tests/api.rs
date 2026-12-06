@@ -782,6 +782,7 @@ async fn bots_and_room_members_are_managed_over_http() {
 }
 
 /// 等任务走到某个状态。
+#[cfg(feature = "team-orchestration")]
 async fn task_in(
     app: &Router,
     id: &sa_protocol::TaskId,
@@ -807,6 +808,7 @@ async fn task_in(
     panic!("任务没有变成 {state:?}");
 }
 
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn a_task_runs_is_rejected_then_accepted_over_http() {
     use sa_protocol::{EventKind, Task, TaskState};
@@ -1163,6 +1165,7 @@ async fn usage_and_notices_are_served_and_a_notice_can_be_dismissed() {
     assert_eq!(json::<ApiError>(response).await.code, "not_found");
 }
 
+#[cfg(feature = "routines")]
 #[tokio::test]
 async fn routines_are_created_changed_and_deleted() {
     let (app, engine) = app();
@@ -1450,6 +1453,7 @@ async fn cross_origin_mutations_are_rejected() {
 }
 
 /// 派出去的活能按房间、按是否还在做来查；取消之后不再算在做的，再取消一次什么也不动。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn handoffs_are_listed_and_cancelled_over_http() {
     let (app, engine) = app();

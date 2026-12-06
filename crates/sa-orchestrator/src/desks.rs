@@ -185,7 +185,10 @@ impl Orchestrator {
             return Err(OrchestratorError::Conflict("检查点功能未启用".into()));
         };
         // 与任务/工位验收共用同一把写入锁，避免并发合并与回滚互相踩踏。
+        #[cfg(feature = "team-orchestration")]
         let _one_at_a_time = self.shared.works.accepting.lock().await;
+        #[cfg(not(feature = "team-orchestration"))]
+        let _one_at_a_time = self.shared.desk_accepting.lock().await;
         let room_key = room.to_string();
         let cp_id = checkpoint_id.to_string();
         let fence = self.shared.settings.fence.clone();
@@ -388,7 +391,10 @@ impl Orchestrator {
         let scope = crate::harness::acp_scope(room, bot);
         if accept {
             // 与 accept_task 共用同一把工作目录合并锁，避免并发 git merge / apply 互相破坏。
+            #[cfg(feature = "team-orchestration")]
             let _one_at_a_time = shared.works.accepting.lock().await;
+            #[cfg(not(feature = "team-orchestration"))]
+            let _one_at_a_time = shared.desk_accepting.lock().await;
             if !std::path::Path::new(&dir.path).is_dir() {
                 return Err(OrchestratorError::Conflict(
                     "它的独立目录已经不在了，没有改动可以带回".into(),

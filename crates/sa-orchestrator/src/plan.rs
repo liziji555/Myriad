@@ -6,8 +6,11 @@
 use crate::room::db;
 use crate::Shared;
 use async_trait::async_trait;
+#[cfg(feature = "team-orchestration")]
 use sa_engine::{format_plan_brief, PlanStepPatch};
-use sa_protocol::{PermissionMode, PlanStep, RoomId, StepStatus, TaskId, UpdateRoomRequest};
+use sa_protocol::{PermissionMode, RoomId, UpdateRoomRequest};
+#[cfg(feature = "team-orchestration")]
+use sa_protocol::{PlanStep, StepStatus, TaskId};
 use sa_tools::{Permission, Tool, ToolCtx, ToolError, ToolResult};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -136,6 +139,7 @@ impl Tool for SubmitPlanTool {
 }
 
 /// `plan_update`：主控或在任务工作会话里落盘/修改任务步骤计划（01 主控与执行 第 2 节、05 接口 第 6 节）。
+#[cfg(feature = "team-orchestration")]
 pub(crate) struct PlanUpdateTool {
     pub shared: Arc<Shared>,
     pub room_id: RoomId,
@@ -143,6 +147,7 @@ pub(crate) struct PlanUpdateTool {
     pub default_task_id: Option<TaskId>,
 }
 
+#[cfg(feature = "team-orchestration")]
 #[derive(Deserialize)]
 struct StepUpdateInput {
     id: String,
@@ -152,6 +157,7 @@ struct StepUpdateInput {
     outcome: Option<String>,
 }
 
+#[cfg(feature = "team-orchestration")]
 #[derive(Deserialize)]
 struct PlanUpdateInput {
     #[serde(default)]
@@ -164,6 +170,7 @@ struct PlanUpdateInput {
     step_updates: Option<Vec<StepUpdateInput>>,
 }
 
+#[cfg(feature = "team-orchestration")]
 #[async_trait]
 impl Tool for PlanUpdateTool {
     fn name(&self) -> &'static str {

@@ -641,6 +641,7 @@ mod tests {
     }
 
     /// 对话里开了任务：接着等它交结果，任务里要执行命令时也在终端里问；验收之后改动才回到工作目录。
+    #[cfg(feature = "team-orchestration")]
     #[tokio::test]
     async fn a_task_opened_in_chat_is_followed_to_review_and_can_be_accepted() {
         let tmp = tempfile::tempdir().unwrap();
@@ -742,6 +743,7 @@ mod tests {
     }
 
     /// 多个 Bot：每条回复前面是说话的 Bot 的名字；一个 Bot 找了另一个，等两个都说完才算结束。
+    #[cfg(feature = "team-orchestration")]
     #[tokio::test]
     async fn several_bots_reply_under_their_own_names() {
         let dir = tempfile::tempdir().unwrap();

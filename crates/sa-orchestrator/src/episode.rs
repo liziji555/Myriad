@@ -3,6 +3,8 @@
 //! 这里只管记账和上限：这一轮里 Bot 说了几次、谁在排队、谁找过谁。
 //! 上限写在代码里，不靠提示词：模型不听话时也停得下来。
 
+#![cfg_attr(not(feature = "team-orchestration"), allow(dead_code))]
+
 use sa_protocol::{BotId, MessageId};
 use std::collections::{HashMap, VecDeque};
 

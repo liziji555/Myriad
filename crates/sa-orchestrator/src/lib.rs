@@ -8,25 +8,32 @@
 //! 次数和转手的上限见 [`episode`]。
 
 mod agent;
+#[cfg(feature = "team-orchestration")]
 mod ask;
 mod budget;
 pub(crate) mod claude_stream;
 pub(crate) mod codex_app_server;
+#[cfg(feature = "team-orchestration")]
 mod deliver;
 mod desks;
 mod episode;
 mod extensions;
 mod github;
+#[cfg(feature = "team-orchestration")]
 mod handoff;
 pub mod harness;
+#[cfg(feature = "team-orchestration")]
 mod manage_bots;
+#[cfg(feature = "team-orchestration")]
 pub mod master;
+#[cfg(feature = "team-orchestration")]
 pub mod observer;
 mod plan;
 mod project_docs;
 mod room;
 mod router;
 mod routines;
+#[cfg(feature = "team-orchestration")]
 pub mod scheduler;
 mod serial;
 pub mod share_desk;
@@ -34,6 +41,7 @@ pub mod shares;
 #[cfg(feature = "adapters")]
 mod telegram;
 mod watchdog;
+#[cfg(feature = "team-orchestration")]
 mod work;
 pub mod workdir;
 
@@ -46,7 +54,10 @@ pub use sa_adapters::telegram::Telegram;
 #[cfg(feature = "adapters")]
 pub use telegram::TelegramOptions;
 pub use watchdog::Watchdog;
+#[cfg(feature = "team-orchestration")]
 pub use work::MAX_PARALLEL_RUNS;
+#[cfg(not(feature = "team-orchestration"))]
+pub const MAX_PARALLEL_RUNS: usize = 3;
 
 use episode::Episode;
 use sa_engine::{Engine, EngineError, Incoming, Receipt};
@@ -67,6 +78,7 @@ use tokio_util::sync::CancellationToken;
 
 const DEFAULT_PROMPT: &str = include_str!("../prompts/chat.md");
 const TEAM_RULES: &str = include_str!("../prompts/team.md");
+#[cfg(feature = "team-orchestration")]
 const WORK_PROMPT: &str = include_str!("../prompts/work.md");
 
 /// 一个档位实际用哪个模型。
@@ -159,7 +171,11 @@ pub(crate) struct Shared {
     /// 正在等人答复的审批。
     pub approvals: Mutex<HashMap<ApprovalId, oneshot::Sender<ApprovalDecision>>>,
     /// 正在跑的任务。
+    #[cfg(feature = "team-orchestration")]
     pub works: work::Works,
+    /// 极简内核下串行化 harness 工位带回改动的锁。
+    #[cfg(not(feature = "team-orchestration"))]
+    pub desk_accepting: tokio::sync::Mutex<()>,
     /// harness 的空位：整个服务里同时跑的 harness 不超过这么多。
     pub harness_slots: Arc<tokio::sync::Semaphore>,
     /// 每个 harness 工位一把锁：harness 在里面干活时，人不能同时带回或丢弃它的改动。
@@ -175,6 +191,7 @@ pub(crate) struct Shared {
     /// 这个进程什么时候起来的。比它早的定时任务消息是上次没做完的，由调度器重做，房间不再答。
     pub started_at: i64,
     /// 有没有跨房间派活要收结果。没有的时候一轮结束不用去查，房间里那条道照原样马上结束。
+    #[cfg(feature = "team-orchestration")]
     pub handoffs_live: std::sync::atomic::AtomicBool,
     /// 别的电脑用 `sa share` 共享过来的目录。
     pub shares: Arc<shares::Shares>,
@@ -275,6 +292,7 @@ impl RoomLink {
     }
 
     /// 有没有 Bot 在说话、或者正在挑人。
+    #[cfg_attr(not(feature = "team-orchestration"), allow(dead_code))]
     pub fn busy(&self) -> bool {
         !self.lanes.lock().unwrap().is_empty() || self.routing.lock().unwrap().is_some()
     }
@@ -284,6 +302,7 @@ impl Orchestrator {
     pub fn new(engine: Arc<Engine>, models: Arc<dyn ModelRouter>, settings: Settings) -> Self {
         let harness_slots = settings.max_parallel_harness.max(1);
         // 上次留下还没结果的派活：不管是从哪个入口启动的（serve、chat），这一次都要接着收。查不到时按有算。
+        #[cfg(feature = "team-orchestration")]
         let handoffs_live = engine
             .list_handoffs(&sa_engine::HandoffFilter {
                 room_id: None,
@@ -310,7 +329,10 @@ impl Orchestrator {
                 settings,
                 shutdown: CancellationToken::new(),
                 approvals: Mutex::new(HashMap::new()),
+                #[cfg(feature = "team-orchestration")]
                 works: work::Works::default(),
+                #[cfg(not(feature = "team-orchestration"))]
+                desk_accepting: tokio::sync::Mutex::new(()),
                 harness_slots: Arc::new(tokio::sync::Semaphore::new(harness_slots)),
                 desk_locks: Mutex::default(),
                 #[cfg(feature = "routines")]
@@ -319,6 +341,7 @@ impl Orchestrator {
                 #[cfg(feature = "routines")]
                 routine_rooms: Mutex::default(),
                 started_at: sa_engine::now_ms(),
+                #[cfg(feature = "team-orchestration")]
                 handoffs_live: std::sync::atomic::AtomicBool::new(handoffs_live),
                 shares: Arc::default(),
                 context: desks::ContextCache::default(),
@@ -539,6 +562,7 @@ impl Orchestrator {
         for handle in handles {
             let _ = handle.task.await;
         }
+        #[cfg(feature = "team-orchestration")]
         work::shutdown(&self.shared).await;
         self.shared.acp_pool.evict_all();
         self.shared.codex_pool.evict_all();
@@ -679,7 +703,115 @@ pub(crate) fn render_prompt(
     prompt.trim_end().to_string() + "\n"
 }
 
+/// 2.0 极简内核下的任务编排/派活/看门狗占位实现：保持对外 API 与旧数据库只读兼容，
+/// 写操作给出清晰的提示，启用 `--features team-orchestration` 可恢复完整内置编排。
+#[cfg(not(feature = "team-orchestration"))]
+impl Orchestrator {
+    fn team_orchestration_disabled() -> OrchestratorError {
+        OrchestratorError::Conflict(
+            "当前为 2.0 极简内核，内置团队任务编排未启用；请安装协作插件或以 `--features team-orchestration` 构建。"
+                .into(),
+        )
+    }
+
+    pub async fn create_task(
+        &self,
+        _room_id: &RoomId,
+        _request: sa_protocol::CreateTaskRequest,
+    ) -> Result<sa_protocol::Task, OrchestratorError> {
+        Err(Self::team_orchestration_disabled())
+    }
+
+    pub async fn resume_task(
+        &self,
+        _id: &sa_protocol::TaskId,
+        _note: String,
+        _owner: Option<BotId>,
+    ) -> Result<sa_protocol::Task, OrchestratorError> {
+        Err(Self::team_orchestration_disabled())
+    }
+
+    pub async fn reject_task(
+        &self,
+        _id: &sa_protocol::TaskId,
+        _note: String,
+    ) -> Result<sa_protocol::Task, OrchestratorError> {
+        Err(Self::team_orchestration_disabled())
+    }
+
+    pub async fn accept_task(
+        &self,
+        _id: &sa_protocol::TaskId,
+    ) -> Result<sa_protocol::Task, OrchestratorError> {
+        Err(Self::team_orchestration_disabled())
+    }
+
+    pub fn stop_task(&self, _id: &sa_protocol::TaskId) -> bool {
+        false
+    }
+
+    pub async fn cancel_task(
+        &self,
+        _id: &sa_protocol::TaskId,
+        _note: String,
+    ) -> Result<sa_protocol::Task, OrchestratorError> {
+        Err(Self::team_orchestration_disabled())
+    }
+
+    pub fn resume_tasks(&self) {}
+
+    pub async fn task_diff(
+        &self,
+        id: &sa_protocol::TaskId,
+        rel_path: &str,
+    ) -> Result<sa_protocol::DeskDiff, OrchestratorError> {
+        let engine = self.shared.engine.clone();
+        let task_id = id.clone();
+        let workdir = room::db(move || {
+            let _ = engine.get_task(&task_id)?;
+            engine.task_workdir(&task_id)
+        })
+        .await?
+        .ok_or_else(|| {
+            OrchestratorError::Conflict(
+                "这个任务没有保留独立工作目录，暂时无法查看文件 Diff".into(),
+            )
+        })?;
+        workdir::diff_file(&workdir, rel_path)
+            .await
+            .map_err(OrchestratorError::Conflict)
+    }
+
+    pub fn notify_plan_updated(&self) {}
+
+    pub async fn list_handoffs(
+        &self,
+        filter: sa_engine::HandoffFilter,
+    ) -> Result<Vec<sa_protocol::Handoff>, OrchestratorError> {
+        let engine = self.shared.engine.clone();
+        Ok(room::db(move || engine.list_handoffs(&filter)).await?)
+    }
+
+    pub async fn cancel_handoff(
+        &self,
+        _id: &sa_protocol::HandoffId,
+    ) -> Result<Vec<sa_protocol::Handoff>, OrchestratorError> {
+        Err(Self::team_orchestration_disabled())
+    }
+
+    pub fn resume_handoffs(&self) -> Result<usize, EngineError> {
+        Ok(0)
+    }
+
+    pub fn start_watchdog(self: &Arc<Self>) {}
+
+    pub async fn watchdog_tick(&self) -> Vec<sa_protocol::Notice> {
+        Vec::new()
+    }
+}
+
 /// 这个 Bot 在任务的工作会话里的系统提示词。`fence` 是任务的独立目录。
+#[cfg(feature = "team-orchestration")]
 pub(crate) fn render_work_prompt(bot: &Bot, fence: &Fence, skills: &str) -> String {
     let persona = if bot.persona.is_empty() {
         String::new()

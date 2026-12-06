@@ -128,6 +128,7 @@ pub(crate) async fn daily_exhausted(shared: &Shared) -> bool {
 }
 
 /// 今天还剩多少可用额度（货币单位）；未设每日上限或查询失败时返回 `None`（不限）。
+#[cfg_attr(not(feature = "team-orchestration"), allow(dead_code))]
 pub(crate) async fn daily_remaining(shared: &Shared) -> Option<f64> {
     match daily_spent(shared).await {
         Ok(Some((spent, limit))) => Some(micros_to_cost((limit - spent).max(0))),

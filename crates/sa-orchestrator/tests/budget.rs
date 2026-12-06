@@ -1,5 +1,7 @@
 //! 端到端：花费的上限和看门狗。真实的 Engine、脚本化的假模型，价格定得很高，几句话就到上限。
 
+#![cfg_attr(not(feature = "team-orchestration"), allow(dead_code, unused_imports))]
+
 use sa_engine::Engine;
 use sa_llm::{MockProvider, MockReply};
 use sa_orchestrator::{
@@ -264,6 +266,7 @@ async fn reaching_80_percent_of_the_daily_limit_is_announced_once() {
     rig.orchestrator.shutdown().await;
 }
 
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn a_task_stops_at_its_limit_and_continuing_grants_another_share() {
     let dir = tempfile::tempdir().unwrap();
@@ -318,6 +321,7 @@ async fn a_task_stops_at_its_limit_and_continuing_grants_another_share() {
     rig.orchestrator.shutdown().await;
 }
 
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn queued_tasks_do_not_start_while_the_daily_limit_is_used_up() {
     let dir = tempfile::tempdir().unwrap();
@@ -357,6 +361,7 @@ async fn queued_tasks_do_not_start_while_the_daily_limit_is_used_up() {
     rig.orchestrator.shutdown().await;
 }
 
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn the_watchdog_stops_a_task_that_has_gone_quiet() {
     let dir = tempfile::tempdir().unwrap();
@@ -406,6 +411,7 @@ async fn the_watchdog_stops_a_task_that_has_gone_quiet() {
     rig.orchestrator.shutdown().await;
 }
 
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn the_watchdog_warns_about_a_long_run_and_then_stops_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -443,6 +449,7 @@ async fn the_watchdog_warns_about_a_long_run_and_then_stops_it() {
     rig.orchestrator.shutdown().await;
 }
 
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn the_watchdog_reports_failures_and_a_database_that_grew_too_big() {
     let dir = tempfile::tempdir().unwrap();
@@ -477,6 +484,7 @@ async fn the_watchdog_reports_failures_and_a_database_that_grew_too_big() {
     rig.orchestrator.shutdown().await;
 }
 
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn the_watchdog_stops_a_task_that_spends_far_more_than_the_others() {
     let dir = tempfile::tempdir().unwrap();

@@ -14,7 +14,8 @@ default = []
 adapters = ["dep:sa-adapters", "sa-orchestrator/adapters", "sa-server/adapters"]
 web-tools = ["sa-tools/web-tools", "sa-orchestrator/web-tools", "sa-server/web-tools"]
 routines = ["sa-orchestrator/routines", "sa-server/routines"]
-full = ["adapters", "web-tools", "routines"]
+team-orchestration = ["sa-orchestrator/team-orchestration", "sa-server/team-orchestration"]
+full = ["adapters", "web-tools", "routines", "team-orchestration"]
 
 [dependencies]
 chrono.workspace = true

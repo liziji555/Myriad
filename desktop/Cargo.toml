@@ -21,6 +21,7 @@ default = []
 adapters = ["sa-cli/adapters"]
 web-tools = ["sa-cli/web-tools"]
 routines = ["sa-cli/routines"]
+team-orchestration = ["sa-cli/team-orchestration"]
 full = ["sa-cli/full"]
 
 [dependencies]

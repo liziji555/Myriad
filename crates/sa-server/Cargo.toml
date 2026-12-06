@@ -10,6 +10,7 @@ default = []
 adapters = ["dep:sa-adapters", "sa-orchestrator/adapters"]
 web-tools = ["sa-orchestrator/web-tools"]
 routines = ["sa-orchestrator/routines"]
+team-orchestration = ["sa-orchestrator/team-orchestration"]
 
 [dependencies]
 axum.workspace = true
