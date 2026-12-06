@@ -165,10 +165,12 @@ pub(crate) struct Shared {
     /// 每个 harness 工位一把锁：harness 在里面干活时，人不能同时带回或丢弃它的改动。
     pub desk_locks: Mutex<HashMap<(RoomId, BotId), desks::DeskLock>>,
     /// 这个进程在租约上签的名字。
+    #[cfg(feature = "routines")]
     pub owner: String,
     /// 连上 Telegram 之后，机器人在那边的用户名。
     pub telegram_username: Mutex<Option<String>>,
     /// 正在做定时任务的房间。一个房间里的定时任务一个一个来。
+    #[cfg(feature = "routines")]
     pub routine_rooms: Mutex<std::collections::HashSet<RoomId>>,
     /// 这个进程什么时候起来的。比它早的定时任务消息是上次没做完的，由调度器重做，房间不再答。
     pub started_at: i64,
@@ -311,8 +313,10 @@ impl Orchestrator {
                 works: work::Works::default(),
                 harness_slots: Arc::new(tokio::sync::Semaphore::new(harness_slots)),
                 desk_locks: Mutex::default(),
+                #[cfg(feature = "routines")]
                 owner: format!("sa-{}", sa_protocol::RoutineId::new()),
                 telegram_username: Mutex::default(),
+                #[cfg(feature = "routines")]
                 routine_rooms: Mutex::default(),
                 started_at: sa_engine::now_ms(),
                 handoffs_live: std::sync::atomic::AtomicBool::new(handoffs_live),

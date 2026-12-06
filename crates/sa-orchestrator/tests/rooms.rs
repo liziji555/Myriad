@@ -278,36 +278,32 @@ async fn hello_gets_a_streamed_reply_from_the_host_bot() {
     assert_eq!(request.messages[1].content, "你好");
     assert!(request.session_id.as_deref().unwrap().starts_with("ses_"));
     let tools: Vec<_> = request.tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(
-        tools,
-        [
-            "read",
-            "list_dir",
-            "glob",
-            "grep",
-            "web_fetch",
-            "web_search",
-            "write",
-            "edit",
-            "multi_edit",
-            "shell",
-            "todo",
-            "shell_bg",
-            "shell_output",
-            "shell_kill",
-            "agent",
-            "create_task",
-            "create_bot",
-            "update_bot",
-            "create_room",
-            "plan_update",
-            "ask_user",
-            "deliver",
-            "ask_bot",
-            "send_to_bot",
-            "read_team_activity"
-        ]
-    );
+    let mut expected = vec!["read", "list_dir", "glob", "grep"];
+    if cfg!(feature = "web-tools") {
+        expected.extend(["web_fetch", "web_search"]);
+    }
+    expected.extend([
+        "write",
+        "edit",
+        "multi_edit",
+        "shell",
+        "todo",
+        "shell_bg",
+        "shell_output",
+        "shell_kill",
+        "agent",
+        "create_task",
+        "create_bot",
+        "update_bot",
+        "create_room",
+        "plan_update",
+        "ask_user",
+        "deliver",
+        "ask_bot",
+        "send_to_bot",
+        "read_team_activity",
+    ]);
+    assert_eq!(tools, expected);
     rig.orchestrator.shutdown().await;
 }
 

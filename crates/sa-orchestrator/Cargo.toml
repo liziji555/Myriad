@@ -8,10 +8,16 @@ license.workspace = true
 [features]
 default = []
 adapters = ["dep:sa-adapters"]
+web-tools = ["sa-tools/web-tools"]
+routines = []
 
 [[test]]
 name = "telegram"
 required-features = ["adapters"]
+
+[[test]]
+name = "routines"
+required-features = ["routines"]
 
 [dependencies]
 async-trait.workspace = true

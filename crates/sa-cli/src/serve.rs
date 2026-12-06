@@ -112,6 +112,7 @@ pub fn serve_until(
                 Err(error) => tracing::warn!("检查上次没接的话时出错：{error}"),
             }
             app.orchestrator.start_watchdog();
+            #[cfg(feature = "routines")]
             app.orchestrator.start_routines();
             // 外部 MCP 服务在后台连：连上了工具才出现，没连上不耽误别的。
             let mcp = app.mcp_specs();

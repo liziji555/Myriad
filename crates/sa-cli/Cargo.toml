@@ -12,6 +12,9 @@ path = "src/main.rs"
 [features]
 default = []
 adapters = ["dep:sa-adapters", "sa-orchestrator/adapters", "sa-server/adapters"]
+web-tools = ["sa-tools/web-tools", "sa-orchestrator/web-tools", "sa-server/web-tools"]
+routines = ["sa-orchestrator/routines", "sa-server/routines"]
+full = ["adapters", "web-tools", "routines"]
 
 [dependencies]
 chrono.workspace = true

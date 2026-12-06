@@ -5,16 +5,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+web-tools = ["dep:html2text", "dep:html5ever", "dep:markup5ever_rcdom"]
+
 [dependencies]
 async-trait.workspace = true
 eventsource-stream.workspace = true
 futures-util.workspace = true
 globset.workspace = true
 hex.workspace = true
-html2text.workspace = true
+html2text = { workspace = true, optional = true }
 process-wrap.workspace = true
-html5ever.workspace = true
-markup5ever_rcdom.workspace = true
+html5ever = { workspace = true, optional = true }
+markup5ever_rcdom = { workspace = true, optional = true }
 ignore.workspace = true
 regex.workspace = true
 reqwest.workspace = true

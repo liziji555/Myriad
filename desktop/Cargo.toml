@@ -19,6 +19,9 @@ tauri-build = { version = "=2.7.4", features = [] }
 [features]
 default = []
 adapters = ["sa-cli/adapters"]
+web-tools = ["sa-cli/web-tools"]
+routines = ["sa-cli/routines"]
+full = ["sa-cli/full"]
 
 [dependencies]
 anyhow = "1"
