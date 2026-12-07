@@ -1,0 +1,29 @@
+[plugin]
+name = "web-reader"
+version = "0.1.0"
+description = "基础联网读取插件：为 Bot 提供 web_get 工具，抓取公开网页正文并自动防内网 SSRF"
+license = "MIT"
+origin = "human"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+tools = { command = ["python3", "plugin.py"] }
+
+[permissions]
+read = []
+write = []
+exec = false
+network = true
+secrets = []
+trace = { read = false }
+
+[limits]
+memory_mb = 128
+timeout_secs = 30
+max_processes = 4
+
+[config]
+max_chars = { type = "integer", default = 8000, label = "最大返回字数", description = "单次读取网页正文的最大字符数，超出部分自动截断" }
+timeout_secs = { type = "integer", default = 15, label = "请求超时（秒）", description = "拉取单个网页的最长等待时间" }
