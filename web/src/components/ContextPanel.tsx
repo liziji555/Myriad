@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { clampPanelWidth, panelWidthAt, PANEL_MAX, PANEL_MIN, PANEL_STEP } from "../api/layout";
 import type { BotStopTarget, GlobalBotSignal } from "../api/presence";
 import type { TaskBoard } from "../api/tasks";
+import type { CustomTheme, Theme } from "../api/theme";
 import type { LinkActions, RoutineActions, TaskActions, Team } from "../api/useWorkspace";
 import type {
   ApprovalDecision,
@@ -20,54 +21,64 @@ import type {
 } from "../api/types";
 import type { ExecCard } from "../api/execution";
 import type { PendingApproval } from "../api/orgchart";
-import { AuditPanel } from "./AuditPanel";
-import { BotProfilePanel, type BotProfileFocusRequest } from "./BotProfilePanel";
-import { ExecutionPanel } from "./ExecutionPanel";
-import { ExtensionsPanel } from "./ExtensionsPanel";
-import { FilesPanel } from "./FilesPanel";
+import type { BotProfileFocusRequest } from "./BotProfilePanel";
 import { Icon, type IconName } from "./Icon";
-import { ModelsPanel } from "./ModelsPanel";
-import { PluginsPanel } from "./PluginsPanel";
-import { LinksPanel } from "./LinksPanel";
-import { MembersPanel } from "./MembersPanel";
-import { OrgChartPanel } from "./OrgChartPanel";
-import { RoutinesPanel } from "./RoutinesPanel";
-import { TaskGraph } from "./TaskGraph";
-import { TasksPanel } from "./TasksPanel";
-import { UsagePanel } from "./UsagePanel";
+
+const AuditPanel = lazy(() => import("./AuditPanel").then((m) => ({ default: m.AuditPanel })));
+const BotProfilePanel = lazy(() => import("./BotProfilePanel").then((m) => ({ default: m.BotProfilePanel })));
+const ExecutionPanel = lazy(() => import("./ExecutionPanel").then((m) => ({ default: m.ExecutionPanel })));
+const ExtensionsPanel = lazy(() => import("./ExtensionsPanel").then((m) => ({ default: m.ExtensionsPanel })));
+const FilesPanel = lazy(() => import("./FilesPanel").then((m) => ({ default: m.FilesPanel })));
+const ModelsPanel = lazy(() => import("./ModelsPanel").then((m) => ({ default: m.ModelsPanel })));
+const PluginsPanel = lazy(() => import("./PluginsPanel").then((m) => ({ default: m.PluginsPanel })));
+const LinksPanel = lazy(() => import("./LinksPanel").then((m) => ({ default: m.LinksPanel })));
+const MembersPanel = lazy(() => import("./MembersPanel").then((m) => ({ default: m.MembersPanel })));
+const OrgChartPanel = lazy(() => import("./OrgChartPanel").then((m) => ({ default: m.OrgChartPanel })));
+const RoutinesPanel = lazy(() => import("./RoutinesPanel").then((m) => ({ default: m.RoutinesPanel })));
+const TaskGraph = lazy(() => import("./TaskGraph").then((m) => ({ default: m.TaskGraph })));
+const TasksPanel = lazy(() => import("./TasksPanel").then((m) => ({ default: m.TasksPanel })));
+const ThemePanel = lazy(() => import("./ThemePanel").then((m) => ({ default: m.ThemePanel })));
+const UsagePanel = lazy(() => import("./UsagePanel").then((m) => ({ default: m.UsagePanel })));
 
 export type PanelTab =
+  | "files"
+  | "plugins"
+  | "models"
+  | "theme"
+  | "extensions"
+  | "members"
   | "profile"
   | "execution"
   | "tasks"
   | "routines"
-  | "members"
   | "links"
-  | "models"
-  | "plugins"
-  | "extensions"
   | "usage"
   | "audit"
-  | "files"
   | "activity"
   | "org";
 
-const TABS: readonly { id: PanelTab; label: string; icon: IconName }[] = [
-  { id: "profile", label: "Bot 档案与形象", icon: "bot" },
+const CORE_TABS: readonly { id: PanelTab; label: string; icon: IconName }[] = [
+  { id: "files", label: "文件与改动", icon: "file" },
+  { id: "plugins", label: "插件管理", icon: "plug" },
+  { id: "models", label: "模型与档位", icon: "bot" },
+  { id: "theme", label: "外观与主题", icon: "sun" },
+  { id: "extensions", label: "技能与 MCP", icon: "plug" },
+  { id: "members", label: "成员与工位", icon: "users" },
+];
+
+const EXTRA_TABS: readonly { id: PanelTab; label: string; icon: IconName }[] = [
+  { id: "usage", label: "用量与预算", icon: "chart" },
+  { id: "audit", label: "审计日志", icon: "shield" },
+  { id: "profile", label: "Bot 档案", icon: "bot" },
   { id: "execution", label: "执行态势", icon: "graph" },
   { id: "tasks", label: "房间任务", icon: "tasks" },
   { id: "activity", label: "任务流线图", icon: "graph" },
   { id: "org", label: "协作架构图", icon: "split" },
   { id: "routines", label: "定时任务", icon: "clock" },
-  { id: "members", label: "队员和成员", icon: "users" },
-  { id: "files", label: "文件与改动", icon: "file" },
   { id: "links", label: "外部连接", icon: "link" },
-  { id: "models", label: "模型与档位", icon: "bot" },
-  { id: "plugins", label: "插件管理", icon: "plug" },
-  { id: "extensions", label: "技能和 MCP", icon: "plug" },
-  { id: "usage", label: "用量与预算", icon: "chart" },
-  { id: "audit", label: "审计日志", icon: "shield" },
 ];
+
+const TABS = [...CORE_TABS, ...EXTRA_TABS];
 
 interface Props {
   tab: PanelTab;
@@ -117,6 +128,11 @@ interface Props {
   /** 命令面板挂起的扩展热重载请求（消费一次即清零）。 */
   extensionsReloadPending?: boolean;
   onConsumeExtensionsReload?(): void;
+  /** 2.0 主题引擎状态与操作。 */
+  theme: Theme;
+  customTheme: CustomTheme;
+  onSelectTheme(theme: Theme): void;
+  onChangeCustomTheme(custom: CustomTheme): void;
 }
 
 export function ContextPanel({
@@ -156,6 +172,10 @@ export function ContextPanel({
   onJumpMessage,
   extensionsReloadPending,
   onConsumeExtensionsReload,
+  theme,
+  customTheme,
+  onSelectTheme,
+  onChangeCustomTheme,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -232,7 +252,25 @@ export function ContextPanel({
 
           {menuOpen && (
             <ul className="sa-panel-menu" role="listbox" aria-label="切换面板">
-              {TABS.map((item) => (
+              {CORE_TABS.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={item.id === tab}
+                    className="sa-panel-menu-item"
+                    onClick={() => {
+                      onTab(item.id);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <Icon name={item.icon} size={14} />
+                    <span>{item.label}</span>
+                  </button>
+                </li>
+              ))}
+              <li className="sa-panel-menu-sep" aria-hidden="true">更多（扩展 / 兼容）</li>
+              {EXTRA_TABS.map((item) => (
                 <li key={item.id}>
                   <button
                     type="button"
@@ -280,6 +318,15 @@ export function ContextPanel({
       </header>
 
       <div className="sa-panel-body" role="region" aria-label={current.label}>
+        <Suspense fallback={<div className="sa-panel-loading">加载中…</div>}>
+        {tab === "theme" && (
+          <ThemePanel
+            theme={theme}
+            custom={customTheme}
+            onSelectTheme={onSelectTheme}
+            onChangeCustom={onChangeCustomTheme}
+          />
+        )}
         {tab === "profile" && (
           <BotProfilePanel
             roomId={room.id}
@@ -380,6 +427,7 @@ export function ContextPanel({
             loadRuns={taskActions.loadRuns}
           />
         )}
+        </Suspense>
       </div>
     </aside>
   );

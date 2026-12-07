@@ -1,6 +1,15 @@
 import { isOpen, pendingApprovals, rootRoomOf } from "./api/orgchart";
 import { HandoffApprovals } from "./components/HandoffApprovals";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { loadLastRoom, loadLayout, saveLastRoom, saveLayout, type Layout } from "./api/layout";
 import { CHECKPOINTS_CHANGED, checkpointsByMessage } from "./api/checkpoints";
 import { EXTENSIONS_CHANGED } from "./api/extensions";
@@ -19,31 +28,38 @@ import {
   type DesktopUpdateInfo,
 } from "./api/desktop";
 import { BotDirectoryProvider } from "./components/BotDirectoryContext";
-import { ConnectPanel } from "./components/ConnectPanel";
-import { UpdatePanel } from "./components/UpdatePanel";
-import { BotCreateModal } from "./components/BotCreateModal";
-import { RoomCreateModal } from "./components/RoomCreateModal";
 import { noticesFor } from "./api/workspace";
 import { CommandPalette, type PaletteEntry } from "./components/CommandPalette";
 import { ComposerControls } from "./components/ComposerControls";
 import { Composer } from "./components/Composer";
-import {
-  ContextPanel,
-  type PanelTab,
-} from "./components/ContextPanel";
+import type { PanelTab } from "./components/ContextPanel";
 import { Notices } from "./components/Notices";
-import { applyTheme, loadTheme, nextTheme } from "./api/theme";
+import {
+  applyCustomTheme,
+  applyTheme,
+  loadCustomTheme,
+  loadTheme,
+  nextTheme,
+  THEME_PRESETS,
+  type CustomTheme,
+  type Theme,
+} from "./api/theme";
 import { Sidebar, type RoomState } from "./components/Sidebar";
 import { StageBar } from "./components/StageBar";
 import { WindowControls } from "./components/WindowControls";
 import { Timeline } from "./components/Timeline";
-import { TaskPlanSheet } from "./components/TaskPlanSheet";
-import { FlowView } from "./components/FlowView";
-import { TrajectoryPane } from "./components/TrajectoryPane";
 import { flowOf } from "./api/flow";
 import { HUE_COLORS, hueOf } from "./api/avatar";
 import { LightProvider, useLight } from "./light/LightProvider";
-import "./vendor/light-ui/running-border.css";
+
+const ConnectPanel = lazy(() => import("./components/ConnectPanel").then((m) => ({ default: m.ConnectPanel })));
+const UpdatePanel = lazy(() => import("./components/UpdatePanel").then((m) => ({ default: m.UpdatePanel })));
+const BotCreateModal = lazy(() => import("./components/BotCreateModal").then((m) => ({ default: m.BotCreateModal })));
+const RoomCreateModal = lazy(() => import("./components/RoomCreateModal").then((m) => ({ default: m.RoomCreateModal })));
+const ContextPanel = lazy(() => import("./components/ContextPanel").then((m) => ({ default: m.ContextPanel })));
+const TaskPlanSheet = lazy(() => import("./components/TaskPlanSheet").then((m) => ({ default: m.TaskPlanSheet })));
+const FlowView = lazy(() => import("./components/FlowView").then((m) => ({ default: m.FlowView })));
+const TrajectoryPane = lazy(() => import("./components/TrajectoryPane").then((m) => ({ default: m.TrajectoryPane })));
 
 /** 窗口够宽时左栏常驻（可以收成窄条），窄了变成从左上角呼出的抽屉。 */
 const DOCKED = "(min-width: 1101px)";
@@ -89,7 +105,7 @@ function Shell() {
   useEffect(() => {
     if (selected && selectedExists) saveLastRoom(selected);
   }, [selected, selectedExists]);
-  const [tab, setTab] = useState<PanelTab>("execution");
+  const [tab, setTab] = useState<PanelTab>("files");
   const [roomsOpen, setRoomsOpen] = useState(false);
   const docked = useMedia(DOCKED);
   const [invokeDesktop] = useState(() => desktopInvoke());
@@ -177,7 +193,16 @@ function Shell() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [theme, setTheme] = useState(loadTheme);
+  const [theme, setTheme] = useState<Theme>(loadTheme);
+  const [customTheme, setCustomTheme] = useState<CustomTheme>(loadCustomTheme);
+  const selectTheme = useCallback((next: Theme) => {
+    applyTheme(next);
+    setTheme(next);
+  }, []);
+  const updateCustomTheme = useCallback((next: CustomTheme) => {
+    applyCustomTheme(next);
+    setCustomTheme(next);
+  }, []);
   // null：没手动点过，有派活时才展开。
   const [trajectoryChoice, setTrajectoryOpen] = useState<boolean | null>(null);
   const [flowExpanded, setFlowExpanded] = useState(false);
@@ -699,6 +724,20 @@ function Shell() {
             title: panelOpen ? "收起面板" : "打开面板",
             run: () => setPanelOpen(!panelOpen),
           },
+          {
+            id: "action:tab-theme",
+            group: "action" as const,
+            title: "外观与双色 DIY 主题",
+            hint: "Obsidian / Paper / Slate",
+            run: () => showPanel("theme"),
+          },
+          ...THEME_PRESETS.map((preset) => ({
+            id: `action:theme-${preset.id}`,
+            group: "action" as const,
+            title: `切换主题：${preset.label}`,
+            hint: preset.description,
+            run: () => selectTheme(preset.id),
+          })),
         ]
       : []),
     ...(desktop && desktop.pinned !== "workdir"
@@ -760,6 +799,7 @@ function Shell() {
 
   return (
     <BotDirectoryProvider value={workspace.bots}>
+    <Suspense fallback={null}>
     <div
       className="sa-shell"
       data-panel-open={panelOpen}
@@ -1106,56 +1146,63 @@ function Shell() {
             </div>
           )}
         </main>
-        {room && (
-          <ContextPanel
-            tab={tab}
-            onTab={setTab}
-            onClose={() => setPanelOpen(false)}
-            width={layout.panelWidth}
-            onResize={(panelWidth) => changeLayout({ panelWidth })}
-            room={room}
-            members={members}
-            bots={workspace.bots}
-            team={workspace.team}
-            board={workspace.board}
-            taskActions={workspace.tasks}
-            focusTask={focusTask}
-            onFocusTask={setFocusTask}
-            routines={workspace.routines.filter(
-              (routine) => routine.room_id === room.id,
-            )}
-            routineActions={workspace.routineActions}
-            links={workspace.links.filter((link) => link.room_id === room.id)}
-            linkActions={workspace.linkActions}
-            rooms={workspace.rooms}
-            handoffs={workspace.handoffs}
-            onOpenRoom={setSelected}
-            onCancelHandoff={(id) => api.cancelHandoff(id)}
-            handoffApprovals={handoffApprovals}
-            onDecideApproval={workspace.decideApproval}
-            usageKey={workspace.notices.length}
-            execution={execution}
-            globalSignals={globalSignals}
-            focusBotRequest={focusBotRequest}
-            onOpenBotChat={(bot) => void openBotChat(bot)}
-            onJump={jumpTo}
-            onStopBot={(botId) => void workspace.stopBot(room.id, botId)}
-            onStopTarget={(botId, target) => {
-              if (target.kind === "task") {
-                void workspace.tasks.stop(target.taskId);
-              } else {
-                void workspace.stopBot(target.roomId, botId);
-              }
-            }}
-            checkpoints={checkpoints}
-            onRewindCheckpoint={handleRewindCheckpoint}
-            onJumpMessage={openMessage}
-            extensionsReloadPending={extensionsReloadPending}
-            onConsumeExtensionsReload={consumeExtensionsReload}
-          />
+        {room && panelOpen && (
+          <Suspense fallback={null}>
+            <ContextPanel
+              tab={tab}
+              onTab={setTab}
+              onClose={() => setPanelOpen(false)}
+              width={layout.panelWidth}
+              onResize={(panelWidth) => changeLayout({ panelWidth })}
+              room={room}
+              members={members}
+              bots={workspace.bots}
+              team={workspace.team}
+              board={workspace.board}
+              taskActions={workspace.tasks}
+              focusTask={focusTask}
+              onFocusTask={setFocusTask}
+              routines={workspace.routines.filter(
+                (routine) => routine.room_id === room.id,
+              )}
+              routineActions={workspace.routineActions}
+              links={workspace.links.filter((link) => link.room_id === room.id)}
+              linkActions={workspace.linkActions}
+              rooms={workspace.rooms}
+              handoffs={workspace.handoffs}
+              onOpenRoom={setSelected}
+              onCancelHandoff={(id) => api.cancelHandoff(id)}
+              handoffApprovals={handoffApprovals}
+              onDecideApproval={workspace.decideApproval}
+              usageKey={workspace.notices.length}
+              execution={execution}
+              globalSignals={globalSignals}
+              focusBotRequest={focusBotRequest}
+              onOpenBotChat={(bot) => void openBotChat(bot)}
+              onJump={jumpTo}
+              onStopBot={(botId) => void workspace.stopBot(room.id, botId)}
+              onStopTarget={(botId, target) => {
+                if (target.kind === "task") {
+                  void workspace.tasks.stop(target.taskId);
+                } else {
+                  void workspace.stopBot(target.roomId, botId);
+                }
+              }}
+              checkpoints={checkpoints}
+              onRewindCheckpoint={handleRewindCheckpoint}
+              onJumpMessage={openMessage}
+              extensionsReloadPending={extensionsReloadPending}
+              onConsumeExtensionsReload={consumeExtensionsReload}
+              theme={theme}
+              customTheme={customTheme}
+              onSelectTheme={selectTheme}
+              onChangeCustomTheme={updateCustomTheme}
+            />
+          </Suspense>
         )}
       </div>
     </div>
+    </Suspense>
     </BotDirectoryProvider>
   );
 }

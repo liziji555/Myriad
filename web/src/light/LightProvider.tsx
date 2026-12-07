@@ -1,26 +1,13 @@
-import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
-import { createLightLayer, type Flight, type FlightResult, type LightLayer } from "../vendor/light-ui";
+import { createContext, useContext, type ReactNode } from "react";
 
-type Emit = (flight: Flight) => Promise<FlightResult>;
+type Emit = (_flight: unknown) => Promise<"cancelled">;
 
-const LightContext = createContext<Emit>(() => Promise.resolve("cancelled"));
+const noopEmit: Emit = () => Promise.resolve("cancelled");
+const LightContext = createContext<Emit>(noopEmit);
 
-/** 全页面共用一个光线图层。只在真实事件发生时调用 emit，不把每帧进度放进 React 状态。 */
+/** Myriad 2.0 极简外壳：去掉全屏光效动画图层，零额外渲染与内存开销。 */
 export function LightProvider({ children }: { children: ReactNode }) {
-  const layer = useRef<LightLayer | null>(null);
-
-  useEffect(() => {
-    const created = createLightLayer();
-    layer.current = created;
-    return () => {
-      created.destroy();
-      layer.current = null;
-    };
-  }, []);
-
-  const emit = useRef<Emit>((flight) => layer.current?.emit(flight).finished ?? Promise.resolve("cancelled"));
-
-  return <LightContext.Provider value={emit.current}>{children}</LightContext.Provider>;
+  return <LightContext.Provider value={noopEmit}>{children}</LightContext.Provider>;
 }
 
 export function useLight(): Emit {

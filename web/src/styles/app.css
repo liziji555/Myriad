@@ -6569,3 +6569,193 @@ button.sa-row:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* === Myriad 2.0 极简三栏与主题引擎样式 === */
+.sa-v2-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: var(--sa-radius-sm);
+  background: color-mix(in srgb, var(--sa-avatar-tone, var(--sa-accent)) 18%, var(--sa-bg-raised));
+  color: var(--sa-avatar-tone, var(--sa-accent));
+  border: 1px solid color-mix(in srgb, var(--sa-avatar-tone, var(--sa-accent)) 36%, var(--sa-border));
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+.sa-v2-avatar.is-master {
+  background: var(--sa-accent);
+  color: var(--sa-on-accent);
+  border-color: var(--sa-accent);
+}
+.sa-v2-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+.sa-v2-avatar-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--sa-bg);
+}
+.sa-v2-avatar-dot.is-active {
+  background: var(--sa-ok);
+}
+.sa-v2-avatar-dot.is-warn {
+  background: var(--sa-warn);
+}
+.sa-v2-avatar-dot.is-error {
+  background: var(--sa-danger);
+}
+.sa-room-collage {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px;
+  width: var(--sa-collage-size, 28px);
+  height: var(--sa-collage-size, 28px);
+  align-items: center;
+  justify-items: center;
+  flex-shrink: 0;
+}
+.sa-room-collage-more {
+  font-size: 9px;
+  color: var(--sa-fg-muted);
+  font-family: var(--sa-font-mono);
+}
+
+.sa-panel-menu-sep {
+  padding: 6px 10px 4px;
+  margin-top: 4px;
+  border-top: 1px solid var(--sa-border);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--sa-fg-faint);
+  letter-spacing: 0.03em;
+}
+.sa-panel-loading {
+  padding: 20px 14px;
+  font-size: var(--sa-text-sm);
+  color: var(--sa-fg-muted);
+}
+
+.sa-theme-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 4px 2px;
+}
+.sa-theme-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sa-theme-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sa-theme-heading {
+  font-size: var(--sa-text-xs);
+  font-weight: 600;
+  color: var(--sa-fg-faint);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.sa-theme-hint {
+  margin: 0;
+  font-size: var(--sa-text-sm);
+  color: var(--sa-fg-muted);
+  line-height: 1.5;
+}
+.sa-theme-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sa-theme-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: var(--sa-radius-md);
+  border: 1px solid var(--sa-border);
+  background: var(--sa-bg-raised);
+  color: var(--sa-fg);
+  cursor: pointer;
+  transition: border-color var(--sa-motion), background var(--sa-motion);
+}
+.sa-theme-card:hover {
+  border-color: var(--sa-border-strong);
+  background: var(--sa-hover);
+}
+.sa-theme-card.is-active {
+  border-color: var(--sa-accent);
+  background: var(--sa-active);
+}
+.sa-theme-swatches {
+  display: inline-flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.sa-theme-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--sa-border-strong);
+}
+.sa-theme-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.sa-theme-card-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.sa-theme-card-desc {
+  font-size: 11.5px;
+  color: var(--sa-fg-muted);
+}
+.sa-theme-pickers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.sa-theme-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: var(--sa-radius-md);
+  border: 1px solid var(--sa-border);
+  background: var(--sa-bg-raised);
+  font-size: var(--sa-text-sm);
+  color: var(--sa-fg-muted);
+}
+.sa-theme-picker-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--sa-fg);
+  font-family: var(--sa-font-mono);
+  font-size: 12px;
+}
+.sa-theme-picker-input input[type="color"] {
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--sa-border-strong);
+  border-radius: 5px;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}

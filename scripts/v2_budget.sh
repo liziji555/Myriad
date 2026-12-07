@@ -54,8 +54,9 @@ fi
 RUST_LOC=$(find crates -path '*/src/*.rs' -exec cat {} + | wc -l | tr -d ' ')
 WEB_JS_KB="未构建"
 if [[ -d web/dist/assets ]]; then
+  WEB_MAIN_BYTES=$(cat web/dist/assets/index-*.js 2>/dev/null | wc -c | tr -d ' ')
   WEB_JS_BYTES=$(cat web/dist/assets/*.js 2>/dev/null | wc -c | tr -d ' ')
-  WEB_JS_KB="$(awk "BEGIN { printf \"%.1f\", $WEB_JS_BYTES / 1024 }") KB"
+  WEB_JS_KB="首屏 $(awk "BEGIN { printf \"%.1f\", $WEB_MAIN_BYTES / 1024 }") KB / 全量 $(awk "BEGIN { printf \"%.1f\", $WEB_JS_BYTES / 1024 }") KB"
 fi
 DEPS_COUNT=$(cargo tree --offline -p sa-cli --prefix none 2>/dev/null | sort -u | wc -l | tr -d ' ')
 
