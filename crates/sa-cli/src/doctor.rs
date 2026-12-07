@@ -4,14 +4,15 @@ use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener};
 use std::process::ExitCode;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Status {
     Ok,
     Warn,
     Fail,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Check {
     pub name: &'static str,
     pub status: Status,
@@ -29,24 +30,49 @@ impl Check {
 }
 
 /// `sa doctor`：只检查、不修改（除了在数据目录里试写一个临时文件）。
+#[allow(dead_code)]
 pub fn run(data_dir: &DataDir) -> ExitCode {
+    run_with_options(data_dir, false)
+}
+
+/// `sa doctor [--json]`：支持终端人类可读输出或一键导出脱敏 JSON 诊断报告。
+pub fn run_with_options(data_dir: &DataDir, as_json: bool) -> ExitCode {
     let checks = collect(data_dir, &|name| std::env::var(name).ok());
-    println!("Myriad 体检（版本 {}）", env!("CARGO_PKG_VERSION"));
-    for check in &checks {
-        let mark = match check.status {
-            Status::Ok => "✓",
-            Status::Warn => "!",
-            Status::Fail => "✗",
-        };
-        println!("  {mark} {}：{}", check.name, check.detail);
-    }
     let count = |status| checks.iter().filter(|c| c.status == status).count();
     let (warnings, failures) = (count(Status::Warn), count(Status::Fail));
+    if as_json {
+        let report = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "ok": failures == 0,
+            "failures": failures,
+            "warnings": warnings,
+            "checks": checks,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        println!("Myriad 体检（版本 {}）", env!("CARGO_PKG_VERSION"));
+        for check in &checks {
+            let mark = match check.status {
+                Status::Ok => "✓",
+                Status::Warn => "!",
+                Status::Fail => "✗",
+            };
+            println!("  {mark} {}：{}", check.name, check.detail);
+        }
+        if failures > 0 {
+            println!("结果：{failures} 项有问题，{warnings} 条提醒");
+        } else {
+            println!("结果：通过，{warnings} 条提醒");
+        }
+    }
     if failures > 0 {
-        println!("结果：{failures} 项有问题，{warnings} 条提醒");
         ExitCode::FAILURE
     } else {
-        println!("结果：通过，{warnings} 条提醒");
         ExitCode::SUCCESS
     }
 }
