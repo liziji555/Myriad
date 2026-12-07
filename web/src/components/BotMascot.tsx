@@ -52,18 +52,28 @@ export function BotMascot({
 }: BotMascotProps) {
   const rootRef = useRef<HTMLSpanElement>(null);
   const [poked, setPoked] = useState(false);
-  const [isDark, setIsDark] = useState(() =>
-    typeof document !== "undefined" && document.documentElement.dataset.theme === "dark",
-  );
+  const detectDark = () => {
+    if (typeof document === "undefined") return false;
+    const t = document.documentElement.dataset.theme;
+    if (t === "paper" || t === "light") return false;
+    if (t === "obsidian" || t === "slate" || t === "dark") return true;
+    return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+  };
+  const [isDark, setIsDark] = useState(detectDark);
 
   // 监听主题切换（中枢黑白角色在深色模式下自动切珍珠白，浅色模式下为黑曜石）
   useEffect(() => {
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
-    const sync = () => setIsDark(document.documentElement.dataset.theme === "dark");
+    const sync = () => setIsDark(detectDark());
     sync();
     const obs = new MutationObserver(sync);
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => obs.disconnect();
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
+    const mq = typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: dark)") : null;
+    mq?.addEventListener?.("change", sync);
+    return () => {
+      obs.disconnect();
+      mq?.removeEventListener?.("change", sync);
+    };
   }, []);
 
   const canonicalState = mascotStateFromPresence(state, activeTool);

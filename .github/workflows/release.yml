@@ -49,6 +49,9 @@ jobs:
       - name: 插件协议化石兼容测试（02 §8.3，不通过禁止发布）
         run: cargo test --locked -p sa-plugin --test fossil_compat -- --nocapture
       - run: cargo build --release --locked -p sa-cli
+      - name: 2.0 体积与内存预算门禁（Linux）
+        if: runner.os == 'Linux'
+        run: ./scripts/v2_budget.sh --max-sa-mb 15 --max-rss-mb 20
       - name: 重命名产物
         shell: bash
         run: |

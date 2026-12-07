@@ -100,8 +100,12 @@ enum Command {
     Usage,
     /// 审计日志：谁在什么时候批准了什么、执行了什么、改了什么（不能和 sa serve 同时运行）
     Audit(audit::AuditArgs),
-    /// 检查配置、密钥、数据库、端口是否正常
-    Doctor,
+    /// 检查配置、密钥、数据库、端口是否正常（加 --json 导出脱敏诊断报告）
+    Doctor {
+        /// 以脱敏 JSON 格式导出诊断报告（不含密钥或聊天内容）
+        #[arg(long)]
+        json: bool,
+    },
     /// 检查并更新到 GitHub 最新 Release（自动校验 SHA-256 并重启 systemd 服务）
     Update(update::UpdateArgs),
 }
@@ -135,7 +139,7 @@ pub fn run() -> ExitCode {
         Command::Task(args) => task::run(&data_dir, args),
         Command::Usage => usage::run(&data_dir),
         Command::Audit(args) => audit::run(&data_dir, args),
-        Command::Doctor => Ok(doctor::run(&data_dir)),
+        Command::Doctor { json } => Ok(doctor::run_with_options(&data_dir, json)),
         Command::Update(args) => update::run(args).map(|()| ExitCode::SUCCESS),
     });
     match result {

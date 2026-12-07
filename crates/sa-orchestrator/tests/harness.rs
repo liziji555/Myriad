@@ -1,5 +1,7 @@
 //! 端到端：harness Bot（用测试用的假 harness 命令）在自己的工位目录里干活，步骤和改动交回房间。
 
+#![cfg_attr(not(feature = "team-orchestration"), allow(dead_code, unused_imports))]
+
 use sa_engine::Engine;
 use sa_llm::{MockProvider, MockReply};
 use sa_orchestrator::{ModelRouter, Orchestrator, ResolvedModel, Settings, SingleModel};
@@ -369,6 +371,7 @@ fn asks(calls: &[(&str, &str, &str)]) -> MockReply {
 
 /// 多 harness 讨论：主 Agent 同时派给两个 harness，同时只能跑一个时另一个排队；
 /// 两个都交回后主 Agent 只被叫起来一次。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn the_lead_hands_work_to_two_harnesses_that_queue_for_a_slot() {
     let dir = tempfile::tempdir().unwrap();

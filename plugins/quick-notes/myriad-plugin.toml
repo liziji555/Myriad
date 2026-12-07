@@ -1,0 +1,25 @@
+[plugin]
+name = "quick-notes"
+version = "0.1.0"
+description = "个人便签示范插件：提供 note_save / note_list / note_delete 工具，数据存放在插件独立目录"
+license = "MIT"
+origin = "human"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+tools = { command = ["python3", "plugin.py"] }
+
+[permissions]
+read = ["data"]
+write = ["data"]
+exec = false
+network = false
+secrets = []
+trace = { read = false }
+
+[limits]
+memory_mb = 128
+timeout_secs = 15
+max_processes = 4

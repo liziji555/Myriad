@@ -9,21 +9,19 @@ import { Icon, type IconName } from "./Icon";
 /** 房间此刻的样子：有 Bot 在忙、有事等人，还是空着。 */
 export type RoomState = "busy" | "warn" | "idle";
 
-/** 左栏底部齿轮里能打开的面板页。 */
+/** 左栏底部齿轮里能打开的面板页（2.0 核心项置顶）。 */
 const NAV: readonly { tab: PanelTab; label: string; icon: IconName }[] = [
-  { tab: "profile", label: "Bot 档案与形象", icon: "bot" },
-  { tab: "execution", label: "执行态势", icon: "graph" },
-  { tab: "org", label: "协作架构图", icon: "split" },
+  { tab: "files", label: "文件与 Diff", icon: "file" },
+  { tab: "plugins", label: "插件管理", icon: "plug" },
+  { tab: "models", label: "模型与档位", icon: "bot" },
+  { tab: "theme", label: "外观与主题", icon: "sun" },
+  { tab: "extensions", label: "技能与 MCP", icon: "plug" },
+  { tab: "members", label: "成员与工位", icon: "users" },
+  { tab: "usage", label: "用量与预算", icon: "chart" },
+  { tab: "audit", label: "审计日志", icon: "shield" },
   { tab: "tasks", label: "任务", icon: "tasks" },
   { tab: "routines", label: "定时任务", icon: "clock" },
-  { tab: "members", label: "成员与工位", icon: "users" },
-  { tab: "files", label: "文件与 Diff", icon: "file" },
-  { tab: "links", label: "连接", icon: "link" },
-  { tab: "models", label: "模型", icon: "bot" },
-  { tab: "plugins", label: "插件", icon: "plug" },
-  { tab: "extensions", label: "技能和 MCP", icon: "plug" },
-  { tab: "usage", label: "用量", icon: "chart" },
-  { tab: "audit", label: "审计", icon: "shield" },
+  { tab: "links", label: "外部连接", icon: "link" },
 ];
 
 const SHORT_HARNESS: Record<Harness, string> = {

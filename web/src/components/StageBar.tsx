@@ -8,7 +8,7 @@ import { Icon } from "./Icon";
 import { WindowControls } from "./WindowControls";
 import { BrandMark } from "./Sidebar";
 
-const THEME_ICON = { system: "auto", light: "sun", dark: "moon" } as const;
+const THEME_ICON = { system: "auto", obsidian: "moon", paper: "sun", slate: "moon" } as const;
 
 interface Props {
   room: Room | undefined;

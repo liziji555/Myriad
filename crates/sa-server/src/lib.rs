@@ -7,6 +7,7 @@
 mod assets;
 mod auth;
 mod error;
+#[cfg(feature = "adapters")]
 mod hooks;
 mod plugins;
 mod routes;
@@ -14,6 +15,7 @@ mod sse;
 
 use axum::routing::{delete, get, patch, post, put};
 use axum::{middleware, Router};
+#[cfg(feature = "adapters")]
 use sa_adapters::github_events;
 use sa_engine::Engine;
 use sa_orchestrator::Orchestrator;
@@ -59,6 +61,7 @@ pub struct AppState {
     pub(crate) orchestrator: Arc<Orchestrator>,
     pub(crate) token: Arc<str>,
     /// GitHub Webhook 的密钥和筛选。没有配密钥时 `/hooks/github` 不收任何东西。
+    #[cfg(feature = "adapters")]
     pub(crate) github_hook: Option<Arc<GithubHook>>,
     /// 模型设置。用假模型时没有。
     pub(crate) models: Option<Arc<dyn ModelAdmin>>,
@@ -82,6 +85,7 @@ impl AppState {
             engine,
             orchestrator,
             token: token.into(),
+            #[cfg(feature = "adapters")]
             github_hook: None,
             models: None,
             updater: None,
@@ -114,6 +118,7 @@ impl AppState {
     }
 
     /// 打开 `/hooks/github`：用 `secret` 验签名。
+    #[cfg(feature = "adapters")]
     pub fn with_github_hook(mut self, secret: &str, options: github_events::Options) -> Self {
         self.github_hook = Some(Arc::new(GithubHook {
             secret: secret.to_string(),
@@ -123,6 +128,7 @@ impl AppState {
     }
 }
 
+#[cfg(feature = "adapters")]
 pub(crate) struct GithubHook {
     pub secret: String,
     pub options: github_events::Options,
@@ -266,14 +272,14 @@ pub fn router(state: AppState) -> Router {
             auth::require_token,
         ));
 
-    Router::new()
+    let router = Router::new()
         .route("/api/health", get(routes::health))
         .nest("/api", protected)
-        .route("/auth", get(auth::exchange_token))
-        // 外面的服务调的地址：不用访问令牌，靠各自的签名认人。
-        .route("/hooks/github", post(hooks::github))
-        .fallback(assets::serve)
-        .with_state(state)
+        .route("/auth", get(auth::exchange_token));
+    #[cfg(feature = "adapters")]
+    // 外面的服务调的地址：不用访问令牌，靠各自的签名认人。
+    let router = router.route("/hooks/github", post(hooks::github));
+    router.fallback(assets::serve).with_state(state)
 }
 
 /// 在已绑定的 `listener` 上提供服务，直到 `shutdown` 完成。

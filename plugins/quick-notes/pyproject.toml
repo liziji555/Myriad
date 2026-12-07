@@ -1,0 +1,6 @@
+[project]
+name = "quick-notes"
+version = "0.1.0"
+description = "Myriad plugin quick-notes"
+requires-python = ">=3.10"
+dependencies = ["myriad-plugin>=0.1.0"]

@@ -1,6 +1,8 @@
 /*
- * 设计变量（图二原版温润通透毛玻璃配色 + V3 工作树扩展令牌）。
- * 暖白纸面、柔和冷暖微光底斑、24px 磨砂半透三栏与克制的钴蓝强调色（#2f6bd8）。
+ * Myriad 2.0 设计变量（T3 极简高对比风格 · 双色派生主题引擎）。
+ * - 零大面积毛玻璃与三色径向光斑，降低 WebView 合成与内存开销；
+ * - 默认跟随系统明暗：浅色 Paper（#faf9f7），深色 Obsidian（#0c0c0e）；
+ * - 可切换 Obsidian / Paper / Slate 三套官方主题，或用“底色 + 强调色”双色实时 DIY。
  */
 :root {
   color-scheme: light dark;
@@ -14,103 +16,122 @@
 
   --sa-radius-sm: 6px;
   --sa-radius-md: 8px;
-  --sa-radius-lg: 12px;
-  --sa-radius-xl: 18px;
+  --sa-radius-lg: 10px;
+  --sa-radius-xl: 12px;
   --sa-radius-pill: 999px;
 
   --sa-text-xs: 11px;
   --sa-text-sm: 12px;
-  --sa-text-base: 14px;
-  --sa-text-lg: 16px;
-  --sa-text-xl: 20px;
+  --sa-text-base: 13.5px;
+  --sa-text-lg: 15px;
+  --sa-text-xl: 18px;
   --sa-font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --sa-font-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  --sa-font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
-  /* 原版三层底色与柔和钴蓝主色 */
-  --sa-bg: #fbfaf8;
-  --sa-bg-side: #f3f1ed;
-  --sa-bg-subtle: color-mix(in srgb, var(--sa-fg) 4%, var(--sa-bg-raised));
+  /* 浅色默认：Paper（纸感极简浅色） */
+  --sa-bg: #faf9f7;
+  --sa-bg-side: #f3f2ef;
   --sa-bg-raised: #ffffff;
-  --sa-fg: #1f1d1a;
-  --sa-accent: #2f6bd8;
+  --sa-bg-subtle: color-mix(in srgb, var(--sa-fg) 4%, var(--sa-bg));
+  --sa-fg: #18181b;
+  --sa-accent: #2563eb;
   --sa-on-accent: #ffffff;
-  --sa-ok: #2b9a5a;
-  --sa-warn: #c07f0a;
-  --sa-danger: #cc4334;
-  --sa-handoff: #7a6be0;
-  --sa-focus-curve: #21a19b;
-  --sa-queue-back: color-mix(in srgb, var(--sa-bg-side) 82%, var(--sa-bg-raised));
-  --sa-shadow: 0 1px 2px rgb(31 29 26 / 6%), 0 8px 24px rgb(31 29 26 / 8%);
-  --sa-avatar-mix: 18%;
+  --sa-ok: #16a34a;
+  --sa-warn: #ca8a04;
+  --sa-danger: #dc2626;
+  --sa-handoff: #7c3aed;
+  --sa-focus-curve: #0d9488;
+  --sa-queue-back: color-mix(in srgb, var(--sa-fg) 4%, var(--sa-bg));
+  --sa-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 6px 20px rgb(0 0 0 / 8%);
+  --sa-avatar-mix: 16%;
 
+  /* 由底色与前景色自动派生的层级边框与交互态 */
   --sa-fg-muted: color-mix(in srgb, var(--sa-fg) 62%, transparent);
-  --sa-fg-faint: color-mix(in srgb, var(--sa-fg) 50%, transparent);
-  --sa-border: color-mix(in srgb, var(--sa-fg) 12%, transparent);
-  --sa-border-strong: color-mix(in srgb, var(--sa-fg) 22%, transparent);
+  --sa-fg-faint: color-mix(in srgb, var(--sa-fg) 44%, transparent);
+  --sa-border: color-mix(in srgb, var(--sa-fg) 11%, transparent);
+  --sa-border-strong: color-mix(in srgb, var(--sa-fg) 20%, transparent);
   --sa-hover: color-mix(in srgb, var(--sa-fg) 6%, transparent);
-  --sa-active: color-mix(in srgb, var(--sa-fg) 10%, transparent);
+  --sa-active: color-mix(in srgb, var(--sa-accent) 13%, transparent);
 
-  /* 图二原版玻璃态：半透明磨砂面 + 上沿高光 + 柔和三色微光底斑 */
-  --sa-glass: color-mix(in srgb, var(--sa-bg-raised) 56%, transparent);
-  --sa-glass-strong: color-mix(in srgb, var(--sa-bg-raised) 78%, transparent);
-  --sa-glass-blur: blur(24px) saturate(170%);
-  --sa-glass-edge: inset 0 1px 0 color-mix(in srgb, #fff var(--sa-glass-shine), transparent);
-  --sa-glass-shine: 70%;
-  --sa-backdrop:
-    radial-gradient(55% 50% at 8% 0%, color-mix(in srgb, var(--sa-accent) 36%, transparent), transparent 72%),
-    radial-gradient(45% 45% at 100% 8%, color-mix(in srgb, #b46be0 28%, transparent), transparent 72%),
-    radial-gradient(60% 55% at 72% 100%, color-mix(in srgb, #2bb5a0 26%, transparent), transparent 72%),
-    var(--sa-bg-side);
+  /* 2.0 极简纯平表面（保留变量名以兼容所有组件，去掉 24px 模糊与渐变底斑） */
+  --sa-glass: var(--sa-bg-side);
+  --sa-glass-strong: var(--sa-bg-raised);
+  --sa-glass-blur: none;
+  --sa-glass-edge: none;
+  --sa-glass-shine: 0%;
+  --sa-backdrop: var(--sa-bg);
 
-  --sa-sidebar-width: 248px;
-  --sa-rail-width: 56px;
-  --sa-panel-width: 356px;
-  --sa-trajectory-width: 408px;
+  --sa-sidebar-width: 236px;
+  --sa-rail-width: 52px;
+  --sa-panel-width: 340px;
+  --sa-trajectory-width: 380px;
   --sa-line-width: 820px;
-  --sa-motion: 0.15s ease-out;
+  --sa-motion: 0.12s ease-out;
 
   --light-color: var(--sa-accent);
 }
 
+/* 预设 2：Paper（极简浅色） */
+:root[data-theme="paper"],
 :root[data-theme="light"] {
   color-scheme: light;
 }
 
+/* 预设 1：Obsidian（T3 极简深色） */
+:root[data-theme="obsidian"],
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --sa-bg: #181716;
-  --sa-bg-side: #121110;
-  --sa-bg-subtle: color-mix(in srgb, var(--sa-fg) 5%, var(--sa-bg-raised));
-  --sa-bg-raised: #222120;
-  --sa-fg: #ece9e4;
-  --sa-accent: #7fa9f5;
-  --sa-on-accent: #10192b;
-  --sa-ok: #5cc48a;
-  --sa-warn: #e2ad4b;
-  --sa-danger: #ee7a6c;
+  --sa-bg: #0c0c0e;
+  --sa-bg-side: #111114;
+  --sa-bg-raised: #17171b;
+  --sa-bg-subtle: color-mix(in srgb, var(--sa-fg) 4.5%, var(--sa-bg));
+  --sa-fg: #ededef;
+  --sa-accent: #3b82f6;
+  --sa-on-accent: #ffffff;
+  --sa-ok: #22c55e;
+  --sa-warn: #eab308;
+  --sa-danger: #ef4444;
   --sa-handoff: #a78bfa;
   --sa-focus-curve: #2dd4bf;
-  --sa-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 10px 28px rgb(0 0 0 / 36%);
-  --sa-avatar-mix: 26%;
-  --sa-glass-shine: 9%;
+  --sa-shadow: 0 1px 2px rgb(0 0 0 / 45%), 0 10px 28px rgb(0 0 0 / 40%);
+  --sa-avatar-mix: 22%;
 }
 
+/* 预设 3：Slate（柔和冷灰深色） */
+:root[data-theme="slate"] {
+  color-scheme: dark;
+  --sa-bg: #11151c;
+  --sa-bg-side: #161b24;
+  --sa-bg-raised: #1c222e;
+  --sa-bg-subtle: color-mix(in srgb, var(--sa-fg) 4.5%, var(--sa-bg));
+  --sa-fg: #e6edf5;
+  --sa-accent: #14b8a6;
+  --sa-on-accent: #091312;
+  --sa-ok: #34d399;
+  --sa-warn: #fbbf24;
+  --sa-danger: #f87171;
+  --sa-handoff: #a78bfa;
+  --sa-focus-curve: #2dd4bf;
+  --sa-shadow: 0 1px 2px rgb(0 0 0 / 45%), 0 10px 28px rgb(0 0 0 / 40%);
+  --sa-avatar-mix: 22%;
+}
+
+/* 跟随系统：深色模式自动采用 Obsidian */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --sa-bg: #181716;
-    --sa-bg-side: #121110;
-    --sa-bg-subtle: color-mix(in srgb, var(--sa-fg) 5%, var(--sa-bg-raised));
-    --sa-bg-raised: #222120;
-    --sa-fg: #ece9e4;
-    --sa-accent: #7fa9f5;
-    --sa-on-accent: #10192b;
-    --sa-ok: #5cc48a;
-    --sa-warn: #e2ad4b;
-    --sa-danger: #ee7a6c;
+  :root:not([data-theme="paper"]):not([data-theme="light"]):not([data-theme="slate"]) {
+    --sa-bg: #0c0c0e;
+    --sa-bg-side: #111114;
+    --sa-bg-raised: #17171b;
+    --sa-bg-subtle: color-mix(in srgb, var(--sa-fg) 4.5%, var(--sa-bg));
+    --sa-fg: #ededef;
+    --sa-accent: #3b82f6;
+    --sa-on-accent: #ffffff;
+    --sa-ok: #22c55e;
+    --sa-warn: #eab308;
+    --sa-danger: #ef4444;
     --sa-handoff: #a78bfa;
     --sa-focus-curve: #2dd4bf;
-    --sa-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 10px 28px rgb(0 0 0 / 36%);
-    --sa-avatar-mix: 26%;
-    --sa-glass-shine: 9%;
+    --sa-shadow: 0 1px 2px rgb(0 0 0 / 45%), 0 10px 28px rgb(0 0 0 / 40%);
+    --sa-avatar-mix: 22%;
   }
 }

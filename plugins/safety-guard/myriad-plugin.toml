@@ -1,0 +1,28 @@
+[plugin]
+name = "safety-guard"
+version = "0.1.0"
+description = "基础安全守护插件：在执行 shell 工具前拦截高危破坏性命令（如 rm -rf /、强推 main）"
+license = "MIT"
+origin = "human"
+
+[requires]
+protocol = "^1.0"
+
+[provides]
+hooks = { command = ["python3", "plugin.py"], events = ["pre_tool_use"], priority = 10 }
+
+[permissions]
+read = []
+write = []
+exec = false
+network = false
+secrets = []
+trace = { read = false }
+
+[limits]
+memory_mb = 128
+timeout_secs = 10
+max_processes = 4
+
+[config]
+extra_blocked = { type = "string", default = "", label = "附加拦截关键词", description = "用英文逗号分隔的额外禁止命令片段，例如: drop database,kubectl delete" }

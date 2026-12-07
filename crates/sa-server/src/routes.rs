@@ -741,8 +741,20 @@ pub async fn run_routine(
     State(state): State<AppState>,
     Path(routine_id): Path<RoutineId>,
 ) -> Result<(StatusCode, Json<Routine>), AppError> {
-    let routine = state.orchestrator.run_routine_now(&routine_id).await?;
-    Ok((StatusCode::ACCEPTED, Json(routine)))
+    #[cfg(feature = "routines")]
+    {
+        let routine = state.orchestrator.run_routine_now(&routine_id).await?;
+        Ok((StatusCode::ACCEPTED, Json(routine)))
+    }
+    #[cfg(not(feature = "routines"))]
+    {
+        let _ = (&state, &routine_id);
+        Err(AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "routines_disabled",
+            "当前为 2.0 极简内核，定时任务调度未启用；请安装定时任务插件或以 `--features routines` 构建。",
+        ))
+    }
 }
 
 pub async fn list_links(State(state): State<AppState>) -> Result<Json<Vec<Link>>, AppError> {

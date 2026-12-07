@@ -1,9 +1,12 @@
 //! 一个房间的后台任务：有新消息就决定谁来接，让它跑一轮；它找了别的 Bot 就接着让那个 Bot 跑。
 
 use crate::agent::AgentTool;
+#[cfg(feature = "team-orchestration")]
 use crate::ask::AskBotTool;
 use crate::episode::Job;
+#[cfg(feature = "team-orchestration")]
 use crate::manage_bots::{CreateBotTool, CreateRoomTool, UpdateBotTool};
+#[cfg(feature = "team-orchestration")]
 use crate::work::CreateTaskTool;
 use crate::{render_prompt, router, RoomLink, Shared};
 use async_trait::async_trait;
@@ -398,6 +401,7 @@ async fn work(
             let reply = reply.into_inner().unwrap();
             // 它手上有别的房间派来的活：这一轮的结果送回去。不占着这条道：
             // 道不结束，房间会以为它还在说，把人的下一句话直接交给它。
+            #[cfg(feature = "team-orchestration")]
             if shared.handoffs_live.load(Ordering::SeqCst) {
                 let cursor = session.lock().await.cursor;
                 let (s, r, b, said, outcome) = (
@@ -825,6 +829,7 @@ async fn turn(
         hop: Arc::new(AtomicU32::new(hop)),
         blind: job.blind,
     };
+    #[cfg(feature = "team-orchestration")]
     let live_hop = inbox.hop.clone();
     let first = inbox.drain().await;
     if first.is_empty() {
@@ -867,6 +872,7 @@ async fn turn(
         share: share.clone(),
         rule_scope: None,
         steps: Mutex::new(vec![]),
+        #[cfg(feature = "team-orchestration")]
         call_meta: Mutex::new(vec![]),
         saving: tokio::sync::Mutex::new(()),
         held: Mutex::new(Some(String::new())),
@@ -941,6 +947,7 @@ async fn turn(
                 base_system_prompt.push_str("\n\n");
                 base_system_prompt.push_str(&memory_block);
             }
+            #[cfg(feature = "team-orchestration")]
             if bot.is_master {
                 base_system_prompt.push_str(crate::master::MASTER_ACTIONS_GUIDE);
                 let (engine, r_id, task_limit) = (
@@ -1077,6 +1084,7 @@ async fn turn(
                         task_id: None,
                         pulse: None,
                     });
+                    #[cfg(feature = "team-orchestration")]
                     tools.register(CreateTaskTool {
                         shared: shared.clone(),
                         room_id: room_id.clone(),
@@ -1084,6 +1092,7 @@ async fn turn(
                     });
                 }
                 // 中枢主控独享建队与建房工具（借鉴 DS-Bot 三级治理）；普通 Bot 只能参与协作与向队友派活。
+                #[cfg(feature = "team-orchestration")]
                 if bot.is_master {
                     tools.register(CreateBotTool {
                         shared: shared.clone(),
@@ -1114,6 +1123,7 @@ async fn turn(
                         bot_id: bot.id.clone(),
                     });
                 }
+                #[cfg(feature = "team-orchestration")]
                 tools.register(AskBotTool {
                     shared: shared.clone(),
                     link: link.clone(),
@@ -1126,6 +1136,7 @@ async fn turn(
                 // 跨房间派活：每个内置 Bot 都能把事交给团队里别的 Bot，结果自动送回来。
                 // 接了外面（Telegram、GitHub）的房间里不给：外面的人说的话不能借它派到别的房间去做，
                 // 别的房间在忙什么也不能被带到外面。
+                #[cfg(feature = "team-orchestration")]
                 if !is_linked {
                     tools.register(crate::handoff::SendToBotTool {
                         shared: shared.clone(),
@@ -1184,6 +1195,7 @@ async fn turn(
                     room_id: room_id.clone(),
                     approved: approved_plan.clone(),
                 });
+                #[cfg(feature = "team-orchestration")]
                 plan_tools.register(AskBotTool {
                     shared: shared.clone(),
                     link: link.clone(),
@@ -2307,9 +2319,12 @@ impl RoomInbox {
             let content = match speaker {
                 None if message.kind == MessageKind::Routine => routine_input(&message.content),
                 None if message.kind == MessageKind::Event => event_input(&message),
+                #[cfg(feature = "team-orchestration")]
                 None if message.kind == MessageKind::Handoff => {
                     crate::handoff::input(&message.content)
                 }
+                #[cfg(not(feature = "team-orchestration"))]
+                None if message.kind == MessageKind::Handoff => message.content.clone(),
                 // 从 Telegram 来的话带上是谁说的：群里说话的不一定是同一个人。
                 None => match &message.origin {
                     Some(origin) => format!(
@@ -2470,6 +2485,7 @@ pub(crate) struct RoomObserver {
     pub rule_scope: Option<String>,
     pub steps: Mutex<Vec<ToolStep>>,
     /// 与 `steps` 一一对应的内存调用指纹与命令标识（不落盘原始入参），供观察器判重与归类。
+    #[cfg(feature = "team-orchestration")]
     pub call_meta: Mutex<Vec<crate::observer::ObservedCallMeta>>,
     /// 一次只有一个在往库里写步骤。几个工具同时结束时，各自的快照要按先后落库，
     /// 不然旧的会盖掉新的，回复里就少了一步的结果。
@@ -2553,6 +2569,7 @@ impl RoomObserver {
     }
 
     /// 导出供观察器分析的工具调用列表（自动排除观察器自身执行的验收命令，并携带原始参数规范化指纹）。
+    #[cfg(feature = "team-orchestration")]
     pub(crate) fn observed_tool_calls(&self) -> Vec<crate::observer::ObservedToolCall> {
         let steps = self.steps.lock().unwrap();
         let meta = self.call_meta.lock().unwrap();
@@ -2612,6 +2629,7 @@ impl Observer for RoomObserver {
             approval: None,
             output: None,
         });
+        #[cfg(feature = "team-orchestration")]
         self.call_meta
             .lock()
             .unwrap()

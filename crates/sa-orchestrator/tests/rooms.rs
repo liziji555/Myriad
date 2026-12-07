@@ -1,5 +1,7 @@
 //! 端到端：真实的 Engine（SQLite 文件）+ 会话记录文件 + 脚本化的假模型。
 
+#![cfg_attr(not(feature = "team-orchestration"), allow(dead_code, unused_imports))]
+
 use sa_engine::{Engine, Incoming, IncomingKind};
 use sa_llm::{
     ChatRequest, EventStream, LlmError, MockProvider, MockReply, ModelCaps, Provider, StopReason,
@@ -278,36 +280,35 @@ async fn hello_gets_a_streamed_reply_from_the_host_bot() {
     assert_eq!(request.messages[1].content, "你好");
     assert!(request.session_id.as_deref().unwrap().starts_with("ses_"));
     let tools: Vec<_> = request.tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(
-        tools,
-        [
-            "read",
-            "list_dir",
-            "glob",
-            "grep",
-            "web_fetch",
-            "web_search",
-            "write",
-            "edit",
-            "multi_edit",
-            "shell",
-            "todo",
-            "shell_bg",
-            "shell_output",
-            "shell_kill",
-            "agent",
-            "create_task",
-            "create_bot",
-            "update_bot",
-            "create_room",
-            "plan_update",
-            "ask_user",
-            "deliver",
-            "ask_bot",
-            "send_to_bot",
-            "read_team_activity"
-        ]
-    );
+    let mut expected = vec!["read", "list_dir", "glob", "grep"];
+    if cfg!(feature = "web-tools") {
+        expected.extend(["web_fetch", "web_search"]);
+    }
+    expected.extend([
+        "write",
+        "edit",
+        "multi_edit",
+        "shell",
+        "todo",
+        "shell_bg",
+        "shell_output",
+        "shell_kill",
+        "agent",
+    ]);
+    #[cfg(feature = "team-orchestration")]
+    expected.extend([
+        "create_task",
+        "create_bot",
+        "update_bot",
+        "create_room",
+        "plan_update",
+        "ask_user",
+        "deliver",
+        "ask_bot",
+        "send_to_bot",
+        "read_team_activity",
+    ]);
+    assert_eq!(tools, expected);
     rig.orchestrator.shutdown().await;
 }
 
@@ -1262,6 +1263,7 @@ fn heard(provider: &MockProvider) -> Vec<String> {
 }
 
 /// 点了名：直接给被点到的 Bot，不问路由。它知道房间里还有谁，也拿到了找别的 Bot 的工具。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn a_mention_goes_straight_to_that_bot() {
     let dir = tempfile::tempdir().unwrap();
@@ -1383,6 +1385,7 @@ async fn unaddressed_messages_are_routed_and_fall_back_to_the_host() {
 }
 
 /// `ask_bot`：对方马上在自己那边开始，找人的那个接着做自己的事，两边同时在说。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn ask_bot_starts_the_other_bot_without_waiting() {
     let dir = tempfile::tempdir().unwrap();
@@ -1443,6 +1446,7 @@ async fn ask_bot_starts_the_other_bot_without_waiting() {
 }
 
 /// 两个 Bot 来回客套：第三次互相找被掐断，被拒绝的话不会出现在房间里。找不存在的 Bot、找自己也不行。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn polite_ping_pong_is_cut_off_at_the_third_ask() {
     let dir = tempfile::tempdir().unwrap();
@@ -1504,6 +1508,7 @@ async fn polite_ping_pong_is_cut_off_at_the_third_ask() {
 }
 
 /// 被叫到但没什么要说的：回 (pass)，房间里不留下它的消息，也不闪一下。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn a_bot_that_passes_leaves_no_message() {
     let dir = tempfile::tempdir().unwrap();
@@ -1671,6 +1676,7 @@ async fn a_stopped_bot_does_not_come_back_for_an_unread_follow_up() {
 }
 
 /// 人中途补了一句、由正在说话的 Bot 接着答：算新的一轮，之前用掉的上限不再算数。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn a_follow_up_read_by_the_speaker_resets_the_limits() {
     let dir = tempfile::tempdir().unwrap();
@@ -1716,6 +1722,7 @@ async fn a_follow_up_read_by_the_speaker_resets_the_limits() {
 }
 
 /// 「停止」：所有正在说的都停下，排着队的也不再说。重启之后已经处理过的消息不会被再答一遍。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn stop_ends_the_whole_exchange_and_a_restart_does_not_replay_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -2180,6 +2187,7 @@ async fn approvals_are_separate_and_unaddressed_follow_ups_reach_every_speaker()
 }
 
 /// 人说一句话最多引出 6 次 Bot 发言：第 6 个 Bot 想再找人时被拒绝。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn one_human_message_gets_at_most_six_bot_turns() {
     let dir = tempfile::tempdir().unwrap();
@@ -2268,6 +2276,7 @@ fn heard_tools(provider: &MockProvider) -> Vec<String> {
 }
 
 /// 三个 Bot 轮着说同一句话：次数上限还没到，看门狗先发现在转圈，停下这个房间里的对话。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn the_watchdog_stops_bots_that_keep_saying_the_same_thing() {
     let dir = tempfile::tempdir().unwrap();
@@ -2488,6 +2497,7 @@ async fn in_blind_mode_bots_do_not_see_each_others_answers_until_the_next_messag
     t.rig.orchestrator.shutdown().await;
 }
 
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn in_blind_mode_a_handoff_is_seen_but_the_answers_stay_hidden() {
     let dir = tempfile::tempdir().unwrap();
@@ -2567,6 +2577,7 @@ fn said(messages: &[Message], text: &str) -> Message {
 }
 
 /// 主 Agent 一次派给两个成员，两个都做完后它被叫起来，一次看到两份结果。每条消息都记着在回哪条。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn the_lead_hands_out_work_and_is_woken_once_every_member_has_reported() {
     let dir = tempfile::tempdir().unwrap();
@@ -2631,6 +2642,7 @@ async fn the_lead_hands_out_work_and_is_woken_once_every_member_has_reported() {
 }
 
 /// 成员又转给别人时，主 Agent 等转出去的也做完才被叫起来。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn the_lead_waits_for_work_a_member_passed_on() {
     let dir = tempfile::tempdir().unwrap();
@@ -2666,6 +2678,7 @@ async fn the_lead_waits_for_work_a_member_passed_on() {
 }
 
 /// 成员出错也算交回：主 Agent 照样被叫起来，看得到它失败了。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn the_lead_hears_back_when_a_member_fails() {
     let dir = tempfile::tempdir().unwrap();
@@ -2694,6 +2707,7 @@ async fn the_lead_hears_back_when_a_member_fails() {
 }
 
 /// 普通讨论方式下，被找的 Bot 回答完不会再叫起找它的那个。回复照样记着在回哪条。
+#[cfg(feature = "team-orchestration")]
 #[tokio::test]
 async fn without_a_lead_a_handoff_answer_does_not_wake_the_asker() {
     let dir = tempfile::tempdir().unwrap();

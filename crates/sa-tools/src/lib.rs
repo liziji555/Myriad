@@ -20,7 +20,9 @@ mod shell;
 mod skills;
 mod todo;
 mod walk;
+#[cfg(feature = "web-tools")]
 mod web_fetch;
+#[cfg(feature = "web-tools")]
 mod web_search;
 mod write;
 
@@ -42,7 +44,9 @@ pub use shell::{
 };
 pub use skills::{Skill, SkillSet, SkillTool, MAX_SKILLS};
 pub use todo::TodoTool;
+#[cfg(feature = "web-tools")]
 pub use web_fetch::WebFetchTool;
+#[cfg(feature = "web-tools")]
 pub use web_search::WebSearchTool;
 pub use write::{in_git_dir, WriteTool};
 
@@ -160,8 +164,11 @@ impl ToolRegistry {
         registry.register(ListDirTool);
         registry.register(GlobTool);
         registry.register(GrepTool);
-        registry.register(WebFetchTool);
-        registry.register(WebSearchTool);
+        #[cfg(feature = "web-tools")]
+        {
+            registry.register(WebFetchTool);
+            registry.register(WebSearchTool);
+        }
         registry
     }
 
@@ -228,17 +235,19 @@ mod tests {
     fn registry_exposes_read_only_tools_with_object_schemas() {
         let registry = ToolRegistry::read_only();
         let names: Vec<_> = registry.iter().map(|t| t.name()).collect();
-        assert_eq!(
-            names,
-            [
+        let expected: &[&str] = if cfg!(feature = "web-tools") {
+            &[
                 "read",
                 "list_dir",
                 "glob",
                 "grep",
                 "web_fetch",
-                "web_search"
+                "web_search",
             ]
-        );
+        } else {
+            &["read", "list_dir", "glob", "grep"]
+        };
+        assert_eq!(names, expected);
         for tool in registry.iter() {
             let schema = tool.input_schema();
             assert_eq!(schema["type"], "object", "{}", tool.name());
