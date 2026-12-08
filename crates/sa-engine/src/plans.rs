@@ -586,6 +586,7 @@ mod tests {
             .create_bot("主控", ModelTier::Strong, "负责规划")
             .unwrap();
         let room = engine.create_room("开发").unwrap();
+        engine.add_room_member(&room.id, &bot.id).unwrap();
         let task = engine
             .create_task(NewTask {
                 room_id: room.id,

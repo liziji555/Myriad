@@ -412,12 +412,10 @@ impl Engine {
             .find(|room| room.member_bot_ids.as_slice() == std::slice::from_ref(bot_id));
         match solo {
             Some(room) => Ok(room),
-            None => self.create_room_with(&sa_protocol::CreateRoomRequest {
-                name: bot.name,
-                member_bot_ids: Some(vec![bot_id.clone()]),
-                host_bot_id: Some(bot_id.clone()),
-                discussion: None,
-            }),
+            None => {
+                let room = self.create_room(&bot.name)?;
+                self.add_room_member(&room.id, bot_id)
+            }
         }
     }
 }

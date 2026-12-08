@@ -870,6 +870,13 @@ pub struct BotRef {
     pub id: BotId,
 }
 
+/// 一个被删掉的房间。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RoomRef {
+    pub id: RoomId,
+}
+
 /// 流式输出的一小段文字。不落库，只在事件流里即时转发；`rev` 是追加之后的版本号。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]

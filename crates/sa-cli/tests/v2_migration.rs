@@ -136,9 +136,17 @@ webhook_secret_env = "MYRIAD_TEST_UNSET_GH_SECRET"
     let bot = engine
         .create_bot("旧版助手", ModelTier::Mid, "我是 v1 时代创建的 Bot")
         .unwrap();
-    let room = engine.create_room("v1 历史房间").unwrap();
-    let _ = engine.add_room_member(&room.id, &bot.id).unwrap();
-    let _ = engine.update_room(&room.id, None, Some(&bot.id)).unwrap();
+    let bot2 = engine
+        .create_bot("旧版复核", ModelTier::Cheap, "我是 v1 时代创建的复核 Bot")
+        .unwrap();
+    let room = engine
+        .create_room_with(&sa_protocol::CreateRoomRequest {
+            name: "v1 历史房间".into(),
+            member_bot_ids: Some(vec![bot.id.clone(), bot2.id.clone()]),
+            host_bot_id: Some(bot.id.clone()),
+            discussion: None,
+        })
+        .unwrap();
     let historic_msg = engine
         .post_user_message(&room.id, "这是 v1 时代留下的消息")
         .unwrap();

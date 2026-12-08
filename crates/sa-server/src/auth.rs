@@ -44,8 +44,42 @@ pub async fn require_token(
     }
 }
 
-/// 浏览器发来的会改状态的请求，只认同一个源（协议 + 主机 + 端口都对得上）。
-/// 本机别的端口上的网页和我们同站但不同源，不能借着 Cookie 替人操作。
+/// 判断 `host[:port]`（支持 `localhost`、`127.x.x.x`、`[::1]`）是否指向本机回环地址。
+fn is_loopback_authority(authority: &str) -> bool {
+    let authority = authority.trim();
+    if authority.is_empty() || authority.contains(['/', '\\', '@', '?', '#']) {
+        return false;
+    }
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty() {
+            let Some(port) = tail.strip_prefix(':') else {
+                return false;
+            };
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+        }
+        ipv6
+    } else if let Some((h, port)) = authority.rsplit_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        h
+    } else {
+        authority
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// 浏览器发来的会改状态的请求，只认同一个源（协议 + 主机 + 端口都对得上），
+/// 以及本机回环地址之间的跨端口请求（如 Vite 开发服务器 `localhost:5173` 调 `127.0.0.1:4517`）。
 /// 非浏览器客户端不带 `Origin` 和 `Sec-Fetch-Site`，不受影响。
 fn same_origin_mutation(request: &Request) -> bool {
     if matches!(
@@ -55,6 +89,22 @@ fn same_origin_mutation(request: &Request) -> bool {
         return true;
     }
     let headers = request.headers();
+    let host = headers.get(HOST).and_then(|value| value.to_str().ok());
+    let origin_authority = headers
+        .get(ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|origin| {
+            origin
+                .strip_prefix("http://")
+                .or_else(|| origin.strip_prefix("https://"))
+        });
+
+    if let (Some(origin_auth), Some(host_val)) = (origin_authority, host) {
+        if is_loopback_authority(origin_auth) && is_loopback_authority(host_val) {
+            return true;
+        }
+    }
+
     if let Some(site) = headers
         .get("sec-fetch-site")
         .and_then(|value| value.to_str().ok())
@@ -63,17 +113,11 @@ fn same_origin_mutation(request: &Request) -> bool {
             return false;
         }
     }
-    if let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) {
-        let Some(host) = headers.get(HOST).and_then(|value| value.to_str().ok()) else {
+    if headers.get(ORIGIN).is_some() {
+        let (Some(origin_auth), Some(host_val)) = (origin_authority, host) else {
             return false;
         };
-        let Some(origin_authority) = origin
-            .strip_prefix("http://")
-            .or_else(|| origin.strip_prefix("https://"))
-        else {
-            return false;
-        };
-        if !origin_authority.eq_ignore_ascii_case(host) {
+        if !origin_auth.eq_ignore_ascii_case(host_val) {
             return false;
         }
     }
@@ -172,5 +216,46 @@ mod tests {
         assert!(!tokens_match("abd", "abc"));
         assert!(!tokens_match("ab", "abc"));
         assert!(!tokens_match("", "abc"));
+    }
+
+    #[test]
+    fn allows_loopback_cross_port_mutations_and_rejects_external_origins() {
+        let make_req = |origin: &str, host: &str, site: &str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/rooms")
+                .header(ORIGIN, origin)
+                .header(HOST, host)
+                .header("sec-fetch-site", site)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        // 回环跨端口放行
+        assert!(same_origin_mutation(&make_req(
+            "http://localhost:5173",
+            "127.0.0.1:4517",
+            "cross-site"
+        )));
+        assert!(same_origin_mutation(&make_req(
+            "http://127.0.0.1:5173",
+            "127.0.0.1:4517",
+            "same-site"
+        )));
+        assert!(same_origin_mutation(&make_req(
+            "http://[::1]:5173",
+            "localhost:4517",
+            "cross-site"
+        )));
+        // 外部跨源依然拒绝
+        assert!(!same_origin_mutation(&make_req(
+            "https://evil.example",
+            "127.0.0.1:4517",
+            "cross-site"
+        )));
+        assert!(!same_origin_mutation(&make_req(
+            "http://localhost:5173",
+            "myriad.example.com",
+            "cross-site"
+        )));
     }
 }

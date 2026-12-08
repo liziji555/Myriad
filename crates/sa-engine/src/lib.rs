@@ -190,17 +190,31 @@ impl Engine {
             .ok_or_else(|| EngineError::NotFound("没有这个 Bot".into()))
     }
 
-    /// 新建房间。入口 Bot 取最早创建的、已启用的 Bot（没有则为空）。
+    /// 新建房间（供已有内部测试与单 Bot 夹具使用的快捷方法；不自动塞 Bot）。
     pub fn create_room(&self, name: &str) -> Result<Room> {
-        self.create_room_with(&sa_protocol::CreateRoomRequest {
-            name: name.to_string(),
-            member_bot_ids: None,
-            host_bot_id: None,
-            discussion: None,
-        })
+        let name = name.trim();
+        check_room_name(name)?;
+        let now = now_ms();
+        let (room, seq) = self.store.write(|tx| {
+            let room = new_room(name.to_string(), None, now);
+            rooms::insert(tx, &room)?;
+            let seq = events::append(
+                tx,
+                Some(&room.id),
+                EventKind::RoomCreated,
+                &to_json(&room),
+                now,
+            )?;
+            Ok((room, seq))
+        })?;
+        self.publish(seq);
+        self.audit(
+            Audit::user("room.created", format!("新建了房间「{}」", room.name)).room(&room.id),
+        );
+        Ok(room)
     }
 
-    /// 新建房间，支持直接指定成员 Bot 列表、入口主控 Bot 和讨论模式（如 1v1 私聊或组建多 Bot 协作房间）。
+    /// 新建房间：成员数硬性要求 2–6 个，不自动塞 Bot；如指定了入口 Bot，它必须是成员之一。
     pub fn create_room_with(&self, req: &sa_protocol::CreateRoomRequest) -> Result<Room> {
         let name = req.name.trim();
         check_room_name(name)?;
@@ -219,9 +233,10 @@ impl Engine {
                     members.push(id.clone());
                 }
             }
-            if members.len() > team::MAX_ROOM_MEMBERS {
+            if !(team::MIN_ROOM_MEMBERS..=team::MAX_ROOM_MEMBERS).contains(&members.len()) {
                 return Ok(Err(EngineError::Invalid(format!(
-                    "一个房间最多 {} 个 Bot",
+                    "房间成员数必须在 {} 到 {} 个之间",
+                    team::MIN_ROOM_MEMBERS,
                     team::MAX_ROOM_MEMBERS
                 ))));
             }
@@ -230,23 +245,13 @@ impl Engine {
                     return Ok(Err(EngineError::NotFound("指定的主控 Bot 不存在".into())));
                 }
                 if !members.contains(h) {
-                    if members.len() >= team::MAX_ROOM_MEMBERS {
-                        return Ok(Err(EngineError::Invalid(format!(
-                            "一个房间最多 {} 个 Bot",
-                            team::MAX_ROOM_MEMBERS
-                        ))));
-                    }
-                    members.insert(0, h.clone());
+                    return Ok(Err(EngineError::Invalid(
+                        "入口 Bot 必须先是这个房间的成员".into(),
+                    )));
                 }
                 Some(h.clone())
-            } else if let Some(first) = members.first() {
-                Some(first.clone())
             } else {
-                let first_enabled = all_bots.into_iter().find(|b| b.enabled).map(|b| b.id);
-                if let Some(ref id) = first_enabled {
-                    members.push(id.clone());
-                }
-                first_enabled
+                members.first().cloned()
             };
             let mut room = new_room(name.to_string(), host, now);
             room.member_bot_ids = members;
@@ -268,6 +273,32 @@ impl Engine {
             Audit::user("room.created", format!("新建了房间「{}」", room.name)).room(&room.id),
         );
         Ok(room)
+    }
+
+    /// 删掉房间：级联删除房间下全部关联数据，保留 `events` / `audit` / `usage`，并追加落库的 `room.deleted` 事件。
+    pub fn delete_room(&self, id: &RoomId) -> Result<()> {
+        let now = now_ms();
+        let (seq, name) = self.store.write(|tx| {
+            let Some(room) = rooms::get(tx, id)? else {
+                return Ok(Err(EngineError::NotFound("没有这个房间".into())));
+            };
+            rooms::delete(tx, id)?;
+            let seq = events::append(
+                tx,
+                Some(id),
+                EventKind::RoomDeleted,
+                &to_json(&sa_protocol::RoomRef { id: id.clone() }),
+                now,
+            )?;
+            Ok(Ok((seq, room.name)))
+        })??;
+        self.drafts
+            .lock()
+            .unwrap()
+            .retain(|_, draft| &draft.room_id != id);
+        self.publish(seq);
+        self.audit(Audit::user("room.deleted", format!("删掉了房间「{name}」")).room(id));
+        Ok(())
     }
 
     pub fn events_after(&self, cursor: i64, limit: u32) -> Result<Vec<Event>> {
@@ -366,7 +397,8 @@ mod tests {
 
         let room = engine.create_room("  个人助理  ").unwrap();
         assert_eq!(room.name, "个人助理");
-        assert!(room.host_bot_id.is_some());
+        assert!(room.host_bot_id.is_none());
+        assert!(room.member_bot_ids.is_empty());
         assert!(rx.has_changed().unwrap());
 
         let new_events = engine.events_after(before, 10).unwrap();

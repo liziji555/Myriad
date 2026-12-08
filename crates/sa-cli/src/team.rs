@@ -398,8 +398,6 @@ mod tests {
         sa(&here, "room invite 修bug Coder").unwrap();
         sa(&here, "room invite 修bug Reviewer").unwrap();
         sa(&here, "room host 修bug Reviewer").unwrap();
-        // 新房间自动带上的「助手」请出去：模板里只该有房间里的成员。
-        sa(&here, "room kick 修bug 助手").unwrap();
         sa(&here, "bot set Coder --disable").unwrap();
 
         let dir = tempfile::tempdir().unwrap();

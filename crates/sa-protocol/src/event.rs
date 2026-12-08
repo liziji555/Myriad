@@ -19,6 +19,9 @@ pub enum EventKind {
     /// 房间的名字、入口 Bot 或成员变了。payload 是完整的 [`crate::Room`]。
     #[serde(rename = "room.updated")]
     RoomUpdated,
+    /// 房间被删掉了。payload 是 [`crate::RoomRef`]。
+    #[serde(rename = "room.deleted")]
+    RoomDeleted,
     /// payload 是 [`crate::RoomActivity`]。
     #[serde(rename = "room.activity")]
     RoomActivity,
@@ -89,6 +92,7 @@ impl EventKind {
             Self::BotUpdated => "bot.updated",
             Self::BotDeleted => "bot.deleted",
             Self::RoomUpdated => "room.updated",
+            Self::RoomDeleted => "room.deleted",
             Self::RoomActivity => "room.activity",
             Self::MessageDeleted => "message.deleted",
             Self::MessageCreated => "message.created",
@@ -119,6 +123,7 @@ impl EventKind {
             "bot.updated" => Some(Self::BotUpdated),
             "bot.deleted" => Some(Self::BotDeleted),
             "room.updated" => Some(Self::RoomUpdated),
+            "room.deleted" => Some(Self::RoomDeleted),
             "room.activity" => Some(Self::RoomActivity),
             "message.deleted" => Some(Self::MessageDeleted),
             "message.created" => Some(Self::MessageCreated),

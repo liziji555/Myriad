@@ -53,6 +53,15 @@ pub async fn create_room(
     Ok((StatusCode::CREATED, Json(room)))
 }
 
+pub async fn delete_room(
+    State(state): State<AppState>,
+    Path(room_id): Path<RoomId>,
+) -> Result<StatusCode, AppError> {
+    state.orchestrator.stop(&room_id);
+    blocking(&state, move |engine| engine.delete_room(&room_id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn list_bots(State(state): State<AppState>) -> Result<Json<Vec<Bot>>, AppError> {
     Ok(Json(blocking(&state, Engine::list_bots).await?))
 }

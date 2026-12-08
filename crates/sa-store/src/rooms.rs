@@ -109,6 +109,12 @@ pub fn remove_member(conn: &Connection, room_id: &RoomId, bot_id: &BotId) -> Res
     Ok(changed > 0)
 }
 
+/// 删掉房间；外键 ON DELETE CASCADE 自动清理房间关联数据，保留 events / audit / usage。
+pub fn delete(conn: &Connection, id: &RoomId) -> Result<bool> {
+    let changed = conn.execute("DELETE FROM rooms WHERE id = ?1", params![id.as_str()])?;
+    Ok(changed > 0)
+}
+
 pub fn count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM rooms", [], |row| row.get(0))?)
 }

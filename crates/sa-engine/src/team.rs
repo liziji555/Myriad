@@ -11,7 +11,8 @@ pub const MAX_BOT_NAME_CHARS: usize = 24;
 pub const MAX_BOT_ROLE_CHARS: usize = 24;
 pub const MAX_PERSONA_CHARS: usize = 4_000;
 pub const MAX_AVATAR_IMAGE_BYTES: usize = 256 * 1024;
-/// 一个房间里最多几个 Bot。再多，谁该接话就说不清了。
+/// 一个房间里最少和最多几个 Bot。
+pub const MIN_ROOM_MEMBERS: usize = 2;
 pub const MAX_ROOM_MEMBERS: usize = 6;
 
 /// 对一个 Bot 的修改：只改给出的字段。
@@ -313,6 +314,11 @@ impl Engine {
                 room.name = name.to_string();
             }
             if let Some(host) = &edit.host_bot_id {
+                if !(MIN_ROOM_MEMBERS..=MAX_ROOM_MEMBERS).contains(&room.member_bot_ids.len()) {
+                    return Err(EngineError::Invalid(format!(
+                        "房间成员数必须在 {MIN_ROOM_MEMBERS} 到 {MAX_ROOM_MEMBERS} 个之间"
+                    )));
+                }
                 if !room.member_bot_ids.contains(host) {
                     return Err(EngineError::Invalid(
                         "入口 Bot 必须先是这个房间的成员".into(),
@@ -377,11 +383,16 @@ impl Engine {
         })
     }
 
-    /// 把一个 Bot 请出房间。它是入口时，入口换成剩下的第一个成员。
+    /// 把一个 Bot 请出房间。成员数不能低于 `MIN_ROOM_MEMBERS`；它是入口时，入口换成剩下的第一个成员。
     pub fn remove_room_member(&self, id: &RoomId, bot_id: &BotId) -> Result<Room> {
         self.change_room(id, |room, _| {
             if !room.member_bot_ids.contains(bot_id) {
                 return Err(EngineError::NotFound("这个 Bot 不在房间里".into()));
+            }
+            if room.member_bot_ids.len() <= MIN_ROOM_MEMBERS {
+                return Err(EngineError::Invalid(format!(
+                    "房间至少需要保留 {MIN_ROOM_MEMBERS} 个成员"
+                )));
             }
             room.member_bot_ids.retain(|member| member != bot_id);
             if room.host_bot_id.as_ref() == Some(bot_id) {
@@ -697,19 +708,22 @@ mod tests {
         assert_eq!(renamed.host_bot_id, Some(coder.id.clone()));
         assert!(engine.update_room(&room.id, Some("  "), None).is_err());
 
-        // 入口被请出去：换成剩下的第一个；全走了就没有入口。
+        // 2 个成员时不能再删（硬性下限 2）。
+        assert!(matches!(
+            engine.remove_room_member(&room.id, &coder.id),
+            Err(EngineError::Invalid(_))
+        ));
+
+        // 拉进第 3 个成员后，请出入口 Bot 会把入口换成剩下的第一个成员。
+        let three = engine.add_room_member(&room.id, &reviewer.id).unwrap();
+        assert_eq!(three.member_bot_ids.len(), 3);
         let left = engine.remove_room_member(&room.id, &coder.id).unwrap();
         assert_eq!(left.host_bot_id, Some(host.clone()));
+        assert_eq!(left.member_bot_ids.len(), 2);
         assert!(engine.remove_room_member(&room.id, &coder.id).is_err());
-        let empty = engine.remove_room_member(&room.id, &host).unwrap();
-        assert_eq!((empty.host_bot_id, empty.member_bot_ids.len()), (None, 0));
-        // 空房间里第一个进来的就是入口。
-        let again = engine.add_room_member(&room.id, &reviewer.id).unwrap();
-        assert_eq!(again.host_bot_id, Some(reviewer.id.clone()));
-        assert_eq!(engine.get_room(&room.id).unwrap(), again);
 
-        // 成员上限。
-        for index in 0..MAX_ROOM_MEMBERS - 1 {
+        // 成员上限（当前已有 2 个，再加到 MAX_ROOM_MEMBERS）。
+        for index in 0..MAX_ROOM_MEMBERS - 2 {
             let bot = engine
                 .create_bot(&format!("B{index}"), ModelTier::Mid, "")
                 .unwrap();

@@ -450,6 +450,7 @@ mod tests {
         let engine = Engine::new(Store::open_in_memory().unwrap()).unwrap();
         let bot = engine.create_bot("主控", ModelTier::Mid, "").unwrap();
         let room = engine.create_room("开发").unwrap();
+        engine.add_room_member(&room.id, &bot.id).unwrap();
         let task = engine
             .create_task(NewTask {
                 room_id: room.id.clone(),
@@ -529,6 +530,7 @@ mod tests {
         let engine = Engine::new(Store::open_in_memory().unwrap()).unwrap();
         let bot = engine.create_bot("主控", ModelTier::Mid, "").unwrap();
         let room = engine.create_room("开发").unwrap();
+        engine.add_room_member(&room.id, &bot.id).unwrap();
         engine.add_room_member(&room.id, &bot.id).unwrap();
         let task = engine
             .create_task(NewTask {

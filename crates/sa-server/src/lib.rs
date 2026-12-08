@@ -189,7 +189,10 @@ pub fn router(state: AppState) -> Router {
             "/approvals/{approval_id}/decide",
             post(routes::decide_approval),
         )
-        .route("/rooms/{room_id}", patch(routes::update_room))
+        .route(
+            "/rooms/{room_id}",
+            patch(routes::update_room).delete(routes::delete_room),
+        )
         .route(
             "/rooms/{room_id}/members/{bot_id}",
             put(routes::add_member).delete(routes::remove_member),

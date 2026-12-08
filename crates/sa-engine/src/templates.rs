@@ -295,19 +295,34 @@ impl Engine {
                     .find(|bot| same(&bot.name, name))
                     .map(|bot| bot.id.clone())
             };
-            let mut room = self.create_room(&wanted.name)?;
-            // 新房间会自动带上最早的那个 Bot：先请出去，再按模板写的顺序把成员拉进来。
-            for auto in room.member_bot_ids.clone() {
-                room = self.remove_room_member(&room.id, &auto)?;
-            }
-            for member in &wanted.members {
-                if let Some(bot_id) = id_of(member) {
-                    room = self.add_room_member(&room.id, &bot_id)?;
+            let member_ids: Vec<BotId> = wanted
+                .members
+                .iter()
+                .filter_map(|member| id_of(member))
+                .collect();
+            let host = wanted.host.as_deref().and_then(id_of);
+            let mut room = if (crate::team::MIN_ROOM_MEMBERS..=crate::team::MAX_ROOM_MEMBERS)
+                .contains(&member_ids.len())
+            {
+                self.create_room_with(&sa_protocol::CreateRoomRequest {
+                    name: wanted.name.clone(),
+                    member_bot_ids: Some(member_ids),
+                    host_bot_id: host,
+                    discussion: None,
+                })?
+            } else {
+                let mut r = self.create_room(&wanted.name)?;
+                for bot_id in member_ids {
+                    r = self.add_room_member(&r.id, &bot_id)?;
                 }
-            }
-            if let Some(host) = wanted.host.as_deref().and_then(id_of) {
-                room = self.update_room(&room.id, None, Some(&host))?;
-            }
+                if let Some(h) = host {
+                    if r.member_bot_ids.len() >= crate::team::MIN_ROOM_MEMBERS {
+                        r = self.update_room(&r.id, None, Some(&h))?;
+                    }
+                }
+                r
+            };
+            let _ = &mut room;
             report.room = Some(room);
         }
         let summary = format!(
@@ -388,12 +403,16 @@ mod tests {
             ..Default::default()
         };
         here.update_bot(&review.id, patch).unwrap();
-        // 房间自动带上了最早的 Lead；换成 Coder 和 Reviewer，入口是 Reviewer 之外的 Coder。
-        let room = here.create_room("修 bug").unwrap();
-        here.remove_room_member(&room.id, &first.id).unwrap();
-        here.add_room_member(&room.id, &review.id).unwrap();
-        here.add_room_member(&room.id, &coder.id).unwrap();
-        here.update_room(&room.id, None, Some(&coder.id)).unwrap();
+        // 新建房间不再自动塞 Bot；直接指定 Coder 和 Reviewer，入口为 Coder。
+        let room = here
+            .create_room_with(&sa_protocol::CreateRoomRequest {
+                name: "修 bug".into(),
+                member_bot_ids: Some(vec![review.id.clone(), coder.id.clone()]),
+                host_bot_id: Some(coder.id.clone()),
+                discussion: None,
+            })
+            .unwrap();
+        let _ = first;
 
         let team = here.export_room(&room.id).unwrap();
         assert_eq!(team.version, TEMPLATE_VERSION);

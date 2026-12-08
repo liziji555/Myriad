@@ -201,10 +201,9 @@ mod tests {
 
     #[test]
     fn nothing_goes_out_while_the_room_has_no_bot() {
-        let (engine, room) = engine_with_room();
+        let engine = Engine::new(Store::open_in_memory().unwrap()).unwrap();
+        let room = engine.create_room("空房").unwrap().id;
         engine.queue_input(&room, "还在吗").unwrap();
-        let host = engine.get_room(&room).unwrap().host_bot_id.unwrap();
-        engine.remove_room_member(&room, &host).unwrap();
         assert!(engine.dispatch_queued(&room).unwrap().is_none());
         assert_eq!(engine.list_queue(&room).unwrap().items.len(), 1);
     }

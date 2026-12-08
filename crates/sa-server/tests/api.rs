@@ -208,14 +208,33 @@ async fn auth_link_sets_cookie_that_the_api_accepts() {
 
 #[tokio::test]
 async fn create_room_then_list() {
-    let (app, _) = app();
+    let (app, engine) = app();
+    let bot1 = engine.list_bots().unwrap()[0].id.clone();
+    let bot2 = engine
+        .create_bot("助手二号", sa_protocol::ModelTier::Mid, "")
+        .unwrap()
+        .id;
+
+    // 少于 2 个成员（0 个或 1 个）直接拒绝，不再自动塞 Bot。
+    for bad in [
+        r#"{"name":"零成员"}"#.to_string(),
+        format!(r#"{{"name":"单成员","member_bot_ids":["{}"]}}"#, bot1),
+    ] {
+        let resp = app.clone().oneshot(post("/api/rooms", &bad)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    let body = format!(
+        r#"{{"name":"个人助理","member_bot_ids":["{}","{}"]}}"#,
+        bot1, bot2
+    );
     let response = app
         .clone()
         .oneshot(
             Request::post("/api/rooms")
                 .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
                 .header(CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"name":"个人助理"}"#))
+                .body(Body::from(body))
                 .unwrap(),
         )
         .await
@@ -223,6 +242,7 @@ async fn create_room_then_list() {
     assert_eq!(response.status(), StatusCode::CREATED);
     let created: Room = json(response).await;
     assert_eq!(created.name, "个人助理");
+    assert_eq!(created.member_bot_ids, vec![bot1, bot2]);
 
     let rooms: Vec<Room> = json(app.oneshot(get("/api/rooms")).await.unwrap()).await;
     assert_eq!(rooms.len(), 2);
@@ -761,9 +781,21 @@ async fn bots_and_room_members_are_managed_over_http() {
     let all = settled(&app, &room, 2).await;
     assert_eq!(all[1].sender, Sender::Bot { bot_id: original });
 
-    // 请出房间、删掉。
+    // 仅剩 2 个成员时不能再请出（硬性要求 2–6）。
+    assert_eq!(
+        call(delete(&member_path)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 拉进第 3 个 Bot 后，再请出 Coder 成功并保持 2 个成员。
+    let third: Bot =
+        json(call(post("/api/bots", r#"{"name":"Reviewer","persona":"复核"}"#)).await).await;
+    let third_member_path = format!("/api/rooms/{}/members/{}", room.id, third.id);
+    let joined3: Room = json(call(send("PUT", &third_member_path, "")).await).await;
+    assert_eq!(joined3.member_bot_ids.len(), 3);
+
     let left: Room = json(call(delete(&member_path)).await).await;
-    assert_eq!(left.member_bot_ids.len(), 1);
+    assert_eq!(left.member_bot_ids.len(), 2);
     assert_eq!(left.host_bot_id, left.member_bot_ids.first().cloned());
     assert_eq!(
         call(delete(&member_path)).await.status(),
@@ -778,7 +810,92 @@ async fn bots_and_room_members_are_managed_over_http() {
         StatusCode::NOT_FOUND
     );
     let bots: Vec<Bot> = json(call(get("/api/bots")).await).await;
-    assert_eq!(bots.len(), 1);
+    assert_eq!(bots.len(), 2);
+}
+
+#[tokio::test]
+async fn delete_room_cascades_preserves_events_audit_usage_and_emits_room_deleted() {
+    let (app, engine) = app();
+    let bot1 = engine.list_bots().unwrap()[0].id.clone();
+    let bot2 = engine
+        .create_bot("二号", sa_protocol::ModelTier::Mid, "")
+        .unwrap()
+        .id;
+
+    // 新建 2 成员房间并写入消息与用量记录
+    let create_body = format!(
+        r#"{{"name":"待删房间","member_bot_ids":["{}","{}"]}}"#,
+        bot1, bot2
+    );
+    let created: Room = json(
+        app.clone()
+            .oneshot(post("/api/rooms", &create_body))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let _msg = engine
+        .post_user_message(&created.id, "删除前的消息")
+        .unwrap();
+    engine
+        .record_usage(sa_engine::UsageRecord {
+            room_id: created.id.clone(),
+            bot_id: Some(bot1.clone()),
+            session_id: None,
+            model: "mock-model".into(),
+            in_tokens: 10,
+            out_tokens: 5,
+            cached_tokens: 0,
+            cost_micros: 100,
+        })
+        .unwrap();
+
+    let head_before = engine.event_head();
+
+    // DELETE /api/rooms/{room_id} 返回 204
+    let resp = app
+        .clone()
+        .oneshot(delete(&format!("/api/rooms/{}", created.id)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    // 房间已消失，再次删除返回 404
+    assert!(engine.get_room(&created.id).is_err());
+    let again = app
+        .clone()
+        .oneshot(delete(&format!("/api/rooms/{}", created.id)))
+        .await
+        .unwrap();
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
+
+    // 落库 events 中包含 room.deleted，payload 为 {"id": room_id}
+    let new_events = engine.events_after(head_before, 20).unwrap();
+    let deleted_ev = new_events
+        .iter()
+        .find(|ev| ev.kind == sa_protocol::EventKind::RoomDeleted)
+        .expect("应落库 room.deleted 事件");
+    assert_eq!(deleted_ev.room_id.as_ref(), Some(&created.id));
+    assert_eq!(deleted_ev.payload, serde_json::json!({ "id": created.id }));
+
+    // audit 与 usage 均保留
+    let audit = engine
+        .list_audit(
+            &sa_engine::AuditFilter {
+                room_id: Some(created.id.clone()),
+                ..Default::default()
+            },
+            20,
+        )
+        .unwrap();
+    assert!(
+        audit.entries.iter().any(|e| e.action == "room.deleted"),
+        "审计日志应保留 room.deleted 记录"
+    );
+    let usage: sa_protocol::UsageSummary =
+        json(app.clone().oneshot(get("/api/usage")).await.unwrap()).await;
+    assert_eq!(usage.today.input_tokens, 10, "用量记录应保留");
+    assert_eq!(usage.today.output_tokens, 5, "用量记录应保留");
 }
 
 /// 等任务走到某个状态。
@@ -1410,31 +1527,60 @@ async fn context_usage_grows_with_the_conversation() {
 
 #[tokio::test]
 async fn cross_origin_mutations_are_rejected() {
-    let (app, _engine) = app();
-    // 同机不同端口发来的 Origin 与 Host 不一致，必须拒绝（防止跨端口 CSRF）。
-    let cross_origin = Request::post("/api/rooms")
+    let (app, engine) = app();
+    let bot1 = engine.list_bots().unwrap()[0].id.clone();
+    let bot2 = engine
+        .create_bot("跨端口二号", sa_protocol::ModelTier::Mid, "")
+        .unwrap()
+        .id;
+    let valid_body = format!(
+        r#"{{"name":"ok-room","member_bot_ids":["{}","{}"]}}"#,
+        bot1, bot2
+    );
+
+    // 外部跨源必须拒绝（防 CSRF）。
+    let external_origin = Request::post("/api/rooms")
         .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
         .header("host", "127.0.0.1:4517")
-        .header("origin", "http://127.0.0.1:3000")
+        .header("origin", "https://evil.example")
+        .header("sec-fetch-site", "cross-site")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"name":"bad"}"#))
+        .body(Body::from(valid_body.clone()))
         .unwrap();
     assert_eq!(
-        app.clone().oneshot(cross_origin).await.unwrap().status(),
+        app.clone().oneshot(external_origin).await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
 
-    // Sec-Fetch-Site: same-site（同机不同端口）同样拒绝。
+    // 不带 Origin 的 Sec-Fetch-Site: same-site 仍然拒绝。
     let same_site = Request::post("/api/rooms")
         .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
         .header("host", "127.0.0.1:4517")
         .header("sec-fetch-site", "same-site")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"name":"bad2"}"#))
+        .body(Body::from(valid_body.clone()))
         .unwrap();
     assert_eq!(
         app.clone().oneshot(same_site).await.unwrap().status(),
         StatusCode::FORBIDDEN
+    );
+
+    // 回环地址之间跨端口写请求放行（如 localhost:5173 -> 127.0.0.1:4517）。
+    let loopback_cross_port = Request::post("/api/rooms")
+        .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header("host", "127.0.0.1:4517")
+        .header("origin", "http://localhost:5173")
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "application/json")
+        .body(Body::from(valid_body.clone()))
+        .unwrap();
+    assert_eq!(
+        app.clone()
+            .oneshot(loopback_cross_port)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CREATED
     );
 
     // 同源请求放行。
@@ -1444,7 +1590,7 @@ async fn cross_origin_mutations_are_rejected() {
         .header("origin", "http://127.0.0.1:4517")
         .header("sec-fetch-site", "same-origin")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"name":"ok-room"}"#))
+        .body(Body::from(valid_body))
         .unwrap();
     assert_eq!(
         app.clone().oneshot(same_origin).await.unwrap().status(),
