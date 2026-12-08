@@ -531,7 +531,7 @@ impl ReflexTool {
                         &input.tool,
                         (kind != ReflexKind::Logic).then_some(&old.tool),
                     ),
-                    pattern: pick(&input.pattern, sensor.then_some(&old.pattern)),
+                    pattern: pick(&input.pattern, (kind == old.kind).then_some(&old.pattern)),
                     op: Some(input.op.unwrap_or(old.op)),
                     inputs: wired(inputs, &old.inputs),
                     inhibitors: wired(inhibitors, &old.inhibitors),
@@ -578,7 +578,7 @@ fn find<'a>(all: &'a [Reflex], key: &str) -> Result<&'a Reflex, ToolError> {
 
 /// 会话记录换成按先后发生的事，和规则平时听到的一样：人说的原话、最后的回复、工具参数和结果。
 /// 工具调用和它的结果合成一件事，按执行完的先后排；没执行的不带结果，钩子都没跑到的不算。
-/// Bot 给了不带工具调用的回复、人再说话时才算上一轮结束；轮中追加的话不结束这一轮。
+/// Bot 给了不带工具调用的回复或被人停下后，人再说话才算上一轮结束；轮中追加的话不结束这一轮。
 fn replay(entries: &[Entry]) -> Vec<ReflexReplay> {
     let mut calls: HashMap<&str, (&str, String)> = HashMap::new();
     let mut out = vec![];
@@ -618,6 +618,10 @@ fn replay(entries: &[Entry]) -> Vec<ReflexReplay> {
                 let output = match tool_reach(content, *is_error) {
                     ToolReach::Never => continue,
                     ToolReach::Checked => None,
+                    ToolReach::Stopped => {
+                        answered = true;
+                        None
+                    }
                     ToolReach::Ran => Some(content.clone()),
                 };
                 out.push(ReflexReplay::ToolCall {
@@ -774,6 +778,13 @@ mod tests {
         ]
         .map(|body| serde_json::to_string(&entry(body)).unwrap() + "\n");
         std::fs::write(&tool.transcript, lines.concat()).unwrap();
+        let filtered = json!({"action":"update","id":"听","pattern":"secret","confirm":true});
+        tool.call(filtered, &ctx).await.unwrap();
+        let reworded = json!({"action":"update","id":"听","message":"换个说法"});
+        tool.call(reworded, &ctx).await.unwrap();
+        let kept = engine.list_reflexes().unwrap();
+        let kept = kept.iter().find(|r| r.name == "听").unwrap();
+        assert_eq!(kept.pattern.as_deref(), Some("secret"));
         let enable = json!({"action":"update","id":"我的","message":"再想想"});
         assert!(tool
             .call(enable, &ctx)
@@ -830,11 +841,14 @@ mod tests {
                 reasoning: None,
                 tool_calls: vec![],
             }),
-            entry(EntryBody::User {
-                content: "再试".into(),
-                message_id: None,
-                message_seq: None,
+            user("再试"),
+            entry(EntryBody::Assistant {
+                content: String::new(),
+                reasoning: None,
+                tool_calls: vec![shell("c4", r#"{"command":"sleep 9"}"#)],
             }),
+            result("c4", "（用户在这个工具返回之前点了停止，结果未知。）"),
+            user("别等了"),
         ];
         assert_eq!(
             replay(&entries),
@@ -854,6 +868,13 @@ mod tests {
                 ReflexReplay::Model("推送被拒了".into()),
                 ReflexReplay::TurnEnd,
                 ReflexReplay::User("再试".into()),
+                ReflexReplay::ToolCall {
+                    tool: "shell".into(),
+                    input: r#"{"command":"sleep 9"}"#.into(),
+                    output: None,
+                },
+                ReflexReplay::TurnEnd,
+                ReflexReplay::User("别等了".into()),
             ]
         );
     }

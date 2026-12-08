@@ -30,8 +30,10 @@ const BAD_ARGUMENTS: &str = "参数不是合法的 JSON（";
 pub enum ToolReach {
     /// 没找到工具或参数不对：执行前的钩子也没跑。
     Never,
-    /// 执行前的钩子跑过，但没执行完（被拦、没批准、点了停止）：执行后的钩子没跑。
+    /// 执行前的钩子跑过，但没执行（被拦、没批准）：执行后的钩子没跑。
     Checked,
+    /// 返回之前人点了停止：执行后的钩子没跑，这一轮也就此结束。
+    Stopped,
     /// 执行完了。
     Ran,
 }
@@ -46,9 +48,10 @@ pub fn tool_reach(content: &str, is_error: bool) -> ToolReach {
     {
         return ToolReach::Never;
     }
-    if content.starts_with(HOOK_BLOCKED)
-        || [DENIED_RESULT, CHANGED_RESULT, CANCELLED_RESULT].contains(&content)
-    {
+    if content == CANCELLED_RESULT {
+        return ToolReach::Stopped;
+    }
+    if content.starts_with(HOOK_BLOCKED) || [DENIED_RESULT, CHANGED_RESULT].contains(&content) {
         return ToolReach::Checked;
     }
     ToolReach::Ran
@@ -1617,6 +1620,7 @@ mod tests {
         assert_eq!(outcome.end, TurnEnd::Completed);
         assert_eq!(rig.tool_results(), [(CHANGED_RESULT.to_string(), true)]);
         assert_eq!(tool_reach(CHANGED_RESULT, true), ToolReach::Checked);
+        assert_eq!(tool_reach(CANCELLED_RESULT, true), ToolReach::Stopped);
         assert_eq!(tool_reach("exit 1", true), ToolReach::Ran);
         assert_eq!(rig.peak.load(Ordering::SeqCst), 0, "工具不应该跑");
         assert!(observer.log().contains(&"finish:c1:false".to_string()));
