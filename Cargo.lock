@@ -1997,6 +1997,7 @@ version = "2.0.2"
 dependencies = [
  "chrono",
  "hex",
+ "regex",
  "sa-protocol",
  "sa-store",
  "serde",

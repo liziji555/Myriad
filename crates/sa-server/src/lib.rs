@@ -186,6 +186,16 @@ pub fn router(state: AppState) -> Router {
         .route("/rooms/{room_id}/rules", get(routes::list_rules))
         .route("/rules/{rule_id}", delete(routes::delete_rule))
         .route(
+            "/reflexes",
+            get(routes::list_reflexes).post(routes::create_reflex),
+        )
+        .route(
+            "/reflexes/{reflex_id}",
+            get(routes::get_reflex)
+                .put(routes::update_reflex)
+                .delete(routes::delete_reflex),
+        )
+        .route(
             "/approvals/{approval_id}/decide",
             post(routes::decide_approval),
         )

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 chrono.workspace = true
 hex.workspace = true
+regex.workspace = true
 sa-protocol.workspace = true
 sa-store.workspace = true
 serde.workspace = true

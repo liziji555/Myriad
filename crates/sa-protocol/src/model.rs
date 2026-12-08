@@ -1,6 +1,6 @@
 use crate::{
     ApprovalId, ArtifactId, BotId, HandoffId, LinkId, MessageId, Millis, NodeId, NoticeId,
-    QueuedId, RoomId, RoutineId, RuleId, RunId, TaskId,
+    QueuedId, ReflexId, RoomId, RoutineId, RuleId, RunId, TaskId,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -1868,4 +1868,111 @@ pub struct WorkspaceFile {
     pub binary: bool,
     pub truncated: bool,
     pub content: String,
+}
+
+/// 反射规则的三种：传感器听事件，组合把几条条件拼起来，拦截在工具执行前把关（03 第 6 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReflexKind {
+    Sensor,
+    Logic,
+    Guard,
+}
+
+str_enum!(ReflexKind {
+    Sensor => "sensor",
+    Logic => "logic",
+    Guard => "guard",
+});
+
+/// 传感器听的时刻。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReflexEvent {
+    /// 这一轮开始时收到的话。
+    UserMessage,
+    /// Bot 这一轮的最后回复。
+    ModelMessage,
+    /// 工具执行前，匹配工具参数。
+    ToolCall,
+    /// 工具执行后，匹配工具结果。
+    ToolResult,
+}
+
+str_enum!(ReflexEvent {
+    UserMessage => "user_message",
+    ModelMessage => "model_message",
+    ToolCall => "tool_call",
+    ToolResult => "tool_result",
+});
+
+/// 组合与拦截怎么看输入：全都亮、任一亮、按顺序依次亮。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReflexOp {
+    #[default]
+    And,
+    Or,
+    Chain,
+}
+
+str_enum!(ReflexOp {
+    And => "and",
+    Or => "or",
+    Chain => "chain",
+});
+
+/// 传感器亮了以后保持多久；组合的进度也按它清。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReflexLifespan {
+    /// 这一轮结束就灭。
+    Turn,
+    /// 同一个会话里一直亮着。
+    #[default]
+    Session,
+    /// 亮了就不再灭，所有会话共用。
+    Permanent,
+}
+
+str_enum!(ReflexLifespan {
+    Turn => "turn",
+    Session => "session",
+    Permanent => "permanent",
+});
+
+/// 一条反射规则：把一条靠自觉记不住的做法变成自动提醒或拦截。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Reflex {
+    pub id: ReflexId,
+    pub name: String,
+    pub kind: ReflexKind,
+    /// 只对这个 Bot 生效。`None` 对所有 Bot。
+    pub bot_id: Option<BotId>,
+    /// 只在这个房间生效。`None` 所有房间。
+    pub room_id: Option<RoomId>,
+    /// 传感器听哪个时刻。
+    pub event: Option<ReflexEvent>,
+    /// 只看这个工具；以 `*` 结尾按前缀匹配。`None` 不限工具。
+    pub tool: Option<String>,
+    /// 正则。传感器拿它匹配消息原文、工具参数或结果；拦截拿它匹配工具参数，`None` 不看参数。
+    pub pattern: Option<String>,
+    pub op: ReflexOp,
+    /// 组合与拦截的输入，只能是传感器或组合。
+    pub inputs: Vec<ReflexId>,
+    /// 其中任何一条亮着，这条就算不满足。
+    pub inhibitors: Vec<ReflexId>,
+    /// 传感器和组合亮起时提醒的话；拦截拦下时说明原因。
+    pub message: String,
+    pub lifespan: ReflexLifespan,
+    pub enabled: bool,
+    #[ts(type = "number")]
+    pub created_at: Millis,
+    #[ts(type = "number")]
+    pub updated_at: Millis,
 }

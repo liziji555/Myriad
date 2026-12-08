@@ -718,3 +718,44 @@ pub struct PluginLogsResponse {
     pub name: String,
     pub lines: Vec<String>,
 }
+
+/// 新建或整条改写一条反射规则。没给的按默认：组合方式 `and`、保持到会话结束、启用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SaveReflexRequest {
+    pub name: String,
+    pub kind: crate::ReflexKind,
+    #[serde(default)]
+    #[ts(optional)]
+    pub bot_id: Option<crate::BotId>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub room_id: Option<crate::RoomId>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub event: Option<crate::ReflexEvent>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub tool: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub op: Option<crate::ReflexOp>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub inputs: Option<Vec<crate::ReflexId>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub inhibitors: Option<Vec<crate::ReflexId>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub message: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub lifespan: Option<crate::ReflexLifespan>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+}

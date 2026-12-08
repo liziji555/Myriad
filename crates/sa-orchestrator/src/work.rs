@@ -902,6 +902,11 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                                 fresh: !prior_exists,
                                 first: true,
                                 pinned_plan: Some(launch_plan),
+                                reflex: Some(sa_engine::ReflexScope {
+                                    room_id: task.room_id.clone(),
+                                    bot_id: bot.id.clone(),
+                                    session: session_id.to_string(),
+                                }),
                             };
                             let inputs = inbox.drain().await;
                             let latest = inputs
@@ -999,18 +1004,27 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     system_prompt.push_str("\n\n");
                     system_prompt.push_str(&memory_block);
                 }
-                let hooks = shared
+                let hook_context = sa_tools::HookInvocationContext {
+                    room: Some(task.room_id.to_string()),
+                    bot: Some(bot.name.clone()),
+                    task: Some(task.id.to_string()),
+                    node: node_meta.as_ref().map(|(id, ..)| id.to_string()),
+                };
+                let reflex_scope = sa_engine::ReflexScope {
+                    room_id: task.room_id.clone(),
+                    bot_id: bot.id.clone(),
+                    session: session_id.to_string(),
+                };
+                let plugin_hooks = shared
                     .plugins
-                    .hook_runner(
-                        fence.root().to_path_buf(),
-                        sa_tools::HookInvocationContext {
-                            room: Some(task.room_id.to_string()),
-                            bot: Some(bot.name.clone()),
-                            task: Some(task.id.to_string()),
-                            node: node_meta.as_ref().map(|(id, ..)| id.to_string()),
-                        },
-                    )
-                    .map(Arc::new);
+                    .hook_runner(fence.root().to_path_buf(), hook_context.clone());
+                let hooks = Some(crate::reflex::hooks(
+                    shared.engine.clone(),
+                    reflex_scope.clone(),
+                    plugin_hooks,
+                    fence.root().to_path_buf(),
+                    hook_context,
+                ));
                 let config = TurnConfig {
                     model: model.model.clone(),
                     system_prompt,
@@ -1105,6 +1119,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                             fresh: transcript.entries().is_empty(),
                             first: true,
                             pinned_plan: Some(launch_plan),
+                            reflex: Some(reflex_scope.clone()),
                         };
                         let provider = crate::budget::guard(
                             shared,
@@ -1123,6 +1138,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                         )
                         .await;
                         observer.settle_steps().await;
+                        crate::reflex::end_turn(&shared.engine, &reflex_scope).await;
                         outcome.end
                     }
                     Err(_) if cancel.is_cancelled() || shared.shutdown.is_cancelled() => {
@@ -2486,11 +2502,25 @@ struct WorkInbox {
     first: bool,
     /// 启动准入时固定的计划快照，保证本轮启动提示词与实时调度槽位完全一致。
     pinned_plan: Option<Option<sa_protocol::PlanRevision>>,
+    /// 新来的输入要先过一遍反射规则，提醒附在后面。
+    reflex: Option<sa_engine::ReflexScope>,
 }
 
 #[async_trait]
 impl Inbox for WorkInbox {
     async fn drain(&mut self) -> Vec<UserInput> {
+        let mut inputs = self.collect().await;
+        if let Some(scope) = &self.reflex {
+            if !inputs.is_empty() {
+                crate::reflex::remind(&self.shared.engine, scope, &mut inputs).await;
+            }
+        }
+        inputs
+    }
+}
+
+impl WorkInbox {
+    async fn collect(&mut self) -> Vec<UserInput> {
         let (engine, id) = (self.shared.engine.clone(), self.task.id.clone());
         let extra = db(move || engine.take_task_input(&id))
             .await

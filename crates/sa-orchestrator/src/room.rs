@@ -837,9 +837,15 @@ async fn turn(
         session.save_cursor();
         return Ok(());
     }
+    let reflex_scope = sa_engine::ReflexScope {
+        room_id: room_id.clone(),
+        bot_id: bot.id.clone(),
+        session: session_id.to_string(),
+    };
     let mut inbox = Primed {
         first: Some(first),
         rest: inbox,
+        reflex: Some(reflex_scope.clone()),
     };
 
     let engine = shared.engine.clone();
@@ -966,22 +972,28 @@ async fn turn(
                     base_system_prompt.push_str(&situation);
                 }
             }
-            let hooks = if share.is_none() {
+            let hook_context = sa_tools::HookInvocationContext {
+                room: Some(room_id.to_string()),
+                bot: Some(bot.name.clone()),
+                task: None,
+                node: None,
+            };
+            let hook_root = shared.settings.fence.root().to_path_buf();
+            // 插件钩子在本机跑命令，用共享目录时不跑；反射规则只看事件，照常生效。
+            let plugin_hooks = if share.is_none() {
                 shared
                     .plugins
-                    .hook_runner(
-                        shared.settings.fence.root().to_path_buf(),
-                        sa_tools::HookInvocationContext {
-                            room: Some(room_id.to_string()),
-                            bot: Some(bot.name.clone()),
-                            task: None,
-                            node: None,
-                        },
-                    )
-                    .map(Arc::new)
+                    .hook_runner(hook_root.clone(), hook_context.clone())
             } else {
                 None
             };
+            let hooks = Some(crate::reflex::hooks(
+                shared.engine.clone(),
+                reflex_scope.clone(),
+                plugin_hooks,
+                hook_root,
+                hook_context,
+            ));
             let planning = room_permission == PermissionMode::Plan && !leading;
             let system_prompt = if planning {
                 format!("{base_system_prompt}{}", crate::plan::PLAN_RULES)
@@ -1239,6 +1251,7 @@ async fn turn(
                                 message_seq: None,
                             }]),
                             rest: inbox.rest,
+                            reflex: inbox.reflex.clone(),
                         };
                         let exec_outcome = run_turn(
                             transcript,
@@ -1283,6 +1296,7 @@ async fn turn(
     };
     // 内置 Bot 与 harness 共用收尾：把任何还停在 Running / Waiting 的步骤落盘收口。
     observer.settle_steps().await;
+    crate::reflex::end_turn(&shared.engine, &reflex_scope).await;
     (*cursor, *ahead) = (inbox.rest.last_seq, std::mem::take(&mut inbox.rest.ahead));
     session.save_cursor();
 
@@ -2457,15 +2471,23 @@ fn event_input(message: &Message) -> String {
 struct Primed {
     first: Option<Vec<UserInput>>,
     rest: RoomInbox,
+    /// 新来的输入要先过一遍反射规则，提醒附在后面。
+    reflex: Option<sa_engine::ReflexScope>,
 }
 
 #[async_trait]
 impl Inbox for Primed {
     async fn drain(&mut self) -> Vec<UserInput> {
-        match self.first.take() {
+        let mut inputs = match self.first.take() {
             Some(first) => first,
             None => self.rest.drain().await,
+        };
+        if let Some(scope) = &self.reflex {
+            if !inputs.is_empty() {
+                crate::reflex::remind(&self.rest.shared.engine, scope, &mut inputs).await;
+            }
         }
+        inputs
     }
 }
 
