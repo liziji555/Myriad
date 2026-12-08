@@ -202,6 +202,23 @@ impl Transcript {
         ))
     }
 
+    /// 只读地读出一份记录里的全部条目。没有这个文件就是空的。
+    ///
+    /// 不修、不截、不写：别处可能正开着它往里追加，没写完的最后一行直接跳过。
+    pub fn read_entries(path: &Path) -> Result<Vec<Entry>, TranscriptError> {
+        let raw = match std::fs::read(path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(source) => {
+                return Err(TranscriptError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })
+            }
+        };
+        Ok(parse(&raw, path)?.0)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -466,6 +483,24 @@ mod tests {
         let t = Transcript::open(&path).unwrap();
         assert_eq!(t.entries().len(), 2);
         assert_eq!(t.last_message_seq(), 2);
+    }
+
+    #[test]
+    fn reading_entries_leaves_the_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        assert!(Transcript::read_entries(&path).unwrap().is_empty());
+        {
+            let mut t = Transcript::open(&path).unwrap();
+            t.append(user("第一条", 1)).unwrap();
+        }
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"{\"uuid\":\"x\",\"parent_uu").unwrap();
+        drop(file);
+        let before = std::fs::read(&path).unwrap();
+
+        assert_eq!(Transcript::read_entries(&path).unwrap().len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

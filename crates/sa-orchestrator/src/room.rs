@@ -1054,6 +1054,15 @@ async fn turn(
                 if let Some(tool) = skill_tool {
                     tools.register(tool);
                 }
+                tools.register(crate::reflex::ReflexTool {
+                    engine: shared.engine.clone(),
+                    bot: bot.clone(),
+                    scope: reflex_scope.clone(),
+                    transcript: shared
+                        .settings
+                        .sessions_dir
+                        .join(format!("{session_id}.jsonl")),
+                });
                 // 持久记忆工具（仅在本地非外链房间且启用记忆目录时提供）。
                 if let Some(store) = memory_store.clone() {
                     let bid = bot.id.to_string();

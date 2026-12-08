@@ -3,12 +3,19 @@
 
 use crate::room::db;
 use async_trait::async_trait;
-use sa_engine::{Engine, ReflexScope};
+use sa_engine::{Engine, EngineError, ReflexReplay, ReflexScope, TrialReport, REFLEX_TOOL};
 type SharedEngine = Arc<Engine>;
-use sa_kernel::UserInput;
-use sa_protocol::ReflexEvent;
-use sa_tools::{HookBackend, HookInvocationContext, HookOutcome, HookRunner};
-use serde_json::Value;
+use sa_kernel::{Entry, EntryBody, Transcript, UserInput};
+use sa_protocol::{
+    Bot, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexOp, SaveReflexRequest,
+};
+use sa_tools::{
+    HookBackend, HookInvocationContext, HookOutcome, HookRunner, Permission, Tool, ToolCtx,
+    ToolError, ToolResult,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -196,9 +203,579 @@ impl HookBackend for ReflexHooks {
     }
 }
 
+/// 试跑只看会话里最近这么多条记录。
+const TRIAL_ENTRIES: usize = 400;
+/// 试跑报告里每种结果最多举几个例子。
+const TRIAL_EXAMPLES: usize = 5;
+
+/// Bot 自己管规则：看、试跑、新建、改、删（03 第 6 节失败免疫，E2）。
+/// 新建和改写前先拿这个 Bot 在这里最近的对话和工具记录试跑一遍；会拦下以前的调用时先说清楚，确认了才存。
+pub(crate) struct ReflexTool {
+    pub engine: SharedEngine,
+    pub bot: Bot,
+    pub scope: ReflexScope,
+    /// 这个 Bot 这次会话的记录，试跑从这里取最近的事。
+    pub transcript: PathBuf,
+}
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    #[default]
+    List,
+    Trial,
+    Create,
+    Update,
+    Delete,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum AppliesTo {
+    Me,
+    Room,
+    Team,
+}
+
+#[derive(Deserialize, Default)]
+struct ReflexInput {
+    #[serde(default)]
+    action: Action,
+    id: Option<String>,
+    name: Option<String>,
+    kind: Option<ReflexKind>,
+    event: Option<ReflexEvent>,
+    tool: Option<String>,
+    pattern: Option<String>,
+    op: Option<ReflexOp>,
+    inputs: Option<Vec<String>>,
+    inhibitors: Option<Vec<String>>,
+    message: Option<String>,
+    lifespan: Option<ReflexLifespan>,
+    enabled: Option<bool>,
+    applies_to: Option<AppliesTo>,
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[async_trait]
+impl Tool for ReflexTool {
+    fn name(&self) -> &str {
+        REFLEX_TOOL
+    }
+
+    fn description(&self) -> String {
+        "管你自己的反射规则：把一条靠自觉记不住的做法变成自动提醒或拦截。同一个错犯了第二次，就该建一条。\n\
+         - sensor（传感器）：在某个时刻（user_message 收到的话 / model_message 你的回复 / tool_call 工具执行前的参数 / \
+         tool_result 工具结果）用正则 pattern 听，亮起时提醒你 message。听工具的可以用 tool 限定工具名，末尾 * 匹配前缀。\n\
+         - logic（组合）：把几条规则按 op（and 全都亮 / or 任一亮 / chain 按顺序依次亮）拼起来，满足时提醒。\n\
+         - guard（拦截）：tool 指定的工具（pattern 可再限定参数）执行前，inputs 不满足就拦下，message 说明还差什么。\n\
+         inputs、inhibitors（亮着时让这条不算数）填规则的 id 或名字；lifespan 是亮多久（turn / session / permanent）。\n\
+         action：list 看现有规则；trial 只试跑不存；create 新建；update 改（只填要改的字段）；delete 删。\
+         新建和改写前会拿你在这里最近的对话和工具记录试跑；拦截规则会拦下以前的调用时先不存，\
+         看过报告、确认那些都该拦，再带 confirm=true 重来。applies_to 默认 me（只管你自己）；\
+         room（这个房间所有 Bot）和 team（所有 Bot）只有主 Bot 能用。"
+            .into()
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["list", "trial", "create", "update", "delete"] },
+                "id": { "type": "string", "description": "update / delete 时要改的规则 id" },
+                "name": { "type": "string", "description": "规则名，最多 60 字" },
+                "kind": { "type": "string", "enum": ["sensor", "logic", "guard"] },
+                "event": { "type": "string", "enum": ["user_message", "model_message", "tool_call", "tool_result"] },
+                "tool": { "type": "string", "description": "工具名，末尾 * 匹配前缀" },
+                "pattern": { "type": "string", "description": "正则（Rust regex 语法），(?i) 不分大小写" },
+                "op": { "type": "string", "enum": ["and", "or", "chain"] },
+                "inputs": { "type": "array", "items": { "type": "string" } },
+                "inhibitors": { "type": "array", "items": { "type": "string" } },
+                "message": { "type": "string", "description": "提醒你的话，或拦下时说明还差什么" },
+                "lifespan": { "type": "string", "enum": ["turn", "session", "permanent"] },
+                "enabled": { "type": "boolean" },
+                "applies_to": { "type": "string", "enum": ["me", "room", "team"] },
+                "confirm": { "type": "boolean", "description": "看过试跑报告，确认会拦下的都该拦" }
+            },
+            "required": ["action"]
+        })
+    }
+
+    fn title(&self, input: &Value) -> String {
+        let name = input["name"].as_str().unwrap_or("").trim();
+        match input["action"].as_str().unwrap_or("list") {
+            "trial" => format!("试跑规则「{name}」"),
+            "create" => format!("新建规则「{name}」"),
+            "update" => "改规则".into(),
+            "delete" => "删规则".into(),
+            _ => "看反射规则".into(),
+        }
+    }
+
+    fn is_read_only(&self, input: &Value) -> bool {
+        matches!(input["action"].as_str(), None | Some("list" | "trial"))
+    }
+
+    async fn check_permission(&self, _input: &Value, _ctx: &ToolCtx) -> Permission {
+        // 规则只改 Bot 自己的做法，每次改动都记审计，人在规则接口里随时能改回去。
+        Permission::Allow
+    }
+
+    async fn call(&self, input: Value, _ctx: &ToolCtx) -> ToolResult {
+        let input: ReflexInput =
+            serde_json::from_value(input).map_err(|e| ToolError(format!("参数不对：{e}")))?;
+        let engine = self.engine.clone();
+        let all = db(move || engine.list_reflexes()).await.map_err(fail)?;
+        match input.action {
+            Action::List => Ok(self.list(&all)),
+            Action::Delete => {
+                let rule = self.own(&all, input.id.as_deref())?;
+                let (engine, id, by) =
+                    (self.engine.clone(), rule.id.clone(), self.bot.name.clone());
+                db(move || engine.delete_reflex_by(Some(&by), &id))
+                    .await
+                    .map_err(fail)?;
+                Ok(format!("删掉了规则「{}」。", rule.name))
+            }
+            Action::Trial | Action::Create | Action::Update => {
+                let existing = match input.action {
+                    Action::Update => Some(self.own(&all, input.id.as_deref())?.clone()),
+                    _ => None,
+                };
+                let request = self.request(&all, existing.as_ref(), &input)?;
+                let history = self.history().await;
+                let (engine, scope, req) =
+                    (self.engine.clone(), self.scope.clone(), request.clone());
+                let replacing = existing.as_ref().map(|r| r.id.clone());
+                let (rule, report) =
+                    db(move || engine.trial_reflex(&scope, replacing.as_ref(), req, &history))
+                        .await
+                        .map_err(fail)?;
+                let summary = describe_trial(&rule, &report);
+                if input.action == Action::Trial {
+                    return Ok(format!("只试跑，没有存。\n{summary}"));
+                }
+                if !report.blocked.is_empty() && !input.confirm {
+                    return Err(ToolError(format!(
+                        "先没存：{summary}\n确认这些调用都该拦，再带 confirm=true 重来；有误拦就先把 pattern 或 inputs 改准。"
+                    )));
+                }
+                let (engine, by) = (self.engine.clone(), self.bot.name.clone());
+                let saved = match existing {
+                    Some(old) => {
+                        db(move || engine.update_reflex_by(Some(&by), &old.id, request)).await
+                    }
+                    None => db(move || engine.create_reflex_by(Some(&by), request)).await,
+                }
+                .map_err(fail)?;
+                let verb = if input.action == Action::Update {
+                    "改好了"
+                } else {
+                    "建好了"
+                };
+                Ok(format!(
+                    "{verb}规则「{}」（id: {}）。\n{summary}",
+                    saved.name, saved.id
+                ))
+            }
+        }
+    }
+}
+
+fn fail(error: EngineError) -> ToolError {
+    ToolError(error.to_string())
+}
+
+impl ReflexTool {
+    fn list(&self, all: &[Reflex]) -> String {
+        let mine: Vec<&Reflex> = all
+            .iter()
+            .filter(|r| {
+                r.bot_id.as_ref().is_none_or(|b| *b == self.bot.id)
+                    && r.room_id
+                        .as_ref()
+                        .is_none_or(|room| *room == self.scope.room_id)
+            })
+            .collect();
+        if mine.is_empty() {
+            return "现在没有管得到你的规则。".into();
+        }
+        let name = |id: &ReflexId| {
+            all.iter()
+                .find(|r| r.id == *id)
+                .map_or(id.to_string(), |r| format!("「{}」", r.name))
+        };
+        let mut out = String::from("管得到你的规则：\n");
+        for r in mine {
+            let applies = match (&r.bot_id, &r.room_id) {
+                (Some(_), _) => "只管你",
+                (None, Some(_)) => "这个房间",
+                (None, None) => "全团队",
+            };
+            out.push_str(&format!(
+                "- {} 「{}」 {} · {} · {}{}\n",
+                r.id,
+                r.name,
+                r.kind.as_str(),
+                applies,
+                r.lifespan.as_str(),
+                if r.enabled { "" } else { " · 停用" }
+            ));
+            let mut what = vec![];
+            if let Some(event) = r.event {
+                what.push(format!("听 {}", event.as_str()));
+            }
+            if let Some(tool) = &r.tool {
+                what.push(format!("工具 {tool}"));
+            }
+            if let Some(pattern) = &r.pattern {
+                what.push(format!("正则 {pattern}"));
+            }
+            if !r.inputs.is_empty() {
+                let inputs: Vec<String> = r.inputs.iter().map(name).collect();
+                what.push(format!("{} {}", r.op.as_str(), inputs.join("、")));
+            }
+            if !r.inhibitors.is_empty() {
+                let inhibitors: Vec<String> = r.inhibitors.iter().map(name).collect();
+                what.push(format!("抑制 {}", inhibitors.join("、")));
+            }
+            if !r.message.is_empty() {
+                what.push(format!("说「{}」", r.message));
+            }
+            out.push_str(&format!("  {}\n", what.join("；")));
+        }
+        out
+    }
+
+    /// 要改、要删的那条：主 Bot 什么都能动，别的 Bot 只能动只管它自己的。
+    fn own<'a>(&self, all: &'a [Reflex], id: Option<&str>) -> Result<&'a Reflex, ToolError> {
+        let id = id.ok_or_else(|| ToolError("要给规则的 id 或名字".into()))?;
+        let rule = find(all, id)?;
+        if !self.bot.is_master && rule.bot_id.as_ref() != Some(&self.bot.id) {
+            return Err(ToolError(format!(
+                "规则「{}」不只管你，只有主 Bot 能改；可以告诉主 Bot 或用户。",
+                rule.name
+            )));
+        }
+        Ok(rule)
+    }
+
+    fn request(
+        &self,
+        all: &[Reflex],
+        existing: Option<&Reflex>,
+        input: &ReflexInput,
+    ) -> Result<SaveReflexRequest, ToolError> {
+        let refs = |ids: &Option<Vec<String>>| -> Result<Option<Vec<ReflexId>>, ToolError> {
+            ids.as_ref()
+                .map(|ids| {
+                    ids.iter()
+                        .map(|id| find(all, id).map(|r| r.id.clone()))
+                        .collect()
+                })
+                .transpose()
+        };
+        let (bot_id, room_id) = match input.applies_to {
+            None => match existing {
+                Some(old) => (old.bot_id.clone(), old.room_id.clone()),
+                None => (Some(self.bot.id.clone()), None),
+            },
+            Some(AppliesTo::Me) => (Some(self.bot.id.clone()), None),
+            Some(_) if !self.bot.is_master => {
+                return Err(ToolError(
+                    "只有主 Bot 能建管别的 Bot 的规则；applies_to 用 me。".into(),
+                ))
+            }
+            Some(AppliesTo::Room) => (None, Some(self.scope.room_id.clone())),
+            Some(AppliesTo::Team) => (None, None),
+        };
+        let inputs = refs(&input.inputs)?;
+        let inhibitors = refs(&input.inhibitors)?;
+        let pick = |new: &Option<String>, old: Option<&Option<String>>| {
+            new.clone().or_else(|| old.cloned().flatten())
+        };
+        let request = match existing {
+            None => SaveReflexRequest {
+                name: input.name.clone().unwrap_or_default(),
+                kind: input
+                    .kind
+                    .ok_or_else(|| ToolError("要说明是 sensor、logic 还是 guard".into()))?,
+                bot_id,
+                room_id,
+                event: input.event,
+                tool: input.tool.clone(),
+                pattern: input.pattern.clone(),
+                op: input.op,
+                inputs,
+                inhibitors,
+                message: input.message.clone(),
+                lifespan: input.lifespan,
+                enabled: input.enabled,
+            },
+            Some(old) => SaveReflexRequest {
+                name: input.name.clone().unwrap_or_else(|| old.name.clone()),
+                kind: input.kind.unwrap_or(old.kind),
+                bot_id,
+                room_id,
+                event: input.event.or(old.event),
+                tool: pick(&input.tool, Some(&old.tool)),
+                pattern: pick(&input.pattern, Some(&old.pattern)),
+                op: Some(input.op.unwrap_or(old.op)),
+                inputs: Some(inputs.unwrap_or_else(|| old.inputs.clone())),
+                inhibitors: Some(inhibitors.unwrap_or_else(|| old.inhibitors.clone())),
+                message: Some(input.message.clone().unwrap_or_else(|| old.message.clone())),
+                lifespan: Some(input.lifespan.unwrap_or(old.lifespan)),
+                enabled: Some(input.enabled.unwrap_or(old.enabled)),
+            },
+        };
+        Ok(request)
+    }
+
+    async fn history(&self) -> Vec<ReflexReplay> {
+        let path = self.transcript.clone();
+        let entries = tokio::task::spawn_blocking(move || Transcript::read_entries(&path))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+        match entries {
+            Ok(entries) => {
+                let start = entries.len().saturating_sub(TRIAL_ENTRIES);
+                replay(&entries[start..])
+            }
+            Err(error) => {
+                tracing::warn!("读不到会话记录，试跑没有历史可用：{error}");
+                vec![]
+            }
+        }
+    }
+}
+
+fn find<'a>(all: &'a [Reflex], key: &str) -> Result<&'a Reflex, ToolError> {
+    let key = key.trim();
+    if let Some(rule) = all.iter().find(|r| r.id.as_str() == key) {
+        return Ok(rule);
+    }
+    let named: Vec<&Reflex> = all.iter().filter(|r| r.name == key).collect();
+    match named.as_slice() {
+        [rule] => Ok(rule),
+        [] => Err(ToolError(format!("没有规则「{key}」，先用 list 看看"))),
+        _ => Err(ToolError(format!("叫「{key}」的规则不止一条，用 id"))),
+    }
+}
+
+/// 会话记录换成按先后发生的事，和规则平时听到的一样：人说的原话、最后的回复、工具参数和结果，
+/// 人新说一句之前算上一轮结束。
+fn replay(entries: &[Entry]) -> Vec<ReflexReplay> {
+    let mut tools: HashMap<&str, &str> = HashMap::new();
+    let mut out = vec![];
+    let mut answered = false;
+    for entry in entries {
+        match &entry.body {
+            EntryBody::User { content, .. } => {
+                if answered {
+                    out.push(ReflexReplay::TurnEnd);
+                    answered = false;
+                }
+                out.push(ReflexReplay::User(spoken(content).to_string()));
+            }
+            EntryBody::Assistant {
+                content,
+                tool_calls,
+                ..
+            } => {
+                answered = true;
+                if tool_calls.is_empty() && !content.trim().is_empty() {
+                    out.push(ReflexReplay::Model(content.clone()));
+                }
+                for call in tool_calls {
+                    tools.insert(&call.id, &call.name);
+                    let input = serde_json::from_str::<Value>(&call.arguments)
+                        .map_or_else(|_| call.arguments.clone(), |v| input_text(&v));
+                    out.push(ReflexReplay::ToolCall {
+                        tool: call.name.clone(),
+                        input,
+                    });
+                }
+            }
+            EntryBody::ToolResult {
+                tool_call_id,
+                content,
+                ..
+            } => out.push(ReflexReplay::ToolResult {
+                tool: tools.get(tool_call_id.as_str()).unwrap_or(&"").to_string(),
+                output: content.clone(),
+            }),
+            EntryBody::Summary { .. } => {}
+        }
+    }
+    out
+}
+
+fn describe_trial(rule: &Reflex, report: &TrialReport) -> String {
+    if report.out_of_scope {
+        return "试跑：这条规则管不到你在这里的对话，没法拿你的记录试。".into();
+    }
+    if report.events == 0 {
+        return "试跑：你在这里还没有对话和工具记录可以重放。".into();
+    }
+    let examples = |items: &[String]| {
+        items
+            .iter()
+            .take(TRIAL_EXAMPLES)
+            .map(|item| format!("\n  · {item}"))
+            .collect::<String>()
+    };
+    let mut out = format!("试跑：拿你在这里最近的 {} 件事重放了一遍。", report.events);
+    match rule.kind {
+        ReflexKind::Guard => {
+            out.push_str(&format!(
+                "会拦下 {} 次，放行 {} 次。",
+                report.blocked.len(),
+                report.passed
+            ));
+            out.push_str(&examples(&report.blocked));
+        }
+        _ => {
+            out.push_str(&format!("会提醒 {} 次。", report.fired.len()));
+            out.push_str(&examples(&report.fired));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(body: EntryBody) -> Entry {
+        Entry {
+            uuid: "u".into(),
+            parent_uuid: None,
+            ts: 0,
+            body,
+        }
+    }
+
+    #[tokio::test]
+    async fn other_bots_only_manage_rules_about_themselves() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(
+            Engine::new(sa_store::Store::open(&dir.path().join("s.db")).unwrap()).unwrap(),
+        );
+        engine.ensure_defaults().unwrap();
+        let room = engine.list_rooms().unwrap().pop().unwrap().id;
+        let mut bot = engine.list_bots().unwrap().remove(0);
+        bot.is_master = false;
+        let master_rule = engine
+            .create_reflex(SaveReflexRequest {
+                name: "全队".into(),
+                kind: ReflexKind::Guard,
+                bot_id: None,
+                room_id: None,
+                event: None,
+                tool: Some("shell".into()),
+                pattern: None,
+                op: None,
+                inputs: None,
+                inhibitors: None,
+                message: Some("先问".into()),
+                lifespan: None,
+                enabled: None,
+            })
+            .unwrap();
+        let tool = ReflexTool {
+            engine: engine.clone(),
+            scope: ReflexScope {
+                room_id: room,
+                bot_id: bot.id.clone(),
+                session: "s".into(),
+            },
+            bot,
+            transcript: dir.path().join("none.jsonl"),
+        };
+        let ctx = ToolCtx::new(sa_tools::Fence::new(dir.path(), &[]).unwrap());
+        let team =
+            json!({"action":"create","name":"x","kind":"guard","tool":"read","applies_to":"team"});
+        assert!(tool
+            .call(team, &ctx)
+            .await
+            .unwrap_err()
+            .0
+            .contains("只有主 Bot"));
+        let edit = json!({"action":"delete","id": master_rule.id.as_str()});
+        assert!(tool
+            .call(edit, &ctx)
+            .await
+            .unwrap_err()
+            .0
+            .contains("只有主 Bot 能改"));
+        let mine =
+            json!({"action":"create","name":"我的","kind":"guard","tool":"read","message":"先想"});
+        let saved = tool.call(mine, &ctx).await.unwrap();
+        assert!(saved.contains("还没有对话和工具记录"), "{saved}");
+        let rule = engine
+            .list_reflexes()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "我的")
+            .unwrap();
+        assert_eq!(rule.bot_id.as_ref(), Some(&tool.bot.id));
+        assert_eq!(engine.list_reflexes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn history_replays_in_the_order_rules_would_hear_it() {
+        let call = sa_llm::ToolCall {
+            id: "c1".into(),
+            name: "shell".into(),
+            arguments: r#"{"command":"git push"}"#.into(),
+        };
+        let entries = vec![
+            entry(EntryBody::User {
+                content: "【用户】推上去".into(),
+                message_id: None,
+                message_seq: None,
+            }),
+            entry(EntryBody::Assistant {
+                content: "我先推".into(),
+                reasoning: None,
+                tool_calls: vec![call],
+            }),
+            entry(EntryBody::ToolResult {
+                tool_call_id: "c1".into(),
+                content: "rejected".into(),
+                is_error: true,
+            }),
+            entry(EntryBody::Assistant {
+                content: "推送被拒了".into(),
+                reasoning: None,
+                tool_calls: vec![],
+            }),
+            entry(EntryBody::User {
+                content: "再试".into(),
+                message_id: None,
+                message_seq: None,
+            }),
+        ];
+        assert_eq!(
+            replay(&entries),
+            vec![
+                ReflexReplay::User("推上去".into()),
+                ReflexReplay::ToolCall {
+                    tool: "shell".into(),
+                    input: r#"{"command":"git push"}"#.into(),
+                },
+                ReflexReplay::ToolResult {
+                    tool: "shell".into(),
+                    output: "rejected".into(),
+                },
+                ReflexReplay::Model("推送被拒了".into()),
+                ReflexReplay::TurnEnd,
+                ReflexReplay::User("再试".into()),
+            ]
+        );
+    }
 
     #[test]
     fn rules_hear_what_was_said_not_who_said_it() {
