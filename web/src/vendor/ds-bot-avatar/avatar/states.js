@@ -22,7 +22,7 @@ export const STATES = {
   idle: {
     face: 'neutral',
     pose: {},
-    idle: { bag: { glance: 4, lookAround: 2, checkIn: 2, sway: 2, breathe: 2, stretch: 1, hop: 1, peek: 1, twirl: 0.5 }, gap: [3.5, 9] },
+    idle: { bag: { glance: 3, lookAround: 2, breathe: 2, sway: 1.5, yawn: 1, wiggle: 1.5, doubleTake: 1.5, nod: 1, tiptoe: 1, stretch: 1 }, gap: [3.5, 9] },
     blink: [2.4, 6.4],
   },
   thinking: {
@@ -97,7 +97,7 @@ export const STATES = {
   done: {
     face: 'happy',
     pose: {},
-    enter: { celebrate: 1, nodHappy: 2, hopHappy: 2 },
+    enter: { nodHappy: 2, hopHappy: 2 },
     compactEnter: { nodHappy: 1, hopHappy: 1 },
     next: 'idle',
     hold: 1.6,

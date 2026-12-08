@@ -1,28 +1,28 @@
 import type { PresenceState } from "./presence";
 import type { Bot } from "./types";
 
-/** DS Bot 角色（见 vendor/ds-bot-avatar），三分之四侧面的立体小模型。 */
+/** Myriad 自己的立体角色（模型见 vendor/ds-bot-avatar/avatar/models.js），三分之四侧面。 */
 export type MascotShapeId =
-  | "whale"
-  | "star"
-  | "moon"
-  | "cloud"
-  | "spark"
-  | "bear"
-  | "puppy"
-  | "kitty"
-  | "bunny"
-  | "octopus"
-  | "sprout"
-  | "bloom"
-  | "acorn"
-  | "squircle"
-  | "gumdrop"
-  | "peanut"
-  | "saucer"
-  | "beacon"
-  | "pebbles"
-  | "plus";
+  | "chick"
+  | "penguin"
+  | "fox"
+  | "frog"
+  | "hamster"
+  | "owl"
+  | "ghost"
+  | "jelly"
+  | "mushroom"
+  | "dumpling"
+  | "pudding"
+  | "slime"
+  | "seal"
+  | "snail"
+  | "rocket"
+  | "cactus"
+  | "duck"
+  | "tv"
+  | "planet"
+  | "dino";
 
 export type MascotColorId =
   | "black"
@@ -69,26 +69,26 @@ export interface MascotColorDef {
 
 
 export const MASCOT_SHAPES: readonly MascotShapeDef[] = [
-  { id: "whale", label: "鲸鱼" },
-  { id: "star", label: "星星" },
-  { id: "moon", label: "月牙" },
-  { id: "cloud", label: "云朵" },
-  { id: "spark", label: "火苗" },
-  { id: "bear", label: "小熊" },
-  { id: "puppy", label: "小狗" },
-  { id: "kitty", label: "小猫" },
-  { id: "bunny", label: "兔子" },
-  { id: "octopus", label: "章鱼" },
-  { id: "sprout", label: "嫩芽" },
-  { id: "bloom", label: "花朵" },
-  { id: "acorn", label: "橡果" },
-  { id: "squircle", label: "方糖" },
-  { id: "gumdrop", label: "软糖" },
-  { id: "peanut", label: "花生" },
-  { id: "saucer", label: "飞碟" },
-  { id: "beacon", label: "灯塔" },
-  { id: "pebbles", label: "石子" },
-  { id: "plus", label: "十字" },
+  { id: "chick", label: "小鸡" },
+  { id: "penguin", label: "企鹅" },
+  { id: "fox", label: "狐狸" },
+  { id: "frog", label: "青蛙" },
+  { id: "hamster", label: "仓鼠" },
+  { id: "owl", label: "猫头鹰" },
+  { id: "ghost", label: "幽灵" },
+  { id: "jelly", label: "水母" },
+  { id: "mushroom", label: "蘑菇" },
+  { id: "dumpling", label: "饺子" },
+  { id: "pudding", label: "布丁" },
+  { id: "slime", label: "史莱姆" },
+  { id: "seal", label: "海豹" },
+  { id: "snail", label: "蜗牛" },
+  { id: "rocket", label: "火箭" },
+  { id: "cactus", label: "仙人掌" },
+  { id: "duck", label: "小鸭" },
+  { id: "tv", label: "电视" },
+  { id: "planet", label: "星球" },
+  { id: "dino", label: "恐龙" },
 ];
 
 export const MASCOT_COLORS: readonly MascotColorDef[] = [
@@ -195,28 +195,59 @@ export const MASCOT_COLORS: readonly MascotColorDef[] = [
 
 /** 以前存过的造型名，换成现在最接近的一个。 */
 const LEGACY_SHAPES: Record<string, MascotShapeId> = {
-  blob: "gumdrop",
-  pebble: "pebbles",
-  tablet: "peanut",
-  wedge: "spark",
-  hex: "bloom",
-  teardrop: "spark",
-  orb: "gumdrop",
-  capsule: "peanut",
-  prism: "spark",
-  shield: "bloom",
+  // 最早的 8 款，顺序与 DEFAULT_SHAPES 一一对应
+  blob: "slime",
+  pebble: "dumpling",
+  squircle: "tv",
+  tablet: "pudding",
+  wedge: "rocket",
+  hex: "hamster",
+  cloud: "ghost",
+  teardrop: "jelly",
+  orb: "slime",
+  capsule: "pudding",
+  star: "rocket",
+  prism: "rocket",
+  sprout: "jelly",
+  cat: "ghost",
+  shield: "hamster",
   // Grok Bot 角色引擎用过的造型名
-  circle: "gumdrop",
-  diamond: "star",
-  sparkle: "star",
-  flower: "bloom",
-  drop: "spark",
-  pill: "peanut",
-  triangle: "spark",
-  pentagon: "bloom",
-  gear: "bloom",
-  hexagon: "bloom",
-  cat: "kitty",
+  circle: "slime",
+  diamond: "tv",
+  sparkle: "rocket",
+  clover: "ghost",
+  flower: "ghost",
+  drop: "jelly",
+  pill: "pudding",
+  triangle: "rocket",
+  pentagon: "hamster",
+  gear: "hamster",
+  hexagon: "hamster",
+  // 预览版用过的造型名
+  bird: "chick",
+  moon: "planet",
+  bear: "hamster",
+  bunny: "hamster",
+  octopus: "jelly",
+  orange: "pudding",
+  acorn: "pudding",
+  gourd: "slime",
+  cap: "mushroom",
+  robot: "tv",
+  plus: "cactus",
+  fish: "seal",
+  gem: "rocket",
+  heart: "slime",
+  whale: "seal",
+  spark: "rocket",
+  puppy: "fox",
+  kitty: "fox",
+  bloom: "owl",
+  gumdrop: "slime",
+  peanut: "pudding",
+  saucer: "planet",
+  beacon: "rocket",
+  pebbles: "dumpling",
 };
 const LEGACY_COLORS: Record<string, MascotColorId> = {
   obsidian: "black",
@@ -248,10 +279,9 @@ export function hashSeed(seed: string): number {
   return h >>> 0;
 }
 
-/** 没存造型的 Bot 从这些里按 id 挑一个；鲸鱼留给用户自己选。 */
+/** 没存造型的 Bot 按 id 挑一个；和最早 8 款一一对应，老 Bot 换成对应的新角色。 */
 const DEFAULT_SHAPES: readonly MascotShapeId[] = [
-  "star", "moon", "cloud", "octopus", "spark", "bear", "puppy", "sprout",
-  "bloom", "squircle", "gumdrop", "peanut", "bunny", "kitty", "acorn",
+  "slime", "dumpling", "tv", "pudding", "rocket", "hamster", "ghost", "jelly",
 ];
 
 export function resolveMascotShape(

@@ -42,7 +42,6 @@ const ACCENT_RUN = 600
 // A dozing mark's z drifts a few times, then holds still mid-air.
 const Z_RUN = 8
 const SWAP_CLOSE = 0.075
-const POKE_WINDOW = 1.6
 // A sleeping mark peeks after SNEAK_FIRST seconds [min, max], then less and less often:
 // each wait is SNEAK_DEEPER times the last, so it sleeps deeper the longer nobody comes.
 const SNEAK_FIRST = [7, 14]
@@ -70,7 +69,6 @@ export class Avatar {
     this.override = { face: null, faceUntil: 0, pose: null }
     this.gazeTarget = null
     this.petting = null
-    this.pokes = { count: 0, last: -Infinity }
     this.saccade = { gx: 0, gy: 0, until: 0, next: 0 }
     this.dozing = false
     this.resting = false
@@ -195,17 +193,11 @@ export class Avatar {
     this.retarget()
   }
 
-  // A click: each quick poke goes one step further, from a bounce to a dizzy spell.
+  // A click: one bounce and a smile, every time; a bounce in the air is not restarted.
   poke() {
     if (this.still || this.tier === 'quiet') return
-    if (this.clips.some(play => play.commit && !play.blink && play.name.startsWith('poke'))) return
-    const quick = this.time - this.pokes.last < POKE_WINDOW
-    this.pokes.count = quick ? this.pokes.count + 1 : 1
-    this.pokes.last = this.time
-    if (this.calm) { this.play('pokeBounce'); return }
-    const step = ['pokeBounce', 'pokeSpin', 'pokeSpin2'][this.pokes.count - 1]
-    if (step) this.play(step)
-    else { this.play('dizzy'); this.pokes.count = 0 }
+    if (this.clips.some(play => play.name === 'pokeBounce')) return
+    this.play('pokeBounce')
   }
 
   // ---- Running.

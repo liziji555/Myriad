@@ -30,6 +30,7 @@ export function DsMark({
   interactive: boolean;
 }) {
   const ref = useRef<LiveHost>(null);
+  const playful = interactive && state !== "sleeping";
   const maskId = useMemo(() => `sa-ds-${++serial}`, []);
   const dsState = DS_STATES[state] ?? state;
   const ink = (dark && color.darkStops ? color.darkStops : color.stops)[1];
@@ -76,11 +77,11 @@ export function DsMark({
     <span
       ref={ref}
       className="sa-dsmark"
-      data-poke={interactive ? "" : undefined}
+      data-poke={playful ? "" : undefined}
       style={{ [`--bt-ink-${color.id}`]: ink } as CSSProperties}
-      onPointerEnter={interactive ? (e) => pet(true, e.clientX) : undefined}
-      onPointerLeave={interactive ? () => pet(false) : undefined}
-      onClick={interactive ? () => ref.current?.__btLive?.act((engine) => engine.poke()) : undefined}
+      onPointerEnter={playful ? (e) => pet(true, e.clientX) : undefined}
+      onPointerLeave={playful ? () => pet(false) : undefined}
+      onClick={playful ? () => ref.current?.__btLive?.act((engine) => engine.poke()) : undefined}
     >
       <svg viewBox="0 0 100 100" aria-hidden="true" dangerouslySetInnerHTML={{ __html: markup }} />
     </span>

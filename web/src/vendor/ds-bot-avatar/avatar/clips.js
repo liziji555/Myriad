@@ -153,13 +153,6 @@ export const CLIPS = {
       y: [[0, 0], [1.2, -0.4], [2.6, 0]],
     })
   },
-  // A happy little turn all the way around.
-  twirl() {
-    return clip(1.05, {
-      ...hopTracks(9),
-      yaw: [[0, 0], [0.12, -10, 'out'], [0.78, 360, 'inOut'], [1.05, 360, 'linear']],
-    }, { commit: true, face: [[0.16, 'happy'], [0.95, null]] })
-  },
   peek(rng) {
     return mirror(clip(1.9, {
       x: [[0, 0], [0.4, 4], [1.4, 4, 'linear'], [1.9, 0]],
@@ -167,6 +160,50 @@ export const CLIPS = {
       gx: [[0, 0], [0.15, 0.85, 'snap'], [1.4, 0.85, 'linear'], [1.7, 0]],
       pitch: [[0, 0], [0.4, 3], [1.4, 3, 'linear'], [1.9, 0]],
     }), side(rng))
+  },
+
+  // ---- Myriad's own fidgets at rest.
+  // A yawn: eyes droop, the body stretches up and tips back, then a little shake awake.
+  yawn() {
+    return clip(2.1, {
+      sq: [[0, 0], [0.5, -0.1, 'inOut'], [1.2, -0.1, 'linear'], [1.45, 0.05, 'out'], [1.7, 0, 'inOut']],
+      pitch: [[0, 0], [0.5, -9, 'inOut'], [1.2, -9, 'linear'], [1.6, 0, 'inOut']],
+      y: [[0, 0], [0.5, -0.8], [1.2, -0.8, 'linear'], [1.6, 0]],
+      roll: [[0, 0], [1.45, 0, 'linear'], [1.6, 3], [1.75, -3], [1.9, 1.5], [2.1, 0]],
+    }, { face: [[0.3, 'sleepy'], [1.3, 'wide'], [1.75, null]], blink: [1.95] })
+  },
+  // A happy shimmy from side to side.
+  wiggle(rng) {
+    return mirror(clip(1.3, {
+      roll: [[0, 0], [0.18, 5, 'out'], [0.42, -5, 'inOut'], [0.66, 4, 'inOut'], [0.9, -2.5, 'inOut'], [1.3, 0, 'inOut']],
+      x: [[0, 0], [0.18, 0.9, 'out'], [0.42, -0.9, 'inOut'], [0.66, 0.6, 'inOut'], [1.3, 0, 'inOut']],
+      sq: [[0, 0], [0.18, 0.03], [0.42, 0.03], [0.66, 0.02], [1.3, 0]],
+    }, { face: [[0.12, 'content'], [1.15, null]] }), side(rng))
+  },
+  // Looks away, looks back, then snaps back again as if it just noticed something.
+  doubleTake(rng) {
+    return mirror(clip(1.9, {
+      gx: [[0, 0], [0.1, 0.7, 'snap'], [0.55, 0.7, 'linear'], [0.75, 0, 'inOut'], [0.95, 0, 'linear'], [1.02, 0.85, 'snap'], [1.5, 0.85, 'linear'], [1.9, 0, 'inOut']],
+      yaw: [[0, 0], [0.4, 2.5, 'inOut'], [0.75, 0, 'inOut'], [1.05, 5, 'out'], [1.5, 5, 'linear'], [1.9, 0, 'inOut']],
+      y: [[0, 0], [0.95, 0, 'linear'], [1.05, -1, 'out'], [1.4, 0, 'inOut']],
+    }, { face: [[1.0, 'surprised'], [1.5, null]], blink: [0.8] }), side(rng))
+  },
+  // Two small nods, pleased with itself.
+  nod() {
+    return clip(1.1, {
+      pitch: [[0, 0], [0.2, 7, 'out'], [0.4, -1], [0.6, 5, 'out'], [0.85, 0, 'inOut']],
+      y: [[0, 0], [0.2, 0.8, 'out'], [0.4, 0], [0.6, 0.6, 'out'], [0.85, 0]],
+    }, { face: [[0.1, 'content'], [0.95, null]] })
+  },
+  // Rises on tiptoe to look over something, then settles.
+  tiptoe(rng) {
+    const s = side(rng)
+    return clip(1.8, {
+      y: [[0, 0], [0.35, -1.8, 'out'], [1.3, -1.8, 'linear'], [1.6, 0.3, 'in'], [1.8, 0]],
+      sq: [[0, 0], [0.12, 0.06, 'out'], [0.35, -0.07, 'out'], [1.3, -0.07, 'linear'], [1.6, 0.08, 'out'], [1.8, 0, 'inOut']],
+      gy: [[0, 0], [0.3, -0.55, 'snap'], [1.3, -0.55, 'linear'], [1.6, 0, 'inOut']],
+      gx: [[0, 0], [0.5, 0.3 * s], [0.9, -0.3 * s], [1.3, 0, 'inOut']],
+    }, { face: [[0.3, 'curious'], [1.4, null]] })
   },
 
   // ---- Thinking: the head tips slowly to one side and stays there a while, then to the
@@ -343,12 +380,6 @@ export const CLIPS = {
   },
 
   // ---- Done: a small celebration, not the same one every time.
-  celebrate() {
-    return clip(1.15, {
-      ...hopTracks(14),
-      yaw: [[0, 0], [0.1, -12, 'out'], [0.62, 360, 'inOut'], [1.15, 360, 'linear']],
-    }, { commit: true, face: [[0.14, 'happy']], accent: 'sparkle' })
-  },
   nodHappy() {
     return clip(0.82, {
       pitch: [[0, 0], [0.18, 9, 'out'], [0.38, -2], [0.54, 6, 'out'], [0.78, 0]],
@@ -383,29 +414,9 @@ export const CLIPS = {
   },
 
   // ---- Answers to the pointer.
-  // A poke: one bounce, then a spin, then two, then it gets dizzy.
+  // A poke: one bounce and a smile, every time.
   pokeBounce(rng) {
     return clip(0.7, { ...hopTracks(jitter(rng, 8, 0.1), 0.7 / HOP), pupil: [[0, 0], [0.12, 0.1, 'out'], [0.5, 0], [0.7, 0]] }, { face: [[0.06, 'happy'], [0.62, null]] })
-  },
-  pokeSpin() {
-    return clip(0.9, {
-      ...hopTracks(8),
-      yaw: [[0, 0], [0.08, -10, 'out'], [0.62, 360, 'inOut'], [0.9, 360, 'linear']],
-    }, { commit: true, face: [[0.1, 'happy'], [0.82, null]], accent: 'confetti' })
-  },
-  pokeSpin2() {
-    return clip(1.25, {
-      ...hopTracks(12),
-      yaw: [[0, 0], [0.1, -14, 'out'], [0.95, 720, 'inOut'], [1.25, 720, 'linear']],
-    }, { commit: true, face: [[0.1, 'happy'], [1.15, null]], accent: 'confetti' })
-  },
-  dizzy() {
-    return clip(1.9, {
-      roll: [[0, 0], [0.2, 12], [0.45, -10], [0.7, 8], [0.95, -6], [1.2, 4], [1.45, -2], [1.7, 0]],
-      yaw: [[0, 0], [0.3, -5], [0.6, 4], [0.9, -3], [1.2, 2], [1.6, 0]],
-      x: [[0, 0], [0.25, 2], [0.55, -2], [0.85, 1.5], [1.15, -1], [1.5, 0]],
-      y: [[0, 0], [0.4, 1], [1.9, 0]],
-    }, { commit: true, face: [[0, 'dizzy'], [1.65, null]], blink: [1.66] })
   },
   // Petting: leans into the pointer and purrs.
   nuzzle(rng) {

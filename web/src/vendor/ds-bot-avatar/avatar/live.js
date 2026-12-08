@@ -44,13 +44,15 @@ let themeEpoch = 0
 let pointer = null
 let aimed = true
 let followers = 0
+// Myriad: a Bot at rest never nods off; asleep means the Bot is turned off.
+const DOZES = false
 
 // Motion settings come from the page: `data-bt-motion` (quiet, normal, lively) and the
 // interface motion level, or the system's reduced-motion request (effects.js).
 export function motionSettings() {
   const tier = typeof document === 'undefined' ? undefined : document.body?.dataset?.btMotion
   return {
-    tier: tier === 'quiet' || tier === 'lively' ? tier : 'normal',
+    tier: tier === 'quiet' || tier === 'normal' ? tier : 'lively',
     effects: reducedMotion() ? 'off' : reducedEffects() ? 'reduced' : 'full',
   }
 }
@@ -164,7 +166,7 @@ function checkRest() {
     }
     if (woke) kick()
   }
-  if (!dozing && idle >= DOZE_MS) {
+  if (DOZES && !dozing && idle >= DOZE_MS) {
     dozing = true
     let woke = false
     for (const mark of marks) {

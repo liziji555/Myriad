@@ -3,5 +3,14 @@ Copyright DS Bot contributors
 Source: https://github.com/Fei-Craft/DS-Bot (ds-bot/src/client, commit 75ad7f7bd45573c1ed2c9b58dcd41f790c9eb104)
 Licensed under the Apache License, Version 2.0 (see LICENSE in this directory).
 
-Copied unchanged: characters.js, inks.js, effects.js, lru.js, motion-rest.js, avatar/*.js.
+Copied unchanged: inks.js, effects.js, lru.js, motion-rest.js, and avatar/*.js except as listed below.
+Changed for Myriad:
+- avatar/models.js: replaced with Myriad's own characters (DS Bot's models are not used).
+- characters.js: the CHARACTERS table is regenerated from those models by
+  web/scripts/mascot-characters.mjs (adapted from DS Bot's dev/characters.mjs);
+  the shape lists and the Main Bot look are Myriad's.
+- avatar/clips.js, avatar/states.js, avatar/engine.js: a click is always one bounce
+  with a smile (no spins or dizzy spell), no full turns anywhere, and Myriad's own
+  resting fidgets (yawn, wiggle, doubleTake, nod, tiptoe).
+- avatar/live.js: the lively motion level is the default and a Bot at rest never dozes off.
 Added for Myriad: characters.d.ts, avatar/live.d.ts (TypeScript declarations).

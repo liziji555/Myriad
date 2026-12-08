@@ -9,7 +9,6 @@ import {
 import type { PresenceState } from "../api/presence";
 import type { Bot } from "../api/types";
 import { DsMark } from "./DsMark";
-import { TaijiMascot } from "./TaijiMascot";
 import "../styles/mascot.css";
 
 export interface BotMascotProps {
@@ -24,7 +23,7 @@ export interface BotMascotProps {
   size?: number;
   /** 眼睛跟着鼠标看；默认 22px 及以上开启。 */
   gaze?: boolean;
-  /** 鼠标放上去时笑成 ^ ^ 并微微歪头，默认开启。 */
+  /** 摸头会笑、点一下会跳，默认开启；睡着时不响应。 */
   interactive?: boolean;
   /** 是否在右下角显示状态角标或右上角显示主 Bot 金星。 */
   showBadge?: boolean;
@@ -32,8 +31,8 @@ export interface BotMascotProps {
 }
 
 /**
- * Bot 形象：多种造型 × 11 种纯色，带各状态的动作。
- * 眼睛跟着鼠标看，鼠标放上去笑成 ^ ^；其余为各运行状态的动作和表情。
+ * Bot 形象：三分之四侧面的立体小模型（主 Bot 是立体太极），带各状态的动作。
+ * 转头看鼠标，摸头时侧着笑，点一下跳一下并微笑；睡着时不理人。
  */
 export function BotMascot({
   id,
@@ -61,7 +60,7 @@ export function BotMascot({
   };
   const [isDark, setIsDark] = useState(detectDark);
 
-  // 监听主题切换（主 Bot 黑白太极在深色模式下自动切珍珠白，浅色模式下为黑曜石）
+  // 监听主题切换：深色主题下黑色换成白色，太极的白半边换成深色
   useEffect(() => {
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
     const sync = () => setIsDark(detectDark());
@@ -81,14 +80,10 @@ export function BotMascot({
   const colorDef = resolveMascotColor(id, color, isMaster);
   const timing = mascotTimingFor(id);
 
-  const tracking = (gaze ?? size >= 22) && canonicalState !== "sleeping" && !image;
-  useEffect(() => {
-    if (!tracking || !isMaster || image) return;
-    return followPointer(rootRef);
-  }, [tracking, isMaster, image]);
-
-  const happy = interactive && hovered && canonicalState !== "sleeping";
-
+  const awake = canonicalState !== "sleeping";
+  const tracking = (gaze ?? size >= 22) && awake && !image;
+  const happy = interactive && hovered && awake;
+  const playful = interactive && awake;
 
   const style: CSSProperties = {
     "--sa-mascot-size": `${size}px`,
@@ -122,29 +117,23 @@ export function BotMascot({
       data-shape={isMaster && !image ? "taiji" : shapeDef.id}
       data-color={colorDef.id}
       data-happy={happy ? "true" : undefined}
-      onPointerEnter={interactive ? () => setHovered(true) : undefined}
-      onPointerLeave={interactive ? () => setHovered(false) : undefined}
-      onClick={interactive && (isMaster || image) ? () => hop(rootRef.current) : undefined}
+      onPointerEnter={playful ? () => setHovered(true) : undefined}
+      onPointerLeave={playful ? () => setHovered(false) : undefined}
+      onClick={playful && image ? () => hop(rootRef.current) : undefined}
       aria-hidden="true"
     >
       {image ? (
         <img className="sa-mascot-photo" src={image} alt={name} draggable={false} />
-      ) : isMaster ? (
-        <TaijiMascot
-          state={happy ? "done" : canonicalState}
-          dark={isDark}
-          small={size < 40}
-        />
       ) : (
         <DsMark
           seed={id}
-          shape={shapeDef.id}
+          shape={isMaster ? (isDark ? "taijiNight" : "taiji") : shapeDef.id}
           color={colorDef}
           size={size}
           state={canonicalState}
           dark={isDark}
           follow={tracking}
-          interactive={interactive}
+          interactive={playful}
         />
       )}
 
@@ -209,7 +198,7 @@ export function MasterStar({ className }: { className?: string }) {
   );
 }
 
-/** 太极和图片头像被点一下：跳起、压扁再弹回，不转圈。 */
+/** 图片头像被点一下：跳起、压扁再弹回，不转圈。 */
 function hop(el: HTMLElement | null) {
   const body = el?.firstElementChild as HTMLElement | SVGElement | null;
   if (!body?.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
@@ -223,66 +212,4 @@ function hop(el: HTMLElement | null) {
     ],
     { duration: 560, easing: "cubic-bezier(0.3, 0, 0.3, 1)" },
   );
-}
-
-type GazeTarget = { current: HTMLElement | null };
-const gazeTargets = new Set<GazeTarget>();
-let pointer: { x: number; y: number } | null = null;
-let gazeFrame = 0;
-
-function aimEyes() {
-  gazeFrame = 0;
-  for (const target of gazeTargets) {
-    const el = target.current;
-    if (!el) continue;
-    if (!pointer) {
-      el.style.setProperty("--sa-gx", "0");
-      el.style.setProperty("--sa-gy", "0");
-      continue;
-    }
-    const rect = el.getBoundingClientRect();
-    const dx = pointer.x - (rect.left + rect.width / 2);
-    const dy = pointer.y - (rect.top + rect.height / 2);
-    const dist = Math.hypot(dx, dy);
-    // 离得越近眼睛转得越多，远处也会略微朝鼠标看
-    const reach = Math.min(1, dist / Math.max(rect.width * 1.6, 90));
-    const x = dist ? (dx / dist) * reach : 0;
-    const y = dist ? (dy / dist) * reach : 0;
-    el.style.setProperty("--sa-gx", x.toFixed(3));
-    el.style.setProperty("--sa-gy", y.toFixed(3));
-  }
-}
-
-function scheduleAim() {
-  if (!gazeFrame) gazeFrame = window.requestAnimationFrame(aimEyes);
-}
-
-function onPointerMove(event: PointerEvent) {
-  pointer = { x: event.clientX, y: event.clientY };
-  scheduleAim();
-}
-
-function onPointerOut(event: PointerEvent) {
-  if (event.relatedTarget) return;
-  pointer = null;
-  scheduleAim();
-}
-
-/** 所有 Bot 共用一个鼠标监听，每帧统一算一次视线。 */
-function followPointer(target: GazeTarget): () => void {
-  if (gazeTargets.size === 0) {
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
-    document.addEventListener("pointerout", onPointerOut);
-  }
-  gazeTargets.add(target);
-  scheduleAim();
-  return () => {
-    gazeTargets.delete(target);
-    target.current?.style.setProperty("--sa-gx", "0");
-    target.current?.style.setProperty("--sa-gy", "0");
-    if (gazeTargets.size === 0) {
-      window.removeEventListener("pointermove", onPointerMove);
-      document.removeEventListener("pointerout", onPointerOut);
-    }
-  };
 }

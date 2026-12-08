@@ -249,7 +249,7 @@ export function AvatarStudioModal({
               </>
             )}
 
-            {isMaster && <p className="sa-links-hint">主 Bot 固定是黑白太极，可以上传图片替换。</p>}
+            {isMaster && <p className="sa-links-hint">主 Bot 固定是立体太极，可以上传图片替换。</p>}
           </>
         ) : (
           <div className="sa-upload-drop">
