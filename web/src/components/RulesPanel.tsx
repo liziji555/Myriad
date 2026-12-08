@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { auditTime } from "../api/audit";
 import { api } from "../api/client";
-import { ruleKind, ruleRows, statChips, toggled, type RuleRow } from "../api/reflexStats";
+import { ruleKind, ruleRows, statChips, type RuleRow } from "../api/reflexStats";
 import type { ReflexId } from "../api/types";
 
 /**
@@ -84,7 +84,7 @@ export function RulesPanel() {
                     type="button"
                     className="sa-button sa-button-quiet"
                     disabled={busy !== null}
-                    onClick={() => void act(rule.id, () => api.updateReflex(rule.id, toggled(rule)))}
+                    onClick={() => void act(rule.id, () => api.setReflexEnabled(rule.id, !rule.enabled))}
                   >
                     {rule.enabled ? "停用" : "重新打开"}
                   </button>

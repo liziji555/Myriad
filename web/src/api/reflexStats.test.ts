@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ruleKind, ruleRows, statChips, toggled } from "./reflexStats";
+import { ruleKind, ruleRows, statChips } from "./reflexStats";
 import type { Reflex, ReflexStats } from "./types";
 
 function rule(id: string, patch: Partial<Reflex> = {}): Reflex {
@@ -62,12 +62,5 @@ describe("reflex stats", () => {
   it("labels observed guards", () => {
     expect(ruleKind(rule("a", { mode: "observe" }))).toBe("拦截·观察中");
     expect(ruleKind(rule("a", { kind: "sensor" }))).toBe("提醒");
-  });
-
-  it("keeps every field when toggling", () => {
-    const body = toggled(rule("a", { enabled: false, room_id: "room_1" }));
-    expect(body.enabled).toBe(true);
-    expect(body).toMatchObject({ room_id: "room_1", pattern: "rm -rf", mode: "enforce", tool: "shell" });
-    expect(body).not.toHaveProperty("bot_id");
   });
 });

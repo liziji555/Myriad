@@ -1,4 +1,4 @@
-import type { Reflex, ReflexStats, SaveReflexRequest } from "./types";
+import type { Reflex, ReflexStats } from "./types";
 
 export interface RuleRow {
   rule: Reflex;
@@ -52,25 +52,4 @@ export function statChips(row: RuleRow): { label: string; value: number }[] {
 export function ruleKind(rule: Reflex): string {
   if (rule.kind === "guard" && rule.mode === "observe") return "拦截·观察中";
   return KIND_LABEL[rule.kind];
-}
-
-/** 整条改写时带上原来的全部字段，只改 `enabled`。 */
-export function toggled(rule: Reflex): SaveReflexRequest {
-  return {
-    name: rule.name,
-    kind: rule.kind,
-    ...(rule.bot_id ? { bot_id: rule.bot_id } : {}),
-    ...(rule.room_id ? { room_id: rule.room_id } : {}),
-    ...(rule.event ? { event: rule.event } : {}),
-    ...(rule.tool ? { tool: rule.tool } : {}),
-    ...(rule.pattern ? { pattern: rule.pattern } : {}),
-    ...(rule.judge ? { judge: rule.judge } : {}),
-    op: rule.op,
-    inputs: rule.inputs,
-    inhibitors: rule.inhibitors,
-    message: rule.message,
-    lifespan: rule.lifespan,
-    enabled: !rule.enabled,
-    mode: rule.mode,
-  };
 }

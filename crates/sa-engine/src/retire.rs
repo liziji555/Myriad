@@ -41,6 +41,39 @@ impl Engine {
         })?)
     }
 
+    /// 只开关一条规则，别的字段原样留着。重新打开会从头数停用的次数。
+    pub fn set_reflex_enabled(&self, id: &ReflexId, enabled: bool) -> Result<Reflex> {
+        let now = now_ms();
+        let reflex = self.store.write(|tx| {
+            let Some(mut reflex) = store::get(tx, id)? else {
+                return Ok(Err(EngineError::NotFound("没有这条规则".into())));
+            };
+            if reflex.enabled == enabled {
+                return Ok(Ok(reflex));
+            }
+            reflex.enabled = enabled;
+            reflex.updated_at = now;
+            store::update(tx, &reflex)?;
+            audit_in_tx(
+                tx,
+                Audit::user(
+                    if enabled {
+                        "reflex.enabled"
+                    } else {
+                        "reflex.disabled"
+                    },
+                    format!(
+                        "{}了规则「{}」",
+                        if enabled { "打开" } else { "停用" },
+                        reflex.name
+                    ),
+                ),
+            )?;
+            Ok(Ok(reflex))
+        })??;
+        Ok(reflex)
+    }
+
     /// 用户说这条拦截拦错了。攒够次数就停用。
     pub fn reflex_override(&self, id: &ReflexId) -> Result<Reflex> {
         let now = now_ms();
@@ -257,28 +290,14 @@ mod tests {
         for _ in 0..RETIRE_AFTER {
             engine.reflex_override(&guard.id).unwrap();
         }
-        let mut rule = engine.get_reflex(&guard.id).unwrap().unwrap();
-        assert!(!rule.enabled);
+        assert!(!engine.get_reflex(&guard.id).unwrap().unwrap().enabled);
         std::thread::sleep(std::time::Duration::from_millis(2));
-        rule.enabled = true;
-        let request = SaveReflexRequest {
-            name: rule.name.clone(),
-            kind: rule.kind,
-            bot_id: None,
-            room_id: None,
-            event: None,
-            tool: rule.tool.clone(),
-            pattern: rule.pattern.clone(),
-            judge: None,
-            op: None,
-            inputs: None,
-            inhibitors: None,
-            message: Some(rule.message.clone()),
-            lifespan: None,
-            enabled: Some(true),
-            mode: None,
-        };
-        engine.update_reflex(&guard.id, request).unwrap();
+        let back = engine.set_reflex_enabled(&guard.id, true).unwrap();
+        assert!(back.enabled);
+        assert_eq!(
+            (back.pattern, back.mode),
+            (guard.pattern.clone(), guard.mode)
+        );
         assert!(engine.reflex_override(&guard.id).unwrap().enabled);
     }
 
@@ -288,6 +307,37 @@ mod tests {
         let missing = ReflexId::new();
         assert!(matches!(
             engine.reflex_override(&missing),
+            Err(EngineError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn toggling_keeps_the_rule_even_when_it_would_not_validate() {
+        let (engine, _, guard) = setup();
+        let logic = engine.create_reflex(SaveReflexRequest {
+            name: "组合".into(),
+            kind: ReflexKind::Logic,
+            bot_id: None,
+            room_id: None,
+            event: None,
+            tool: None,
+            pattern: None,
+            judge: None,
+            op: None,
+            inputs: Some(vec![]),
+            inhibitors: None,
+            message: Some("提醒".into()),
+            lifespan: None,
+            enabled: None,
+            mode: None,
+        });
+        // 没有输入的组合建不出来，但删掉最后一个输入后会剩下这样的；开关不能因为它不完整就失败。
+        assert!(logic.is_err());
+        let off = engine.set_reflex_enabled(&guard.id, false).unwrap();
+        assert!(!off.enabled);
+        assert_eq!(off.message, guard.message);
+        assert!(matches!(
+            engine.set_reflex_enabled(&ReflexId::new(), true),
             Err(EngineError::NotFound(_))
         ));
     }

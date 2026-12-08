@@ -1977,6 +1977,15 @@ async fn reflexes_guard_tools_and_remind_on_results() {
     }
     let not_guard = format!("/api/reflexes/{}/override", sensor.id);
     assert_eq!(status(post(&not_guard, "")).await, StatusCode::BAD_REQUEST);
+    let toggle = format!("/api/reflexes/{}/enabled", guard.id);
+    let back = app
+        .clone()
+        .oneshot(post(&toggle, r#"{"enabled":true}"#))
+        .await
+        .unwrap();
+    let back: Reflex = json(back).await;
+    assert!(back.enabled);
+    assert_eq!(back.pattern.as_deref(), Some("rm -rf"));
 
     let updated = app
         .clone()

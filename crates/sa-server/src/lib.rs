@@ -195,6 +195,10 @@ pub fn router(state: AppState) -> Router {
             post(routes::override_reflex),
         )
         .route(
+            "/reflexes/{reflex_id}/enabled",
+            post(routes::set_reflex_enabled),
+        )
+        .route(
             "/reflexes/{reflex_id}",
             get(routes::get_reflex)
                 .put(routes::update_reflex)

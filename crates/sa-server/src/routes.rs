@@ -238,6 +238,25 @@ pub async fn override_reflex(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct EnabledBody {
+    enabled: bool,
+}
+
+pub async fn set_reflex_enabled(
+    State(state): State<AppState>,
+    Path(reflex_id): Path<ReflexId>,
+    body: Result<Json<EnabledBody>, JsonRejection>,
+) -> Result<Json<Reflex>, AppError> {
+    let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
+    Ok(Json(
+        blocking(&state, move |engine| {
+            engine.set_reflex_enabled(&reflex_id, body.enabled)
+        })
+        .await?,
+    ))
+}
+
 pub async fn get_reflex(
     State(state): State<AppState>,
     Path(reflex_id): Path<ReflexId>,

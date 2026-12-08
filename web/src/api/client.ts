@@ -13,7 +13,6 @@ import type {
   Reflex,
   ReflexId,
   ReflexStats,
-  SaveReflexRequest,
   Bot,
   BotId,
   CreateBotRequest,
@@ -238,9 +237,9 @@ export const api = {
   listReflexes: () => request<Reflex[]>("/api/reflexes"),
   /** 每条规则命中、拦下、放行、失败各多少次。 */
   reflexStats: () => request<ReflexStats[]>("/api/reflexes/stats"),
-  /** 整条改写一条规则。 */
-  updateReflex: (id: ReflexId, body: SaveReflexRequest) =>
-    postJson<Reflex>(`/api/reflexes/${encodeURIComponent(id)}`, body, "PUT"),
+  /** 只开关一条规则，别的字段不动。 */
+  setReflexEnabled: (id: ReflexId, enabled: boolean) =>
+    postJson<Reflex>(`/api/reflexes/${encodeURIComponent(id)}/enabled`, { enabled }),
   /** 告诉程序这条拦截这次拦错了；攒够 3 次自动停用。 */
   overrideReflex: (id: ReflexId) =>
     postJson<Reflex>(`/api/reflexes/${encodeURIComponent(id)}/override`, {}),
