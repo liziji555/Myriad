@@ -1962,6 +1962,21 @@ str_enum!(ReflexMode {
     Observe => "observe",
 });
 
+/// 两篇记忆常被一起读（E7）。`a`/`b` 是 `shared/路径` 或 `bot:<id>/路径`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MemoryLink {
+    pub a: String,
+    pub b: String,
+    /// 一起读过几次（同一对半小时内只算一次）。
+    pub count: u32,
+    /// 按 14 天半衰期衰减后的分量；到 1.5 就推荐。
+    pub weight: f64,
+    #[ts(type = "number")]
+    pub last_at: Millis,
+    pub recommended: bool,
+}
+
 /// 一条规则到现在各种结果各几次（E6）。停用、改写都不清历史。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]

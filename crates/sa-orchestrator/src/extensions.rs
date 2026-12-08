@@ -6,7 +6,7 @@
 //!   工具在每轮开始时动态合并，停用/热重载立即撤销、零残留。
 
 use crate::{Orchestrator, Shared};
-use sa_protocol::{Extensions, SkillInfo};
+use sa_protocol::{Extensions, MemoryLink, SkillInfo};
 use sa_tools::mcp::{McpError, McpServer, McpSpec};
 use sa_tools::{SkillSet, SkillTool, Tool};
 use std::path::PathBuf;
@@ -183,6 +183,25 @@ impl Orchestrator {
     }
 
     /// 现在有哪些技能（内置「我的技能」+ 技能插件）、哪些 MCP 服务（老配置 + 工具插件）。要读磁盘，别在异步线程上直接调。
+    /// 持久记忆之间常一起读的关联。没开记忆目录时是空的。
+    pub fn memory_links(&self) -> Vec<MemoryLink> {
+        let Some(store) = self.shared.memory.lock().unwrap().clone() else {
+            return vec![];
+        };
+        store
+            .links()
+            .into_iter()
+            .map(|l| MemoryLink {
+                a: l.a,
+                b: l.b,
+                count: l.count,
+                weight: l.weight,
+                last_at: l.last_at as _,
+                recommended: l.recommended,
+            })
+            .collect()
+    }
+
     pub fn extensions(&self) -> Extensions {
         let set = self.shared.plugins.load_skills();
         let skills = set.skills.into_iter().map(|skill| SkillInfo {
