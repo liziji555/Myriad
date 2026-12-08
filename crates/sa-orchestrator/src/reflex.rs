@@ -369,7 +369,7 @@ impl Tool for ReflexTool {
                 Ok(format!("删掉了规则「{}」。", rule.name))
             }
             Action::Misfire => {
-                let rule = self.own(&all, input.id.as_deref())?;
+                let rule = self.heard(&all, input.id.as_deref())?;
                 let (engine, scope, id, by) = (
                     self.engine.clone(),
                     self.scope.clone(),
@@ -518,6 +518,21 @@ impl ReflexTool {
                 "规则「{}」不只管你，只有主 Bot 能改；可以告诉主 Bot 或用户。",
                 rule.name
             )));
+        }
+        Ok(rule)
+    }
+
+    /// 要标误拦的那条：管着你的规则都能标，不用是你自己的。
+    fn heard<'a>(&self, all: &'a [Reflex], id: Option<&str>) -> Result<&'a Reflex, ToolError> {
+        let id = id.ok_or_else(|| ToolError("要给规则的 id 或名字".into()))?;
+        let rule = find(all, id)?;
+        let mine = rule.bot_id.as_ref().is_none_or(|b| b == &self.bot.id)
+            && rule
+                .room_id
+                .as_ref()
+                .is_none_or(|r| r == &self.scope.room_id);
+        if !self.bot.is_master && !mine {
+            return Err(ToolError(format!("规则「{}」不管你。", rule.name)));
         }
         Ok(rule)
     }
@@ -807,6 +822,9 @@ mod tests {
             .unwrap_err()
             .0
             .contains("只有主 Bot 能改"));
+        // 改不了全队的规则，但它管着自己，拦错了照样能标。
+        let report = json!({"action":"misfire","id": master_rule.id.as_str()});
+        assert!(tool.call(report, &ctx).await.unwrap().contains("拦错了"));
         let mine =
             json!({"action":"create","name":"我的","kind":"guard","tool":"read","message":"先想"});
         let saved = tool.call(mine, &ctx).await.unwrap();
