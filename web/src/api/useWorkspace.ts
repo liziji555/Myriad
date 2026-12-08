@@ -156,6 +156,13 @@ function applyChatEvent(chat: ChatState, event: Event): ChatState {
       return setActivity(chat, event.payload as RoomActivity);
     case "queue.updated":
       return setQueue(chat, event.payload as RoomQueue);
+    case "room.deleted": {
+      const gone = event.payload as { id: RoomId };
+      if (!chat.rooms[gone.id]) return chat;
+      const rooms = { ...chat.rooms };
+      delete rooms[gone.id];
+      return { ...chat, rooms };
+    }
     default:
       return chat;
   }
@@ -170,6 +177,21 @@ function applyTaskEvent(board: TaskBoard, event: Event): TaskBoard {
       return upsertRun(board, event.payload as Run);
     case "plan.updated":
       return upsertPlanRevision(board, event.payload as PlanRevision);
+    case "room.deleted": {
+      const gone = event.payload as { id: RoomId };
+      const removed = board.rooms[gone.id];
+      if (!removed) return board;
+      const rooms = { ...board.rooms };
+      delete rooms[gone.id];
+      const removedIds = new Set(removed.map((t) => t.id));
+      const runs = Object.fromEntries(
+        Object.entries(board.runs).filter(([, run]) => !removedIds.has(run.task_id)),
+      );
+      const plans = Object.fromEntries(
+        Object.entries(board.plans).filter(([taskId]) => !removedIds.has(taskId)),
+      );
+      return { ...board, rooms, runs, plans };
+    }
     default:
       return board;
   }
@@ -360,7 +382,16 @@ export function useWorkspace(): WorkspaceView {
       updateRoom: async (roomId, body) => apply("room.updated", await api.updateRoom(roomId, body)),
       deleteRoom: async (roomId) => {
         await api.deleteRoom(roomId);
-        apply("room.deleted", { id: roomId });
+        const ev: Event = {
+          seq: 0,
+          room_id: null,
+          kind: "room.deleted",
+          payload: { id: roomId },
+          created_at: 0,
+        };
+        setChat((current) => applyChatEvent(current, ev));
+        setBoard((current) => applyTaskEvent(current, ev));
+        setWorkspace((current) => applyEvent(current, ev));
       },
       addMember: async (roomId, botId) => apply("room.updated", await api.addMember(roomId, botId)),
       removeMember: async (roomId, botId) =>
