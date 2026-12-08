@@ -8,7 +8,7 @@ import {
 } from "../api/mascotShapes";
 import type { PresenceState } from "../api/presence";
 import type { Bot } from "../api/types";
-import { TaijiMascot } from "./TaijiMascot";
+import { DsMark } from "./DsMark";
 import "../styles/mascot.css";
 
 export interface BotMascotProps {
@@ -21,9 +21,9 @@ export interface BotMascotProps {
   state?: PresenceState | "streaming" | MascotState;
   activeTool?: string;
   size?: number;
-  /** 是否开启实时鼠标眼神追踪（适合大尺寸主 Bot 卡、档案页与形象预览）。 */
+  /** 眼睛跟着鼠标看；默认 22px 及以上开启。 */
   gaze?: boolean;
-  /** 是否允许点击戳一戳 360° 弹跳与悬停抚摸。 */
+  /** 摸头会笑、点一下会跳，默认开启；睡着时不响应。 */
   interactive?: boolean;
   /** 是否在右下角显示状态角标或右上角显示主 Bot 金星。 */
   showBadge?: boolean;
@@ -31,9 +31,8 @@ export interface BotMascotProps {
 }
 
 /**
- * 子 Bot 形象：8 种造型 × 11 种纯色，带各状态的动作。
- * 支持：空闲呼吸/随机眨眼/眼神追踪、思考歪头眯眼、搜索扫视、按造型工作编舞、派活前冲、
- * 等待审批跳动、完成欢呼 ^ ^、报错摇头 > <、停止/停用平静闭眼休眠。
+ * Bot 形象：三分之四侧面的立体小模型（主 Bot 是立体太极），带各状态的动作。
+ * 转头看鼠标，摸头时侧着笑，点一下跳一下并微笑；睡着时不理人。
  */
 export function BotMascot({
   id,
@@ -45,13 +44,13 @@ export function BotMascot({
   state,
   activeTool,
   size = 28,
-  gaze = false,
-  interactive = false,
+  gaze,
+  interactive = true,
   showBadge = true,
   className,
 }: BotMascotProps) {
   const rootRef = useRef<HTMLSpanElement>(null);
-  const [poked, setPoked] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const detectDark = () => {
     if (typeof document === "undefined") return false;
     const t = document.documentElement.dataset.theme;
@@ -61,7 +60,7 @@ export function BotMascot({
   };
   const [isDark, setIsDark] = useState(detectDark);
 
-  // 监听主题切换（主 Bot 黑白太极在深色模式下自动切珍珠白，浅色模式下为黑曜石）
+  // 监听主题切换：深色主题下黑色换成白色，太极的白半边换成深色
   useEffect(() => {
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
     const sync = () => setIsDark(detectDark());
@@ -81,56 +80,10 @@ export function BotMascot({
   const colorDef = resolveMascotColor(id, color, isMaster);
   const timing = mascotTimingFor(id);
 
-  // 异步平滑眼球追踪（仅在 gaze=true 且未休眠时启用，避免全局无谓计算）
-  useEffect(() => {
-    if (!gaze || canonicalState === "sleeping") return;
-    let raf = 0;
-    let lastX = 0;
-    let lastY = 0;
-    const update = () => {
-      raf = 0;
-      const el = rootRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const dx = (lastX - cx) / Math.max(rect.width * 2.2, 160);
-      const dy = (lastY - cy) / Math.max(rect.height * 2.2, 160);
-      const clampedX = Math.max(-1, Math.min(1, dx));
-      const clampedY = Math.max(-1, Math.min(1, dy));
-      el.style.setProperty("--sa-gx", clampedX.toFixed(3));
-      el.style.setProperty("--sa-gy", clampedY.toFixed(3));
-    };
-    const onMove = (event: PointerEvent) => {
-      lastX = event.clientX;
-      lastY = event.clientY;
-      if (!raf) raf = window.requestAnimationFrame(update);
-    };
-    const onLeave = () => {
-      const el = rootRef.current;
-      if (!el) return;
-      el.style.setProperty("--sa-gx", "0");
-      el.style.setProperty("--sa-gy", "0");
-    };
-    window.addEventListener("pointermove", onMove, { passive: true });
-    window.addEventListener("pointerleave", onLeave);
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerleave", onLeave);
-    };
-  }, [gaze, canonicalState]);
-
-  const triggerPoke = () => {
-    if (!interactive || canonicalState === "sleeping") return;
-    setPoked(false);
-    window.requestAnimationFrame(() => setPoked(true));
-    window.setTimeout(() => setPoked(false), 740);
-  };
-
-  const stops = isDark && colorDef.darkStops ? colorDef.darkStops : colorDef.stops;
-  const eyeFill = isDark ? colorDef.eyeDark : colorDef.eyeLight;
-  const eyeY = 104 + (shapeDef.eyeOffsetY ?? 0);
+  const awake = canonicalState !== "sleeping";
+  const tracking = (gaze ?? size >= 22) && awake && !image;
+  const happy = interactive && hovered && awake;
+  const playful = interactive && awake;
 
   const style: CSSProperties = {
     "--sa-mascot-size": `${size}px`,
@@ -161,113 +114,27 @@ export function BotMascot({
       className={className ? `sa-mascot ${className}` : "sa-mascot"}
       style={style}
       data-state={canonicalState}
-      data-motion={shapeDef.motion}
       data-shape={isMaster && !image ? "taiji" : shapeDef.id}
       data-color={colorDef.id}
-      data-interactive={interactive ? "true" : undefined}
-      data-poked={poked ? "true" : undefined}
-      onClick={interactive ? triggerPoke : undefined}
+      data-happy={happy ? "true" : undefined}
+      onPointerEnter={playful ? () => setHovered(true) : undefined}
+      onPointerLeave={playful ? () => setHovered(false) : undefined}
+      onClick={playful && image ? () => hop(rootRef.current) : undefined}
       aria-hidden="true"
     >
       {image ? (
         <img className="sa-mascot-photo" src={image} alt={name} draggable={false} />
-      ) : isMaster ? (
-        <TaijiMascot
+      ) : (
+        <DsMark
+          seed={id}
+          shape={isMaster ? "taiji" : shapeDef.id}
+          color={colorDef}
+          size={size}
           state={canonicalState}
           dark={isDark}
-          small={size < 40}
+          follow={tracking}
+          interactive={playful}
         />
-      ) : (
-        <svg
-          className="sa-mascot-svg"
-          viewBox="-18 -18 260 260"
-          role="presentation"
-          focusable="false"
-        >
-          <g className="sa-mascot-body">
-            <path d={shapeDef.path} fill={stops[1]} />
-
-            {/* 完成态星光微粒 */}
-            <g className="sa-mascot-sparkles" fill={stops[0]}>
-              <circle cx="34" cy="24" r="6" />
-              <circle cx="196" cy="30" r="5" />
-              <circle cx="186" cy="12" r="3.5" />
-            </g>
-
-            {/* 眼睛与表情层 */}
-            <g className="sa-mascot-gaze">
-              <g className="sa-mascot-eyes">
-                {/* 常规活力双眸（带斜角灵动感） */}
-                <rect
-                  className="sa-mascot-eye sa-mascot-eye--left"
-                  x={78}
-                  y={eyeY - 19}
-                  width={18}
-                  height={38}
-                  rx={9}
-                  fill={eyeFill}
-                />
-                <rect
-                  className="sa-mascot-eye sa-mascot-eye--right"
-                  x={128}
-                  y={eyeY - 16}
-                  width={18}
-                  height={32}
-                  rx={9}
-                  fill={eyeFill}
-                />
-
-                {/* 开心/抚摸/完成态 ^ ^ 弯月笑眼 */}
-                <g
-                  className="sa-mascot-eye-happy"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d={`M 73 ${eyeY + 5} Q 87 ${eyeY - 14} 101 ${eyeY + 5}`} />
-                  <path d={`M 123 ${eyeY + 5} Q 137 ${eyeY - 14} 151 ${eyeY + 5}`} />
-                </g>
-
-                {/* 停止/休眠态平静闭眼弧线 */}
-                <g
-                  className="sa-mascot-eye-sleep"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                >
-                  <path d={`M 74 ${eyeY + 2} Q 87 ${eyeY + 12} 100 ${eyeY + 2}`} />
-                  <path d={`M 124 ${eyeY + 2} Q 137 ${eyeY + 12} 150 ${eyeY + 2}`} />
-                </g>
-
-                {/* 报错态 > < 眼睛 */}
-                <g
-                  className="sa-mascot-eye-error"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d={`M 76 ${eyeY - 10} L 96 ${eyeY} L 76 ${eyeY + 10}`} />
-                  <path d={`M 148 ${eyeY - 10} L 128 ${eyeY} L 148 ${eyeY + 10}`} />
-                </g>
-
-                {/* 开心微笑弧线 */}
-                <path
-                  className="sa-mascot-smile"
-                  d={`M 98 ${eyeY + 26} Q 112 ${eyeY + 40} 126 ${eyeY + 26}`}
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="7"
-                  strokeLinecap="round"
-                />
-              </g>
-            </g>
-          </g>
-        </svg>
       )}
 
       {showBadge && isMaster && image && size >= 28 && (
@@ -328,5 +195,21 @@ export function MasterStar({ className }: { className?: string }) {
     >
       <path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.4l-5.8 3.1 1.1-6.5L2.6 9.4l6.5-.9L12 2.6z" />
     </svg>
+  );
+}
+
+/** 图片头像被点一下：跳起、压扁再弹回，不转圈。 */
+function hop(el: HTMLElement | null) {
+  const body = el?.firstElementChild as HTMLElement | SVGElement | null;
+  if (!body?.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  body.animate(
+    [
+      { transform: "translateY(0) scale(1, 1)" },
+      { transform: "translateY(4%) scale(1.12, 0.86)", offset: 0.18 },
+      { transform: "translateY(-22%) scale(0.92, 1.1) rotate(-6deg)", offset: 0.48 },
+      { transform: "translateY(2%) scale(1.08, 0.92) rotate(3deg)", offset: 0.78 },
+      { transform: "translateY(0) scale(1, 1)" },
+    ],
+    { duration: 560, easing: "cubic-bezier(0.3, 0, 0.3, 1)" },
   );
 }

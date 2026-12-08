@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  hashSeed,
   MASCOT_COLORS,
   MASCOT_SHAPES,
   mascotStateFromPresence,
@@ -31,10 +32,10 @@ function fakeBot(overrides: Partial<Bot> = {}): Bot {
 }
 
 describe("mascotShapes", () => {
-  it("resolves master defaults to blob + black and sub-bots deterministically", () => {
+  it("resolves master defaults and sub-bots deterministically", () => {
     const masterShape = resolveMascotShape("b-master", "", true);
     const masterColor = resolveMascotColor("b-master", "", true);
-    expect(masterShape.id).toBe("blob");
+    expect(masterShape.id).toBe("ball");
     expect(masterColor.id).toBe("black");
 
     const subColor1 = resolveMascotColor("b-sub-1", "", false);
@@ -42,14 +43,25 @@ describe("mascotShapes", () => {
     expect(subColor1.id).toBe(subColor2.id);
     expect(subColor1.id).not.toBe("black");
 
-    expect(resolveMascotShape("b-sub-1", "cat", false).id).toBe("cloud");
-    expect(resolveMascotShape("b-sub-1", "circle", false).id).toBe("blob");
-    expect(resolveMascotShape("b-sub-1", "gear", false).id).toBe("hex");
+    expect(resolveMascotShape("b-sub-1", "star", false).id).toBe("star");
+    expect(resolveMascotShape("b-sub-1", "cat", false).id).toBe("ghost");
+    expect(resolveMascotShape("b-sub-1", "clover", false).id).toBe("cloud");
+    expect(resolveMascotShape("b-sub-1", "sparkle", false).id).toBe("star");
+    expect(resolveMascotShape("b-sub-1", "blob", false).id).toBe("ball");
+    expect(resolveMascotShape("b-sub-1", "gear", false).id).toBe("hexagon");
+    expect(resolveMascotShape("b-sub-1", "whale", false).id).toBe("owl");
     expect(resolveMascotColor("b-sub-1", "teal", false).id).toBe("cyan");
     expect(resolveMascotColor("b-sub-1", "pink", false).id).toBe("magenta");
     expect(resolveMascotColor("b-sub-1", "aurora", false).id).toBe("blue");
-    expect(MASCOT_SHAPES.length).toBe(8);
+    expect(MASCOT_SHAPES.length).toBe(20);
+    expect(new Set(MASCOT_SHAPES.map((s) => s.id)).size).toBe(MASCOT_SHAPES.length);
     expect(MASCOT_COLORS.length).toBe(11);
+    // 没存造型的 Bot：新角色和它以前在最早 8 款里的造型一一对应
+    const firstEight = ["blob", "pebble", "squircle", "tablet", "wedge", "hex", "cloud", "teardrop"];
+    for (let i = 0; i < 200; i++) {
+      const old = firstEight[hashSeed(`shape:bot-${i}`) % firstEight.length]!;
+      expect(resolveMascotShape(`bot-${i}`, null, false).id).toBe(resolveMascotShape("x", old, false).id);
+    }
   });
 
   it("maps tool names and presence states into granular mascot animations", () => {
