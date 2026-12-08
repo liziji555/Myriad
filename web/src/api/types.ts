@@ -12,6 +12,7 @@ export type { Discussion } from "./generated/Discussion";
 export type { PermissionMode } from "./generated/PermissionMode";
 export type { BotId } from "./generated/BotId";
 export type { BotRef } from "./generated/BotRef";
+export type { RoomRef } from "./generated/RoomRef";
 export type { CreateBotRequest } from "./generated/CreateBotRequest";
 export type { CreateLinkRequest } from "./generated/CreateLinkRequest";
 export type { CreateRoomRequest } from "./generated/CreateRoomRequest";

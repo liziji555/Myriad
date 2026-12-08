@@ -11,6 +11,8 @@ export type RoomState = "busy" | "warn" | "idle";
 
 /** 左栏底部齿轮里能打开的面板页（2.0 核心项置顶）。 */
 const NAV: readonly { tab: PanelTab; label: string; icon: IconName }[] = [
+  { tab: "profile", label: "Bot 档案与形象", icon: "bot" },
+  { tab: "org", label: "协作架构图", icon: "split" },
   { tab: "files", label: "文件与 Diff", icon: "file" },
   { tab: "plugins", label: "插件管理", icon: "plug" },
   { tab: "models", label: "模型与档位", icon: "bot" },

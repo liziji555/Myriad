@@ -8,6 +8,7 @@ import { BotMascot } from "./BotMascot";
 import { DiffView } from "./FilesPanel";
 
 /** 一个房间里最多几个 Bot。和服务端的上限一致，超过时服务端也会拒绝。 */
+const MIN_MEMBERS = 2;
 const MAX_MEMBERS = 6;
 
 const TIERS: readonly { id: ModelTier; label: string }[] = [
@@ -110,6 +111,8 @@ export function MembersPanel({ room, members, bots, team }: Props) {
   }, [room.id, hasHarness]);
   const outside = bots.filter((bot) => !room.member_bot_ids.includes(bot.id));
   const full = members.length >= MAX_MEMBERS;
+  const isGroupRoom = members.length >= MIN_MEMBERS;
+  const atMinMembers = isGroupRoom && members.length <= MIN_MEMBERS;
 
   const run = async (action: () => Promise<unknown>) => {
     setError(null);
@@ -316,7 +319,8 @@ export function MembersPanel({ room, members, bots, team }: Props) {
                 <button
                   type="button"
                   className="sa-link"
-                  disabled={busy}
+                  disabled={busy || atMinMembers}
+                  title={atMinMembers ? `协作房间至少保留 ${MIN_MEMBERS} 位 Bot` : undefined}
                   onClick={() => void run(() => team.removeMember(room.id, bot.id))}
                 >
                   请出房间
@@ -416,6 +420,34 @@ export function MembersPanel({ room, members, bots, team }: Props) {
         <p className="sa-panel-note" role="status">
           {imported}
         </p>
+      )}
+
+      {isGroupRoom && (
+        <>
+          <h3 className="sa-panel-heading">管理房间</h3>
+          <p className="sa-panel-note">
+            删除协作房间会停止进行中的回复并清空该房间的消息和任务，Bot 本身和审计/用量记录会保留。
+          </p>
+          <div className="sa-member-actions">
+            <button
+              type="button"
+              className="sa-button sa-button-quiet sa-danger"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    `确定删除协作房间「${room.name}」吗？房间内的消息和任务将被移除，Bot 不会受影响。`,
+                  )
+                ) {
+                  return;
+                }
+                void run(() => team.deleteRoom(room.id));
+              }}
+            >
+              删除这个房间
+            </button>
+          </div>
+        </>
       )}
     </div>
   );

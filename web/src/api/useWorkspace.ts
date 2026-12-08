@@ -69,6 +69,7 @@ export interface Team {
   updateBot(botId: BotId, body: UpdateBotRequest): Promise<void>;
   deleteBot(botId: BotId): Promise<void>;
   updateRoom(roomId: RoomId, body: UpdateRoomRequest): Promise<void>;
+  deleteRoom(roomId: RoomId): Promise<void>;
   addMember(roomId: RoomId, botId: BotId): Promise<void>;
   removeMember(roomId: RoomId, botId: BotId): Promise<void>;
 }
@@ -357,6 +358,10 @@ export function useWorkspace(): WorkspaceView {
         apply("bot.deleted", { id: botId });
       },
       updateRoom: async (roomId, body) => apply("room.updated", await api.updateRoom(roomId, body)),
+      deleteRoom: async (roomId) => {
+        await api.deleteRoom(roomId);
+        apply("room.deleted", { id: roomId });
+      },
       addMember: async (roomId, botId) => apply("room.updated", await api.addMember(roomId, botId)),
       removeMember: async (roomId, botId) =>
         apply("room.updated", await api.removeMember(roomId, botId)),

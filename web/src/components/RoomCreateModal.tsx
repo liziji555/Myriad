@@ -3,6 +3,7 @@ import type { Bot, BotId, CreateRoomRequest, Discussion, Room } from "../api/typ
 import { BotAvatar } from "./BotAvatar";
 import { DISCUSSIONS } from "./MembersPanel";
 
+const MIN_ROOM_MEMBERS = 2;
 const MAX_ROOM_MEMBERS = 6;
 
 interface Props {
@@ -81,8 +82,8 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
       setError("请填写协作房间名称。");
       return;
     }
-    if (selectedIds.length === 0) {
-      setError("请至少选择 1 个 Bot 加入房间。");
+    if (selectedIds.length < MIN_ROOM_MEMBERS || selectedIds.length > MAX_ROOM_MEMBERS) {
+      setError(`协作房间需要选择 ${MIN_ROOM_MEMBERS}–${MAX_ROOM_MEMBERS} 个 Bot。`);
       return;
     }
     const effectiveHost = hostId ?? selectedIds[0];
@@ -137,7 +138,9 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
 
           <div className="sa-field">
             <div className="sa-room-picker-head">
-              <span>选择加入房间的 Bot（{selectedIds.length}/{MAX_ROOM_MEMBERS}）</span>
+              <span>
+                选择加入房间的 Bot（已选 {selectedIds.length}，需 {MIN_ROOM_MEMBERS}–{MAX_ROOM_MEMBERS} 位）
+              </span>
               <button
                 type="button"
                 className="sa-link"
@@ -149,9 +152,12 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
                 + 先去新建 Bot
               </button>
             </div>
-            {enabledBots.length === 0 ? (
-              <p className="sa-links-hint">还没有可用 Bot，请先创建一个 Bot。</p>
-            ) : (
+            {enabledBots.length < MIN_ROOM_MEMBERS && (
+              <p className="sa-links-hint">
+                协作房间至少需要 {MIN_ROOM_MEMBERS} 位可用 Bot（当前 {enabledBots.length} 位），请先新建 Bot。
+              </p>
+            )}
+            {enabledBots.length > 0 && (
               <ul className="sa-bot-checklist">
                 {enabledBots.map((bot) => {
                   const checked = selectedIds.includes(bot.id);
@@ -224,7 +230,11 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
             <button type="button" className="sa-button sa-button-quiet" disabled={busy} onClick={onClose}>
               取消
             </button>
-            <button type="submit" className="sa-button" disabled={busy || selectedIds.length === 0}>
+            <button
+              type="submit"
+              className="sa-button"
+              disabled={busy || selectedIds.length < MIN_ROOM_MEMBERS}
+            >
               {busy ? "组建中…" : "组建房间"}
             </button>
           </div>

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
+  grokStateFromMascotState,
   mascotStateFromPresence,
-  mascotTimingFor,
   resolveMascotColor,
   resolveMascotShape,
   type MascotState,
 } from "../api/mascotShapes";
 import type { PresenceState } from "../api/presence";
 import type { Bot } from "../api/types";
-import { TaijiMascot } from "./TaijiMascot";
+import { GrokBot } from "../vendor/grok-bot-characters/grokbot";
 import "../styles/mascot.css";
 
 export interface BotMascotProps {
@@ -23,17 +23,39 @@ export interface BotMascotProps {
   size?: number;
   /** 是否开启实时鼠标眼神追踪（适合大尺寸中枢卡、档案页与形象预览）。 */
   gaze?: boolean;
-  /** 是否允许点击戳一戳 360° 弹跳与悬停抚摸。 */
+  /** 是否允许点击弹跳/眨眼/翻滚互动。 */
   interactive?: boolean;
-  /** 是否在右下角显示状态角标或右上角显示主控金星。 */
+  /** 是否在右下角显示状态角标。 */
   showBadge?: boolean;
+  /** 静态渲染（不启动动画循环，适合极小尺寸拼图或选项预览）。 */
+  still?: boolean;
   className?: string;
 }
 
+function detectDarkTheme(): boolean {
+  if (typeof document === "undefined") return false;
+  const scheme = document.documentElement.style.colorScheme;
+  if (scheme === "light") return false;
+  if (scheme === "dark") return true;
+  const t = document.documentElement.dataset.theme;
+  if (t === "paper" || t === "light") return false;
+  if (t === "obsidian" || t === "slate" || t === "dark") return true;
+  return (
+    typeof window !== "undefined" &&
+    Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches)
+  );
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined") return false;
+  return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+}
+
 /**
- * 子 Bot 形象：8 种造型 × 11 种纯色，带各状态的动作。
- * 支持：空闲呼吸/随机眨眼/眼神追踪、思考歪头眯眼、搜索扫视、按造型工作编舞、派活前冲、
- * 等待审批跳动、完成欢呼 ^ ^、报错摇头 > <、停止/停用平静闭眼休眠。
+ * 开源 Grok Bot 原版动态角色模型（基于 ThePeeps191/grok-bot-characters，MIT）：
+ * - 13 种 SDF 无缝变形造型 × 11 种原版纯色
+ * - 球面透视斜眼、弹簧果冻物理、自动眨眼与鼠标眼神追踪
+ * - 原版 Wait（三点跳动）、Work（变形 + 彩虹轨道）、Alert（感叹号）、Done（笑眼弹跳）、Sleeping（Zzz）动画
  */
 export function BotMascot({
   id,
@@ -48,27 +70,26 @@ export function BotMascot({
   gaze = false,
   interactive = false,
   showBadge = true,
+  still,
   className,
 }: BotMascotProps) {
-  const rootRef = useRef<HTMLSpanElement>(null);
-  const [poked, setPoked] = useState(false);
-  const detectDark = () => {
-    if (typeof document === "undefined") return false;
-    const t = document.documentElement.dataset.theme;
-    if (t === "paper" || t === "light") return false;
-    if (t === "obsidian" || t === "slate" || t === "dark") return true;
-    return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
-  };
-  const [isDark, setIsDark] = useState(detectDark);
+  const hostRef = useRef<HTMLSpanElement>(null);
+  const botRef = useRef<GrokBot | null>(null);
+  const pokeCountRef = useRef(0);
+  const [isDark, setIsDark] = useState(detectDarkTheme);
 
-  // 监听主题切换（中枢黑白角色在深色模式下自动切珍珠白，浅色模式下为黑曜石）
+  // 监听 2.0 主题切换（Obsidian / Paper / Slate / 跟随系统 / 自定义底色）
   useEffect(() => {
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
-    const sync = () => setIsDark(detectDark());
+    const sync = () => setIsDark(detectDarkTheme());
     sync();
     const obs = new MutationObserver(sync);
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
-    const mq = typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: dark)") : null;
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "style"],
+    });
+    const mq =
+      typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: dark)") : null;
     mq?.addEventListener?.("change", sync);
     return () => {
       obs.disconnect();
@@ -77,66 +98,83 @@ export function BotMascot({
   }, []);
 
   const canonicalState = mascotStateFromPresence(state, activeTool);
+  const grokState = grokStateFromMascotState(canonicalState);
   const shapeDef = resolveMascotShape(id, shape, isMaster);
   const colorDef = resolveMascotColor(id, color, isMaster);
-  const timing = mascotTimingFor(id);
+  const effectiveHex = isDark && colorDef.darkHex ? colorDef.darkHex : colorDef.hex;
+  const renderStill = Boolean(still || size <= 20 || prefersReducedMotion());
 
-  // 异步平滑眼球追踪（仅在 gaze=true 且未休眠时启用，避免全局无谓计算）
+  // 挂载 / 销毁原版 GrokBot 实例
   useEffect(() => {
-    if (!gaze || canonicalState === "sleeping") return;
-    let raf = 0;
-    let lastX = 0;
-    let lastY = 0;
-    const update = () => {
-      raf = 0;
-      const el = rootRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const dx = (lastX - cx) / Math.max(rect.width * 2.2, 160);
-      const dy = (lastY - cy) / Math.max(rect.height * 2.2, 160);
-      const clampedX = Math.max(-1, Math.min(1, dx));
-      const clampedY = Math.max(-1, Math.min(1, dy));
-      el.style.setProperty("--sa-gx", clampedX.toFixed(3));
-      el.style.setProperty("--sa-gy", clampedY.toFixed(3));
-    };
-    const onMove = (event: PointerEvent) => {
-      lastX = event.clientX;
-      lastY = event.clientY;
-      if (!raf) raf = window.requestAnimationFrame(update);
-    };
-    const onLeave = () => {
-      const el = rootRef.current;
-      if (!el) return;
-      el.style.setProperty("--sa-gx", "0");
-      el.style.setProperty("--sa-gy", "0");
-    };
-    window.addEventListener("pointermove", onMove, { passive: true });
-    window.addEventListener("pointerleave", onLeave);
+    if (image) return;
+    const host = hostRef.current;
+    if (!host) return;
+    host.innerHTML = "";
+    const instance = new GrokBot(host, {
+      shape: shapeDef.id,
+      color: effectiveHex,
+      size,
+      state: grokState,
+      followPointer: gaze && !renderStill,
+      autonomous: !renderStill,
+      still: renderStill,
+      extent: 1.18,
+    });
+    botRef.current = instance;
     return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerleave", onLeave);
+      instance.destroy();
+      botRef.current = null;
     };
-  }, [gaze, canonicalState]);
+    // 仅在是否静态、是否追踪鼠标或是否切为图片时重建实例；其余属性用原生方法平滑过渡
+  }, [image, gaze, renderStill]);
 
-  const triggerPoke = () => {
-    if (!interactive || canonicalState === "sleeping") return;
-    setPoked(false);
-    window.requestAnimationFrame(() => setPoked(true));
-    window.setTimeout(() => setPoked(false), 740);
+  // 造型变化：弹簧果冻无缝变形
+  useEffect(() => {
+    const inst = botRef.current;
+    if (!inst) return;
+    if (inst.baseShape !== shapeDef.id) {
+      inst.setShape(shapeDef.id, { boing: !renderStill });
+    }
+  }, [shapeDef.id, renderStill]);
+
+  // 颜色 / 主题变化
+  useEffect(() => {
+    const inst = botRef.current;
+    if (!inst) return;
+    if (inst.color !== effectiveHex) {
+      inst.setColor(effectiveHex);
+    }
+  }, [effectiveHex]);
+
+  // 尺寸变化
+  useEffect(() => {
+    botRef.current?.setSize(size);
+  }, [size]);
+
+  // 状态变化
+  useEffect(() => {
+    const inst = botRef.current;
+    if (!inst) return;
+    if (inst.state !== grokState) {
+      inst.setState(grokState);
+    }
+  }, [grokState]);
+
+  const handlePoke = () => {
+    if (!interactive || canonicalState === "sleeping" || renderStill) return;
+    const inst = botRef.current;
+    if (!inst) return;
+    pokeCountRef.current += 1;
+    if (pokeCountRef.current % 3 === 0) {
+      inst.spin(1);
+    } else {
+      inst.bounce(1.05);
+      inst.wink(pokeCountRef.current % 2 === 0 ? "L" : "R");
+    }
   };
-
-  const stops = isDark && colorDef.darkStops ? colorDef.darkStops : colorDef.stops;
-  const eyeFill = isDark ? colorDef.eyeDark : colorDef.eyeLight;
-  const eyeY = 104 + (shapeDef.eyeOffsetY ?? 0);
 
   const style: CSSProperties = {
     "--sa-mascot-size": `${size}px`,
-    "--sa-speed": String(timing.speed),
-    "--sa-delay": `${timing.delaySec.toFixed(2)}s`,
-    "--sa-gaze-ms": `${timing.gazeDelayMs}ms`,
   } as CSSProperties;
 
   const badge =
@@ -157,130 +195,27 @@ export function BotMascot({
 
   return (
     <span
-      ref={rootRef}
       className={className ? `sa-mascot ${className}` : "sa-mascot"}
       style={style}
       data-state={canonicalState}
-      data-motion={shapeDef.motion}
-      data-shape={isMaster && !image ? "taiji" : shapeDef.id}
+      data-shape={shapeDef.id}
       data-color={colorDef.id}
       data-interactive={interactive ? "true" : undefined}
-      data-poked={poked ? "true" : undefined}
-      onClick={interactive ? triggerPoke : undefined}
+      onClick={interactive ? handlePoke : undefined}
       aria-hidden="true"
     >
       {image ? (
         <img className="sa-mascot-photo" src={image} alt={name} draggable={false} />
-      ) : isMaster ? (
-        <TaijiMascot
-          state={canonicalState}
-          dark={isDark}
-          small={size < 40}
-        />
       ) : (
-        <svg
-          className="sa-mascot-svg"
-          viewBox="-18 -18 260 260"
-          role="presentation"
-          focusable="false"
-        >
-          <g className="sa-mascot-body">
-            <path d={shapeDef.path} fill={stops[1]} />
-
-            {/* 完成态星光微粒 */}
-            <g className="sa-mascot-sparkles" fill={stops[0]}>
-              <circle cx="34" cy="24" r="6" />
-              <circle cx="196" cy="30" r="5" />
-              <circle cx="186" cy="12" r="3.5" />
-            </g>
-
-            {/* 眼睛与表情层 */}
-            <g className="sa-mascot-gaze">
-              <g className="sa-mascot-eyes">
-                {/* 常规活力双眸（带斜角灵动感） */}
-                <rect
-                  className="sa-mascot-eye sa-mascot-eye--left"
-                  x={78}
-                  y={eyeY - 19}
-                  width={18}
-                  height={38}
-                  rx={9}
-                  fill={eyeFill}
-                />
-                <rect
-                  className="sa-mascot-eye sa-mascot-eye--right"
-                  x={128}
-                  y={eyeY - 16}
-                  width={18}
-                  height={32}
-                  rx={9}
-                  fill={eyeFill}
-                />
-
-                {/* 开心/抚摸/完成态 ^ ^ 弯月笑眼 */}
-                <g
-                  className="sa-mascot-eye-happy"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d={`M 73 ${eyeY + 5} Q 87 ${eyeY - 14} 101 ${eyeY + 5}`} />
-                  <path d={`M 123 ${eyeY + 5} Q 137 ${eyeY - 14} 151 ${eyeY + 5}`} />
-                </g>
-
-                {/* 停止/休眠态平静闭眼弧线 */}
-                <g
-                  className="sa-mascot-eye-sleep"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                >
-                  <path d={`M 74 ${eyeY + 2} Q 87 ${eyeY + 12} 100 ${eyeY + 2}`} />
-                  <path d={`M 124 ${eyeY + 2} Q 137 ${eyeY + 12} 150 ${eyeY + 2}`} />
-                </g>
-
-                {/* 报错态 > < 眼睛 */}
-                <g
-                  className="sa-mascot-eye-error"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d={`M 76 ${eyeY - 10} L 96 ${eyeY} L 76 ${eyeY + 10}`} />
-                  <path d={`M 148 ${eyeY - 10} L 128 ${eyeY} L 148 ${eyeY + 10}`} />
-                </g>
-
-                {/* 开心微笑弧线 */}
-                <path
-                  className="sa-mascot-smile"
-                  d={`M 98 ${eyeY + 26} Q 112 ${eyeY + 40} 126 ${eyeY + 26}`}
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="7"
-                  strokeLinecap="round"
-                />
-              </g>
-            </g>
-          </g>
-        </svg>
+        <span ref={hostRef} className="sa-grok-host" />
       )}
 
-      {showBadge && isMaster && image && size >= 28 && (
-        <span className="sa-mascot-badge sa-mascot-badge--master" title="中枢主控">
-          ★
-        </span>
-      )}
       {badge && <span className={`sa-mascot-badge ${badge.cls}`}>{badge.text}</span>}
     </span>
   );
 }
 
-/** 协作房间（群聊）多 Bot 拼图头像：展示前 3~4 位成员的专属角色模型。 */
+/** 协作房间（群聊）多 Bot 拼图头像：展示前 3~4 位成员的专属 Grok Bot 模型。 */
 export function RoomMascotCollage({
   members,
   size = 28,
@@ -310,6 +245,7 @@ export function RoomMascotCollage({
           image={bot.avatar_image}
           size={cell}
           showBadge={false}
+          still
         />
       ))}
       {extra > 0 && <span className="sa-room-collage-more">+{extra}</span>}
