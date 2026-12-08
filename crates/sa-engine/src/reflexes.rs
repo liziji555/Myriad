@@ -113,6 +113,7 @@ impl Engine {
                         other.inputs.retain(|x| x != id);
                         other.inhibitors.retain(|x| x != id);
                         store::update(tx, &other)?;
+                        store::reset_state(tx, &other.id)?;
                     }
                 }
                 store::delete(tx, id)?;
@@ -1027,6 +1028,21 @@ mod tests {
             engine.update_reflex(&a.id, req),
             Err(EngineError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn deleting_a_chain_input_restarts_the_chain() {
+        let (engine, scope) = setup();
+        let a = sensor(&engine, "A", ReflexEvent::UserMessage, "alpha");
+        let b = sensor(&engine, "B", ReflexEvent::UserMessage, "beta");
+        let c = sensor(&engine, "C", ReflexEvent::UserMessage, "gamma");
+        logic(&engine, "ABC", ReflexOp::Chain, &[&a, &b, &c]);
+        user(&engine, &scope, "alpha");
+        engine.delete_reflex(&a.id).unwrap();
+        // 剩下的是「先 B 后 C」，B 还没亮过，C 亮了也不算。
+        assert!(!user(&engine, &scope, "gamma")
+            .iter()
+            .any(|n| n.contains("ABC")));
     }
 
     #[test]
