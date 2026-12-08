@@ -40,8 +40,13 @@ pub(crate) fn hooks(
 }
 
 /// 取这一轮新来的输入时：先听一遍人说的话，再把攒着的提醒和刚触发的提醒附在后面。
-pub(crate) async fn remind(shared: &Arc<Shared>, scope: &ReflexScope, inputs: &mut Vec<UserInput>) {
-    let cancel = shared.shutdown.child_token();
+/// `cancel` 是这一轮的停止：按了停止，复核不再等模型。
+pub(crate) async fn remind(
+    shared: &Arc<Shared>,
+    scope: &ReflexScope,
+    inputs: &mut Vec<UserInput>,
+    cancel: &CancellationToken,
+) {
     let (engine, s) = (shared.engine.clone(), scope.clone());
     let mut notes = db(move || engine.reflex_take_pending(&s))
         .await
@@ -51,15 +56,7 @@ pub(crate) async fn remind(shared: &Arc<Shared>, scope: &ReflexScope, inputs: &m
         });
     for input in inputs.iter() {
         let text = spoken(&input.content).to_string();
-        let vetoed = vetoes(
-            shared,
-            scope,
-            ReflexEvent::UserMessage,
-            None,
-            &text,
-            &cancel,
-        )
-        .await;
+        let vetoed = vetoes(shared, scope, ReflexEvent::UserMessage, None, &text, cancel).await;
         let (engine, s) = (shared.engine.clone(), scope.clone());
         match db(move || {
             engine.reflex_sense_judged(&s, ReflexEvent::UserMessage, None, &text, &vetoed)
