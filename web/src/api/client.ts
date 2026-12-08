@@ -126,6 +126,8 @@ export const api = {
   createRoom: (body: CreateRoomRequest) => postJson<Room>("/api/rooms", body),
   updateRoom: (roomId: RoomId, body: UpdateRoomRequest) =>
     postJson<Room>(`/api/rooms/${encodeURIComponent(roomId)}`, body, "PATCH"),
+  deleteRoom: (roomId: RoomId) =>
+    request<void>(`/api/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE" }),
   addMember: (roomId: RoomId, botId: BotId) =>
     request<Room>(memberPath(roomId, botId), { method: "PUT" }),
   removeMember: (roomId: RoomId, botId: BotId) =>

@@ -88,6 +88,8 @@ interface Props {
   width: number;
   onResize(width: number): void;
   room: Room;
+  /** 当前房间是否可删除（非 1v1 默认私聊房间均可删除）。 */
+  canDeleteRoom?: boolean;
   members: readonly Bot[];
   bots: readonly Bot[];
   team: Team;
@@ -142,6 +144,7 @@ export function ContextPanel({
   width,
   onResize,
   room,
+  canDeleteRoom,
   members,
   bots,
   team,
@@ -413,7 +416,16 @@ export function ContextPanel({
             onDecide={onDecideApproval}
           />
         )}
-        {tab === "members" && <MembersPanel key={room.id} room={room} members={members} bots={bots} team={team} />}
+        {tab === "members" && (
+          <MembersPanel
+            key={room.id}
+            room={room}
+            canDeleteRoom={canDeleteRoom}
+            members={members}
+            bots={bots}
+            team={team}
+          />
+        )}
         {tab === "activity" && (
           <TaskGraph
             key={room.id}

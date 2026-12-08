@@ -55,6 +55,19 @@ export function applyEvent(state: Workspace, event: Event): Workspace {
         rooms: known ? state.rooms.map((r) => (r.id === room.id ? room : r)) : [room, ...state.rooms],
       };
     }
+    case "room.deleted": {
+      const gone = event.payload as { id: RoomId };
+      return {
+        ...state,
+        rooms: state.rooms.filter((r) => r.id !== gone.id),
+        notices: state.notices.filter((n) => n.room_id !== gone.id),
+        routines: state.routines.filter((r) => r.room_id !== gone.id),
+        links: state.links.filter((l) => l.room_id !== gone.id),
+        handoffs: state.handoffs.filter(
+          (h) => h.origin_room_id !== gone.id && h.target_room_id !== gone.id,
+        ),
+      };
+    }
     case "bot.created":
     case "bot.updated": {
       const bot = event.payload as Bot;

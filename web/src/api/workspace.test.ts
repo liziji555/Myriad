@@ -74,6 +74,9 @@ describe("applyEvent", () => {
     ]);
     state = applyEvent(state, event(7, "bot.deleted", { id: coder.id }));
     expect(state.bots.map((b) => b.id)).toEqual([bot.id]);
+
+    state = applyEvent(state, event(8, "room.deleted", { id: "room_1" }));
+    expect(state.rooms.map((r) => r.id)).toEqual(["room_2"]);
   });
 
   it("does not mutate the previous state", () => {

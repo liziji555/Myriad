@@ -8,6 +8,7 @@ import { BotMascot } from "./BotMascot";
 import { DiffView } from "./FilesPanel";
 
 /** 一个房间里最多几个 Bot。和服务端的上限一致，超过时服务端也会拒绝。 */
+const MIN_MEMBERS = 2;
 const MAX_MEMBERS = 6;
 
 const TIERS: readonly { id: ModelTier; label: string }[] = [
@@ -74,6 +75,8 @@ const MAX_ROUNDS = 3;
 
 interface Props {
   room: Room;
+  /** 当前房间是否可删除（非 1v1 默认私聊房间，含成员被删后仅剩 1 人的协作房间）。 */
+  canDeleteRoom?: boolean;
   /** 房间里的 Bot，按进房间的先后。 */
   members: readonly Bot[];
   /** 所有 Bot。 */
@@ -84,7 +87,7 @@ interface Props {
 /** 正在编辑哪个 Bot；`"new"` 是新建。 */
 type Editing = Bot | "new" | null;
 
-export function MembersPanel({ room, members, bots, team }: Props) {
+export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props) {
   const [editing, setEditing] = useState<Editing>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -110,6 +113,8 @@ export function MembersPanel({ room, members, bots, team }: Props) {
   }, [room.id, hasHarness]);
   const outside = bots.filter((bot) => !room.member_bot_ids.includes(bot.id));
   const full = members.length >= MAX_MEMBERS;
+  const isGroupRoom = members.length >= MIN_MEMBERS;
+  const atMinMembers = isGroupRoom && members.length <= MIN_MEMBERS;
 
   const run = async (action: () => Promise<unknown>) => {
     setError(null);
@@ -316,7 +321,8 @@ export function MembersPanel({ room, members, bots, team }: Props) {
                 <button
                   type="button"
                   className="sa-link"
-                  disabled={busy}
+                  disabled={busy || atMinMembers}
+                  title={atMinMembers ? `协作房间至少保留 ${MIN_MEMBERS} 位 Bot` : undefined}
                   onClick={() => void run(() => team.removeMember(room.id, bot.id))}
                 >
                   请出房间
@@ -416,6 +422,34 @@ export function MembersPanel({ room, members, bots, team }: Props) {
         <p className="sa-panel-note" role="status">
           {imported}
         </p>
+      )}
+
+      {(canDeleteRoom ?? isGroupRoom) && (
+        <>
+          <h3 className="sa-panel-heading">管理房间</h3>
+          <p className="sa-panel-note">
+            删除协作房间会停止进行中的回复并清空该房间的消息和任务，Bot 本身和审计/用量记录会保留。
+          </p>
+          <div className="sa-member-actions">
+            <button
+              type="button"
+              className="sa-button sa-button-quiet sa-danger"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    `确定删除协作房间「${room.name}」吗？房间内的消息和任务将被移除，Bot 不会受影响。`,
+                  )
+                ) {
+                  return;
+                }
+                void run(() => team.deleteRoom(room.id));
+              }}
+            >
+              删除这个房间
+            </button>
+          </div>
+        </>
       )}
     </div>
   );
