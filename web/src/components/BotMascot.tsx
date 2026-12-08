@@ -103,6 +103,8 @@ export function BotMascot({
   const colorDef = resolveMascotColor(id, color, isMaster);
   const effectiveHex = isDark && colorDef.darkHex ? colorDef.darkHex : colorDef.hex;
   const renderStill = Boolean(still || size <= 20 || prefersReducedMotion());
+  // 静态模式下 GrokBot 仅在构造时绘制一次，视觉属性变化时重建实例；动态模式下为空串，走原生方法平滑过渡。
+  const stillKey = renderStill ? `${shapeDef.id}|${effectiveHex}|${size}|${grokState}` : "";
 
   // 挂载 / 销毁原版 GrokBot 实例
   useEffect(() => {
@@ -125,8 +127,7 @@ export function BotMascot({
       instance.destroy();
       botRef.current = null;
     };
-    // 仅在是否静态、是否追踪鼠标或是否切为图片时重建实例；其余属性用原生方法平滑过渡
-  }, [image, gaze, renderStill]);
+  }, [image, gaze, renderStill, stillKey]);
 
   // 造型变化：弹簧果冻无缝变形
   useEffect(() => {
