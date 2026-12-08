@@ -80,6 +80,25 @@ export function StageBar({
         ? `${statusRow.name}：${statusRow.text}，共 ${live.length} 个在忙`
         : `${statusRow.name}：${statusRow.text}`;
 
+  const statusButton =
+    statusRow && statusText ? (
+      <button
+        type="button"
+        className="sa-island-status"
+        data-state={statusRow.state}
+        disabled={!(statusRow.messageId || statusRow.taskId)}
+        title={
+          statusRow.messageId || statusRow.taskId
+            ? `${statusText}（点一下去看）`
+            : statusText
+        }
+        aria-label={`现场：${presenceSummary(presence)}`}
+        onClick={() => onPick(statusRow)}
+      >
+        {statusText}
+      </button>
+    ) : null;
+
   return (
     <header className="sa-stage">
       {!docked ? (
@@ -98,6 +117,9 @@ export function StageBar({
           <h1 className="sa-room-title">{room?.name ?? "Myriad"}</h1>
           <span className="sa-stage-caret" aria-hidden="true" />
         </button>
+      ) : null}
+      {!docked ? (
+        statusButton
       ) : (
         <div className="sa-island">
           <button
@@ -145,23 +167,7 @@ export function StageBar({
               <span className="sa-island-alert">{waiting.length} 待处理</span>
             )}
           </button>
-          {statusRow && statusText && (
-            <button
-              type="button"
-              className="sa-island-status"
-              data-state={statusRow.state}
-              disabled={!(statusRow.messageId || statusRow.taskId)}
-              title={
-                statusRow.messageId || statusRow.taskId
-                  ? `${statusText}（点一下去看）`
-                  : statusText
-              }
-              aria-label={`现场：${presenceSummary(presence)}`}
-              onClick={() => onPick(statusRow)}
-            >
-              {statusText}
-            </button>
-          )}
+          {statusButton}
         </div>
       )}
 
