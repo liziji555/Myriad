@@ -5,7 +5,7 @@ use crate::Shared;
 use futures_util::StreamExt;
 use sa_engine::{ReflexScope, Suspect};
 use sa_llm::{open_with_retry, Accumulator, ChatMessage, ChatRequest, LlmError, RetryPolicy};
-use sa_protocol::{ModelTier, ReflexEvent, ReflexId};
+use sa_protocol::{ModelTier, ReflexEvent, ReflexId, SessionId};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,9 +78,10 @@ fn material(event: ReflexEvent, tool: Option<&str>, text: &str, suspects: &[Susp
     out
 }
 
-/// 只有明确答「否」的才否掉；漏答、答不清的按正则算。
+/// 只有明确答「否」的才否掉；漏答、答不清、同一题又答过「是」的按正则算。
 fn verdicts(reply: &str, suspects: &[Suspect]) -> HashSet<ReflexId> {
-    let mut out = HashSet::new();
+    let mut no = HashSet::new();
+    let mut not_no = HashSet::new();
     for line in reply.lines() {
         let line = line.trim();
         let digits: String = line.chars().take_while(char::is_ascii_digit).collect();
@@ -90,16 +91,20 @@ fn verdicts(reply: &str, suspects: &[Suspect]) -> HashSet<ReflexId> {
         let rest = line[digits.len()..]
             .trim_start_matches(|c: char| c.is_whitespace() || ".:：、)）".contains(c))
             .to_lowercase();
-        let word = rest
-            .split(|c: char| !c.is_alphanumeric() || c == '否')
-            .next()
-            .unwrap_or("");
-        let no = rest.starts_with('否') || word == "no" || word == "false";
-        if let (true, Some(suspect)) = (no, number.checked_sub(1).and_then(|i| suspects.get(i))) {
-            out.insert(suspect.id.clone());
+        let answer = rest.trim_end_matches(|c: char| {
+            c.is_whitespace() || c.is_ascii_punctuation() || "。！".contains(c)
+        });
+        let Some(suspect) = number.checked_sub(1).and_then(|i| suspects.get(i)) else {
+            continue;
+        };
+        if matches!(answer, "否" | "no" | "false") {
+            no.insert(suspect.id.clone());
+        } else {
+            not_no.insert(suspect.id.clone());
         }
     }
-    out
+    no.retain(|id| !not_no.contains(id));
+    no
 }
 
 async fn ask(
@@ -140,11 +145,13 @@ async fn ask(
         }
     };
     if let Some(usage) = reply.usage {
+        // 记在这次会话名下，任务的花费里也就算上了复核。
+        let session = SessionId::from(scope.session.clone());
         crate::budget::record(
             shared,
             &scope.room_id,
             Some(&scope.bot_id),
-            None,
+            Some(&session),
             &model.model,
             usage,
         )
@@ -171,11 +178,15 @@ mod tests {
     #[test]
     fn only_a_clear_no_overrules_the_regex() {
         let all = [suspect("a"), suspect("b"), suspect("c"), suspect("d")];
-        let vetoed = verdicts("1 否\n2. 是\n3：No.\n4 not sure\n9 否\n随便说说 否", &all);
+        let vetoed = verdicts(
+            "1 否\n2. 是\n3：No.\n4 no clear answer\n9 否\n随便说说 否\n2 否",
+            &all,
+        );
         assert_eq!(
             vetoed,
             HashSet::from([all[0].id.clone(), all[2].id.clone()])
         );
+        assert!(verdicts("4 not sure", &all).is_empty());
         assert!(verdicts("", &all).is_empty());
     }
 
