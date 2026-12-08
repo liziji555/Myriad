@@ -348,8 +348,18 @@ impl Engine {
         }
         let verdict = self.store.write(|tx| {
             split((|| {
+                // 上次之前就攒够了观察的，这次才转正：每次观察 Bot 都有机会先标误拦。
+                let promoted = promote_ready(tx)?;
+                let mut notes: Vec<String> = promoted
+                    .iter()
+                    .map(|name| {
+                        format!(
+                            "【规则「{name}」观察期满】{PROMOTE_AFTER} 次本来会拦都没被标成误拦，从这次起真拦。"
+                        )
+                    })
+                    .collect();
                 let Some(mut eval) = Eval::load(tx, scope)? else {
-                    return Ok((GuardVerdict::default(), vec![]));
+                    return Ok((GuardVerdict::default(), promoted));
                 };
                 eval.vetoed = vetoed.clone();
                 eval.sense(ReflexEvent::ToolCall, Some(tool), input);
@@ -359,24 +369,8 @@ impl Engine {
                     eval.guard(tool, input)
                 };
                 eval.save(tx)?;
-                let mut promoted = vec![];
-                for (id, outcome) in &eval.hits {
-                    if *outcome == "shadow" {
-                        if let Some(name) = promote(tx, id)? {
-                            eval.notes.push(format!(
-                                "【规则「{name}」观察期满】{PROMOTE_AFTER} 次本来会拦都没被标成误拦，从下次起真拦。"
-                            ));
-                            promoted.push(name);
-                        }
-                    }
-                }
-                Ok((
-                    GuardVerdict {
-                        blocked,
-                        notes: eval.notes,
-                    },
-                    promoted,
-                ))
+                notes.append(&mut eval.notes);
+                Ok((GuardVerdict { blocked, notes }, promoted))
             })())
         })??;
         let (verdict, promoted) = verdict;
@@ -455,22 +449,23 @@ impl Engine {
 }
 
 /// 观察中的拦截：从上次改写起本来会拦够了次数、没被标过误拦，就改成真拦。返回改了的规则名。
-fn promote(tx: &Transaction<'_>, id: &ReflexId) -> Result<Option<String>> {
-    let Some(mut reflex) = store::get(tx, id)? else {
-        return Ok(None);
-    };
-    if reflex.mode != ReflexMode::Observe {
-        return Ok(None);
+fn promote_ready(tx: &Transaction<'_>) -> Result<Vec<String>> {
+    let mut promoted = vec![];
+    for mut reflex in store::list(tx)? {
+        if reflex.kind != ReflexKind::Guard || reflex.mode != ReflexMode::Observe {
+            continue;
+        }
+        let hits = store::hits_since(tx, &reflex.id, reflex.updated_at)?;
+        let count = |outcome: &str| hits.get(outcome).copied().unwrap_or(0);
+        if count("shadow") < PROMOTE_AFTER || count("misfire") > 0 {
+            continue;
+        }
+        reflex.mode = ReflexMode::Enforce;
+        reflex.updated_at = now_ms();
+        store::update(tx, &reflex)?;
+        promoted.push(reflex.name);
     }
-    let hits = store::hits_since(tx, id, reflex.updated_at)?;
-    let count = |outcome: &str| hits.get(outcome).copied().unwrap_or(0);
-    if count("shadow") < PROMOTE_AFTER || count("misfire") > 0 {
-        return Ok(None);
-    }
-    reflex.mode = ReflexMode::Enforce;
-    reflex.updated_at = now_ms();
-    store::update(tx, &reflex)?;
-    Ok(Some(reflex.name))
+    Ok(promoted)
 }
 
 /// 把业务错误从事务里带出来：存储出错就回滚，规则写错了照常返回（出错前什么都还没写）。
@@ -1339,19 +1334,21 @@ mod tests {
         }
         let last = engine.reflex_guard(&scope, "shell", "git push").unwrap();
         assert!(last.blocked.is_none());
+        assert!(last.notes[0].contains("观察中，这次没拦"), "{last:?}");
+        assert_eq!(
+            engine.get_reflex(&guard.id).unwrap().unwrap().mode,
+            ReflexMode::Observe
+        );
+        let first = engine.reflex_guard(&scope, "shell", "git push").unwrap();
+        assert!(first.blocked.is_some());
         assert!(
-            last.notes.iter().any(|n| n.contains("观察期满")),
-            "{last:?}"
+            first.notes.iter().any(|n| n.contains("观察期满")),
+            "{first:?}"
         );
         assert_eq!(
             engine.get_reflex(&guard.id).unwrap().unwrap().mode,
             ReflexMode::Enforce
         );
-        assert!(engine
-            .reflex_guard(&scope, "shell", "git push")
-            .unwrap()
-            .blocked
-            .is_some());
         let hits = engine.store.read(store::hit_counts).unwrap();
         assert_eq!(
             hits.get(&(guard.id.clone(), "shadow".into())),
@@ -1395,13 +1392,15 @@ mod tests {
                 ..request("别跑", ReflexKind::Guard)
             })
             .unwrap();
-        engine.reflex_guard(&scope, "shell", "ls").unwrap();
-        engine
-            .reflex_misfire(Some("Butler"), &scope, &guard.id)
-            .unwrap();
         for _ in 0..PROMOTE_AFTER {
             engine.reflex_guard(&scope, "shell", "ls").unwrap();
         }
+        // 第 3 次观察之后才标误拦，也来得及挡住转正。
+        engine
+            .reflex_misfire(Some("Butler"), &scope, &guard.id)
+            .unwrap();
+        let next = engine.reflex_guard(&scope, "shell", "ls").unwrap();
+        assert!(next.blocked.is_none(), "{next:?}");
         assert_eq!(
             engine.get_reflex(&guard.id).unwrap().unwrap().mode,
             ReflexMode::Observe

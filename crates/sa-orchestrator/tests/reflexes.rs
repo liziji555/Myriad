@@ -202,21 +202,18 @@ async fn a_new_guard_watches_before_it_blocks() {
     };
     assert!(result("c1").contains("建好了规则「读前先想」"));
     // 观察期：照常读到，只提醒本来会拦。
-    for id in ["c2", "c3"] {
+    for id in ["c2", "c3", "c4"] {
         let seen = result(id);
         assert!(
             seen.contains("项目代号海豚") && seen.contains("观察中，这次没拦"),
             "{seen}"
         );
     }
-    let last_watch = result("c4");
-    assert!(
-        last_watch.contains("项目代号海豚") && last_watch.contains("观察期满"),
-        "{last_watch}"
-    );
     let blocked = result("c5");
     assert!(
-        blocked.contains("读文件前先想清楚要找什么") && !blocked.contains("项目代号海豚"),
+        blocked.contains("读文件前先想清楚要找什么")
+            && blocked.contains("观察期满")
+            && !blocked.contains("项目代号海豚"),
         "{blocked}"
     );
     let promoted = engine
