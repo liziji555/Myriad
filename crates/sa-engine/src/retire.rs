@@ -107,6 +107,10 @@ pub(crate) fn after_node_failed(
     if !matches!(node.state, NodeState::Failed | NodeState::TimedOut) {
         return Ok(());
     }
+    // 拦截记录只带房间和 Bot；同一 Bot 在这个房间并行跑着别的节点时，分不清是谁被拦的，宁可不算。
+    if sa_store::nodes::overlaps_another(tx, node, now)? {
+        return Ok(());
+    }
     for id in store::blocked_between(tx, &node.room_id, &node.bot_id, node.started_at, now)? {
         store::record_hit(
             tx,
@@ -230,6 +234,46 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_block_is_not_blamed_on_a_parallel_node_that_failed() {
+        let (engine, scope, guard) = setup();
+        let start = |_: ()| {
+            engine
+                .create_node(NewNode {
+                    source_kind: NodeSourceKind::TaskRun,
+                    source_id: sa_protocol::NodeId::new().to_string(),
+                    room_id: scope.room_id.clone(),
+                    task_id: None,
+                    step_id: None,
+                    bot_id: scope.bot_id.clone(),
+                    version_id: String::new(),
+                    retry_of: None,
+                    state: NodeState::Running,
+                })
+                .unwrap()
+        };
+        let (_blocked, failing) = (start(()), start(()));
+        assert!(engine
+            .reflex_guard(&scope, "shell", "rm -rf /tmp/x")
+            .unwrap()
+            .blocked
+            .is_some());
+        engine
+            .finish_node(
+                &failing.id,
+                NodeFinish {
+                    state: NodeState::Failed,
+                    verdict: NodeVerdict::Failure,
+                    verdict_note: String::new(),
+                    signatures: vec![],
+                    cost: 0.0,
+                    trajectory_path: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(stats(&engine, &guard.id).failed, 0);
     }
 
     fn stats(engine: &Engine, id: &ReflexId) -> ReflexStats {
