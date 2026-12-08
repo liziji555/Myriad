@@ -10,6 +10,10 @@ import type {
   CheckpointInfo,
   Share,
   AuditPage,
+  Reflex,
+  ReflexId,
+  ReflexStats,
+  SaveReflexRequest,
   Bot,
   BotId,
   CreateBotRequest,
@@ -230,6 +234,16 @@ export const api = {
   /** 取消一件派出去的活，连同它下面还没结果的。返回被取消的那几件。 */
   cancelHandoff: (id: HandoffId) =>
     postJson<Handoff[]>(`/api/handoffs/${encodeURIComponent(id)}/cancel`, {}),
+  /** 所有反射规则。 */
+  listReflexes: () => request<Reflex[]>("/api/reflexes"),
+  /** 每条规则命中、拦下、放行、失败各多少次。 */
+  reflexStats: () => request<ReflexStats[]>("/api/reflexes/stats"),
+  /** 整条改写一条规则。 */
+  updateReflex: (id: ReflexId, body: SaveReflexRequest) =>
+    postJson<Reflex>(`/api/reflexes/${encodeURIComponent(id)}`, body, "PUT"),
+  /** 告诉程序这条拦截这次拦错了；攒够 3 次自动停用。 */
+  overrideReflex: (id: ReflexId) =>
+    postJson<Reflex>(`/api/reflexes/${encodeURIComponent(id)}/override`, {}),
   /** 审计日志的一页，新的在前。 */
   audit: (query: AuditQuery) => request<AuditPage>(`/api/audit${auditSearch(query)}`),
   /** 现在有哪些技能、哪些外部 MCP 服务。 */

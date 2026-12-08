@@ -189,6 +189,11 @@ pub fn router(state: AppState) -> Router {
             "/reflexes",
             get(routes::list_reflexes).post(routes::create_reflex),
         )
+        .route("/reflexes/stats", get(routes::reflex_stats))
+        .route(
+            "/reflexes/{reflex_id}/override",
+            post(routes::override_reflex),
+        )
         .route(
             "/reflexes/{reflex_id}",
             get(routes::get_reflex)

@@ -11,11 +11,11 @@ use sa_protocol::{
     CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest, DecideApprovalRequest,
     EditQueuedRequest, Extensions, HarnessDesk, Health, ImportReport, ImportTemplateRequest, Link,
     LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice, NoticeId, Pairing,
-    PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, RewindReport, RewindRequest,
-    Room, RoomId, RoomQueue, Routine, RoutineId, RuleId, SaveModelsRequest, SaveReflexRequest,
-    Share, ShareCall, SharePoll, ShareReply, StopResponse, Task, TaskActionRequest, TaskDetail,
-    TaskId, TeamTemplate, TemplateFile, TestModelRequest, TestModelResult, UpdateBotRequest,
-    UpdateRoomRequest, UpdateRoutineRequest, UsageSummary,
+    PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, ReflexStats, RewindReport,
+    RewindRequest, Room, RoomId, RoomQueue, Routine, RoutineId, RuleId, SaveModelsRequest,
+    SaveReflexRequest, Share, ShareCall, SharePoll, ShareReply, StopResponse, Task,
+    TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile, TestModelRequest,
+    TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest, UsageSummary,
 };
 use serde::Deserialize;
 
@@ -216,6 +216,25 @@ pub async fn delete_rule(
 pub async fn list_reflexes(State(state): State<AppState>) -> Result<Json<Vec<Reflex>>, AppError> {
     Ok(Json(
         blocking(&state, move |engine| engine.list_reflexes()).await?,
+    ))
+}
+
+/// 每条规则的命中统计。
+pub async fn reflex_stats(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ReflexStats>>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.reflex_stats()).await?,
+    ))
+}
+
+/// 用户说这条拦截这次拦错了；攒够次数自动停用。
+pub async fn override_reflex(
+    State(state): State<AppState>,
+    Path(reflex_id): Path<ReflexId>,
+) -> Result<Json<Reflex>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.reflex_override(&reflex_id)).await?,
     ))
 }
 

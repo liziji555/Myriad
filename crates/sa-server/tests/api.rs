@@ -1959,6 +1959,25 @@ async fn reflexes_guard_tools_and_remind_on_results() {
         "{step:?}"
     );
 
+    let stats: Vec<sa_protocol::ReflexStats> = json(
+        app.clone()
+            .oneshot(get("/api/reflexes/stats"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let of_guard = stats.iter().find(|s| s.reflex_id == guard.id).unwrap();
+    assert_eq!(of_guard.blocked, 1, "{stats:?}");
+    assert!(of_guard.last_hit_at.is_some());
+    let wrong = format!("/api/reflexes/{}/override", guard.id);
+    for round in 1..=3 {
+        let res = app.clone().oneshot(post(&wrong, "")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json::<Reflex>(res).await.enabled, round < 3);
+    }
+    let not_guard = format!("/api/reflexes/{}/override", sensor.id);
+    assert_eq!(status(post(&not_guard, "")).await, StatusCode::BAD_REQUEST);
+
     let updated = app
         .clone()
         .oneshot(send(

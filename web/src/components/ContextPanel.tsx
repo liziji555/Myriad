@@ -34,6 +34,7 @@ const PluginsPanel = lazy(() => import("./PluginsPanel").then((m) => ({ default:
 const LinksPanel = lazy(() => import("./LinksPanel").then((m) => ({ default: m.LinksPanel })));
 const MembersPanel = lazy(() => import("./MembersPanel").then((m) => ({ default: m.MembersPanel })));
 const OrgChartPanel = lazy(() => import("./OrgChartPanel").then((m) => ({ default: m.OrgChartPanel })));
+const RulesPanel = lazy(() => import("./RulesPanel").then((m) => ({ default: m.RulesPanel })));
 const RoutinesPanel = lazy(() => import("./RoutinesPanel").then((m) => ({ default: m.RoutinesPanel })));
 const TaskGraph = lazy(() => import("./TaskGraph").then((m) => ({ default: m.TaskGraph })));
 const TasksPanel = lazy(() => import("./TasksPanel").then((m) => ({ default: m.TasksPanel })));
@@ -54,6 +55,7 @@ export type PanelTab =
   | "links"
   | "usage"
   | "audit"
+  | "rules"
   | "activity"
   | "org";
 
@@ -69,6 +71,7 @@ const CORE_TABS: readonly { id: PanelTab; label: string; icon: IconName }[] = [
 const EXTRA_TABS: readonly { id: PanelTab; label: string; icon: IconName }[] = [
   { id: "usage", label: "用量与预算", icon: "chart" },
   { id: "audit", label: "审计日志", icon: "shield" },
+  { id: "rules", label: "规则命中", icon: "chart" },
   { id: "profile", label: "Bot 档案", icon: "bot" },
   { id: "execution", label: "执行态势", icon: "graph" },
   { id: "tasks", label: "房间任务", icon: "tasks" },
@@ -386,6 +389,7 @@ export function ContextPanel({
           />
         )}
         {tab === "usage" && <UsagePanel refreshKey={usageKey} />}
+        {tab === "rules" && <RulesPanel />}
         {tab === "audit" && (
           <AuditPanel
             key={room.id}

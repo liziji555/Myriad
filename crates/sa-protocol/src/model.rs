@@ -1962,6 +1962,29 @@ str_enum!(ReflexMode {
     Observe => "observe",
 });
 
+/// 一条规则到现在各种结果各几次（E6）。停用、改写都不清历史。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReflexStats {
+    pub reflex_id: ReflexId,
+    /// 传感器和组合亮起几次。
+    pub fired: u32,
+    /// 拦下几次。
+    pub blocked: u32,
+    /// 观察期本来会拦几次。
+    pub shadow: u32,
+    /// 拦截条件满足、放行几次。
+    pub passed: u32,
+    /// Bot 标的误拦。
+    pub misfire: u32,
+    /// 用户说这次拦错了。
+    pub overridden: u32,
+    /// 拦下以后那一步照样失败了。
+    pub failed: u32,
+    #[ts(type = "number | null")]
+    pub last_hit_at: Option<Millis>,
+}
+
 /// 一条反射规则：把一条靠自觉记不住的做法变成自动提醒或拦截。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
