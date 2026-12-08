@@ -9,7 +9,28 @@ export type MascotShapeId =
   | "wedge"
   | "hex"
   | "cloud"
-  | "teardrop";
+  | "teardrop"
+  | "bird"
+  | "star"
+  | "moon"
+  | "bear"
+  | "cat"
+  | "bunny"
+  | "octopus"
+  | "orange"
+  | "clover"
+  | "acorn"
+  | "ghost"
+  | "gourd"
+  | "cap"
+  | "robot"
+  | "plus"
+  | "fish"
+  | "frog"
+  | "gem"
+  | "heart"
+  | "chick"
+  | "mushroom";
 
 export type MascotColorId =
   | "black"
@@ -42,9 +63,21 @@ export interface MascotShapeDef {
   label: string;
   motion: MascotMotionClass;
   /** 224×224（中心 112,112）归一化 SVG 路径。 */
-  path: string;
-  /** 眼睛中心微调（相对于 112,112）。 */
+  path?: string;
+  /** 由几块拼成的造型；`round` 是描边宽度，用来把尖角磨圆或画出圆头的触手。 */
+  parts?: readonly MascotPart[];
+  /** 从身体上挖掉的部分（月牙缺口、蘑菇斑点）。 */
+  cuts?: readonly string[];
+  /** 眼睛中心微调（相对于 112,104）。 */
+  eyeOffsetX?: number;
   eyeOffsetY?: number;
+  /** 眼睛缩放，造型脸小时用。 */
+  eyeScale?: number;
+}
+
+export interface MascotPart {
+  d: string;
+  round?: number;
 }
 
 export interface MascotColorDef {
@@ -61,7 +94,37 @@ export interface MascotColorDef {
   accent: string;
 }
 
-/** 8 种造型，坐标系 viewBox="-18 -18 260 260"，中心 (112,112)。 */
+
+const n1 = (v: number) => Math.round(v * 10) / 10;
+
+function circle(cx: number, cy: number, r: number): string {
+  return `M${n1(cx - r)} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
+}
+
+function ellipse(cx: number, cy: number, rx: number, ry: number, deg = 0): string {
+  const a = (deg * Math.PI) / 180;
+  const x = n1(rx * Math.cos(a));
+  const y = n1(rx * Math.sin(a));
+  return `M${n1(cx + x)} ${n1(cy + y)}A${rx} ${ry} ${deg} 1 0 ${n1(cx - x)} ${n1(cy - y)}A${rx} ${ry} ${deg} 1 0 ${n1(cx + x)} ${n1(cy + y)}Z`;
+}
+
+function roundRect(x: number, y: number, w: number, h: number, r: number): string {
+  return `M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + h - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + h}H${x + r}A${r} ${r} 0 0 1 ${x} ${y + h - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`;
+}
+
+function poly(points: readonly (readonly [number, number])[]): string {
+  return `M${points.map(([x, y]) => `${n1(x)} ${n1(y)}`).join("L")}Z`;
+}
+
+function starPoints(cx: number, cy: number, outer: number, inner: number): [number, number][] {
+  return Array.from({ length: 10 }, (_, i) => {
+    const r = i % 2 === 0 ? outer : inner;
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    return [cx + r * Math.cos(a), cy + r * Math.sin(a)] as [number, number];
+  });
+}
+
+/** 造型，坐标系 viewBox="-18 -18 260 260"，中心 (112,112)。 */
 export const MASCOT_SHAPES: readonly MascotShapeDef[] = [
   {
     id: "blob",
@@ -113,6 +176,233 @@ export const MASCOT_SHAPES: readonly MascotShapeDef[] = [
     motion: "soft",
     eyeOffsetY: 22,
     path: "M121.5 24.9Q112 13.1 102.5 24.9L54.3 84.4C29.9 114.6 33 158.7 61.5 185.1C90 211.6 134.1 211.6 162.5 185.1C191 158.7 194.1 114.6 169.6 84.4Z",
+  },
+  {
+    id: "bird",
+    label: "小鸟",
+    motion: "bouncy",
+    eyeOffsetX: 10,
+    parts: [
+      { d: circle(122, 118, 80) },
+      { d: poly([[56, 98], [20, 118], [56, 136]]), round: 20 },
+      { d: poly([[184, 66], [214, 50], [206, 94]]), round: 18 },
+    ],
+  },
+  {
+    id: "star",
+    label: "星星",
+    motion: "angular",
+    eyeOffsetY: 14,
+    eyeScale: 0.82,
+    parts: [{ d: poly(starPoints(112, 122, 88, 44)), round: 30 }],
+  },
+  {
+    id: "moon",
+    label: "月牙",
+    motion: "soft",
+    eyeOffsetX: 14,
+    eyeScale: 0.9,
+    parts: [{ d: circle(112, 112, 90) }],
+    cuts: [circle(26, 126, 40)],
+  },
+  {
+    id: "bear",
+    label: "小熊",
+    motion: "soft",
+    eyeOffsetY: 18,
+    parts: [{ d: circle(52, 56, 30) }, { d: circle(172, 56, 30) }, { d: circle(112, 128, 80) }],
+  },
+  {
+    id: "cat",
+    label: "小猫",
+    motion: "soft",
+    eyeOffsetY: 26,
+    parts: [
+      { d: poly([[40, 100], [46, 26], [98, 66]]), round: 24 },
+      { d: poly([[184, 100], [178, 26], [126, 66]]), round: 24 },
+      { d: ellipse(112, 134, 86, 72) },
+    ],
+  },
+  {
+    id: "bunny",
+    label: "兔子",
+    motion: "bouncy",
+    eyeOffsetY: 46,
+    eyeScale: 0.86,
+    parts: [
+      { d: ellipse(84, 64, 18, 50, -8) },
+      { d: ellipse(140, 64, 18, 50, 8) },
+      { d: ellipse(112, 150, 74, 60) },
+    ],
+  },
+  {
+    id: "octopus",
+    label: "章鱼",
+    motion: "soft",
+    eyeOffsetY: -6,
+    parts: [
+      { d: "M66 140Q52 166 44 196", round: 28 },
+      { d: "M96 150Q92 178 96 206", round: 28 },
+      { d: "M128 150Q132 178 128 206", round: 28 },
+      { d: "M158 140Q172 166 180 196", round: 28 },
+      { d: ellipse(112, 100, 80, 72) },
+    ],
+  },
+  {
+    id: "orange",
+    label: "橘子",
+    motion: "bouncy",
+    eyeOffsetY: 22,
+    parts: [
+      { d: "M112 50L116 26", round: 12 },
+      { d: ellipse(144, 32, 26, 13, -24) },
+      { d: circle(112, 128, 80) },
+    ],
+  },
+  {
+    id: "clover",
+    label: "四叶草",
+    motion: "soft",
+    eyeOffsetY: 8,
+    eyeScale: 0.9,
+    parts: [
+      { d: circle(112, 62, 44) },
+      { d: circle(162, 112, 44) },
+      { d: circle(112, 162, 44) },
+      { d: circle(62, 112, 44) },
+      { d: circle(112, 112, 54) },
+    ],
+  },
+  {
+    id: "acorn",
+    label: "橡果",
+    motion: "bouncy",
+    eyeOffsetY: 34,
+    eyeScale: 0.9,
+    parts: [
+      { d: "M112 40L120 18", round: 14 },
+      { d: ellipse(112, 138, 72, 68) },
+      { d: "M24 96C24 58 64 38 112 38C160 38 200 58 200 96Q112 116 24 96Z", round: 8 },
+    ],
+  },
+  {
+    id: "ghost",
+    label: "幽灵",
+    motion: "soft",
+    eyeOffsetY: -8,
+    parts: [
+      {
+        d: "M32 112A80 80 0 0 1 192 112V188Q180 204 166 190Q152 176 139 190Q125 204 112 190Q99 176 85 190Q72 204 58 190Q44 176 32 188Z",
+        round: 10,
+      },
+    ],
+  },
+  {
+    id: "gourd",
+    label: "葫芦",
+    motion: "bouncy",
+    eyeOffsetY: 44,
+    eyeScale: 0.86,
+    parts: [
+      { d: "M112 26L120 12", round: 10 },
+      { d: circle(112, 72, 46) },
+      { d: circle(112, 148, 64) },
+    ],
+  },
+  {
+    id: "cap",
+    label: "帽子",
+    motion: "bouncy",
+    eyeOffsetY: 8,
+    eyeScale: 0.8,
+    parts: [
+      { d: circle(112, 64, 10) },
+      { d: ellipse(112, 150, 100, 26) },
+      { d: "M38 150A74 74 0 0 1 186 150Z" },
+    ],
+  },
+  {
+    id: "robot",
+    label: "机器人",
+    motion: "angular",
+    eyeOffsetY: 22,
+    parts: [
+      { d: "M112 64V30", round: 10 },
+      { d: circle(112, 26, 14) },
+      { d: roundRect(16, 106, 26, 46, 10) },
+      { d: roundRect(182, 106, 26, 46, 10) },
+      { d: roundRect(34, 62, 156, 128, 36) },
+    ],
+  },
+  {
+    id: "plus",
+    label: "十字",
+    motion: "angular",
+    eyeOffsetY: 8,
+    eyeScale: 0.86,
+    parts: [{ d: roundRect(74, 22, 76, 180, 26) }, { d: roundRect(22, 74, 180, 76, 26) }],
+  },
+  {
+    id: "fish",
+    label: "小鱼",
+    motion: "soft",
+    eyeOffsetX: -16,
+    eyeOffsetY: 6,
+    parts: [
+      { d: poly([[160, 112], [212, 70], [212, 154]]), round: 24 },
+      { d: ellipse(100, 112, 80, 64) },
+    ],
+  },
+  {
+    id: "frog",
+    label: "青蛙",
+    motion: "bouncy",
+    eyeOffsetY: -18,
+    eyeScale: 0.76,
+    parts: [{ d: circle(84, 84, 32) }, { d: circle(140, 84, 32) }, { d: ellipse(112, 144, 94, 62) }],
+  },
+  {
+    id: "gem",
+    label: "宝石",
+    motion: "angular",
+    eyeOffsetY: -10,
+    parts: [{ d: poly([[64, 44], [160, 44], [200, 94], [112, 192], [24, 94]]), round: 28 }],
+  },
+  {
+    id: "heart",
+    label: "爱心",
+    motion: "bouncy",
+    eyeOffsetY: 0,
+    eyeScale: 0.9,
+    parts: [
+      {
+        d: "M112 194C44 152 18 116 30 80C42 44 90 38 112 72C134 38 182 44 194 80C206 116 180 152 112 194Z",
+        round: 14,
+      },
+    ],
+  },
+  {
+    id: "chick",
+    label: "小鸡",
+    motion: "bouncy",
+    eyeOffsetY: 16,
+    parts: [
+      { d: ellipse(100, 42, 11, 24, -20) },
+      { d: ellipse(124, 40, 11, 24, 20) },
+      { d: circle(112, 126, 80) },
+    ],
+  },
+  {
+    id: "mushroom",
+    label: "蘑菇",
+    motion: "soft",
+    eyeOffsetY: 46,
+    eyeScale: 0.72,
+    parts: [
+      { d: roundRect(72, 100, 80, 104, 34) },
+      { d: "M22 112C22 58 62 28 112 28C162 28 202 58 202 112Q112 132 22 112Z", round: 8 },
+    ],
+    cuts: [circle(66, 76, 13), circle(150, 60, 10), circle(170, 98, 8)],
   },
 ];
 
@@ -222,17 +512,14 @@ export const MASCOT_COLORS: readonly MascotColorDef[] = [
 const LEGACY_SHAPES: Record<string, MascotShapeId> = {
   orb: "blob",
   capsule: "tablet",
-  star: "wedge",
   prism: "wedge",
   sprout: "teardrop",
-  cat: "cloud",
   shield: "hex",
   // Grok Bot 角色引擎用过的造型名
   circle: "blob",
-  diamond: "squircle",
-  sparkle: "wedge",
-  clover: "cloud",
-  flower: "cloud",
+  diamond: "gem",
+  sparkle: "star",
+  flower: "clover",
   drop: "teardrop",
   pill: "tablet",
   triangle: "wedge",

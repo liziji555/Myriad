@@ -44,7 +44,7 @@ interface Props {
 
 /**
  * Bot 专属档案面板（借鉴 DS-Bot DetailsDrawer & Grok Bot AgentSettingsPanel）：
- * - 76px 可盯鼠标、可点击戳一戳的动态大形象 + 一键打开「形象工作室」切换造型/配色/上传头像；
+ * - 76px 眼睛跟着鼠标、放上去会笑的动态大形象 + 一键打开「形象工作室」切换造型/配色/上传头像；
  * - 直接编辑名字、职责短标签、执行引擎（Harness）/档位、人设分工、启停与主控身份。
  */
 export function BotProfilePanel({
@@ -241,7 +241,7 @@ export function BotProfilePanel({
         </div>
       )}
 
-      {/* 顶部大形象展示区：可盯鼠标、可戳 360° 弹跳、一键打开形象工作室 */}
+      {/* 顶部大形象展示区：眼睛跟着鼠标、放上去会笑，一键打开形象工作室 */}
       <section className="sa-profile-hero">
         <BotMascot
           id={bot.id}

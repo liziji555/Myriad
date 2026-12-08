@@ -72,8 +72,10 @@ export function TaijiMascot({
                 <circle cx="50.5" cy="43.55" r="29" fill={PAPER} />
                 <circle cx="74.5" cy="85.11" r="19" fill={yin} />
               </g>
-              <path d={EYE_LEFT} fill={yin} />
-              <path d={EYE_RIGHT} fill={PAPER} />
+              <g className="sa-taiji-gaze">
+                <path d={EYE_LEFT} fill={yin} />
+                <path d={EYE_RIGHT} fill={PAPER} />
+              </g>
             </g>
             {rim}
           </>

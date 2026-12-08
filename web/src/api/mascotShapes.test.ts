@@ -42,13 +42,15 @@ describe("mascotShapes", () => {
     expect(subColor1.id).toBe(subColor2.id);
     expect(subColor1.id).not.toBe("black");
 
-    expect(resolveMascotShape("b-sub-1", "cat", false).id).toBe("cloud");
+    expect(resolveMascotShape("b-sub-1", "cat", false).id).toBe("cat");
+    expect(resolveMascotShape("b-sub-1", "sparkle", false).id).toBe("star");
     expect(resolveMascotShape("b-sub-1", "circle", false).id).toBe("blob");
     expect(resolveMascotShape("b-sub-1", "gear", false).id).toBe("hex");
     expect(resolveMascotColor("b-sub-1", "teal", false).id).toBe("cyan");
     expect(resolveMascotColor("b-sub-1", "pink", false).id).toBe("magenta");
     expect(resolveMascotColor("b-sub-1", "aurora", false).id).toBe("blue");
-    expect(MASCOT_SHAPES.length).toBe(8);
+    expect(MASCOT_SHAPES.length).toBe(29);
+    expect(new Set(MASCOT_SHAPES.map((s) => s.id)).size).toBe(MASCOT_SHAPES.length);
     expect(MASCOT_COLORS.length).toBe(11);
   });
 

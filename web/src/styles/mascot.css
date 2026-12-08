@@ -38,7 +38,12 @@
 }
 
 .sa-mascot-gaze {
-  transform: translate(calc(var(--sa-gx) * 8px), calc(var(--sa-gy) * 6px));
+  transform: translate(calc(var(--sa-gx) * 14px), calc(var(--sa-gy) * 11px));
+  transition: transform var(--sa-gaze-ms) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.sa-taiji-gaze {
+  transform: translate(calc(var(--sa-gx) * 4px), calc(var(--sa-gy) * 3px));
   transition: transform var(--sa-gaze-ms) cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -85,24 +90,6 @@
 
 .sa-mascot[data-state="idle"] .sa-mascot-eyes {
   animation: sa-m-blink-idle calc(5.4s * var(--sa-speed)) linear var(--sa-delay) infinite;
-}
-
-/* 鼠标悬停抚摸彩蛋（idle / done 状态下歪头蹭 + 变 ^ ^ 开心眼） */
-.sa-mascot[data-interactive="true"][data-state="idle"]:hover .sa-mascot-body {
-  animation: sa-m-nuzzle 0.85s ease-in-out infinite;
-}
-.sa-mascot[data-interactive="true"][data-state="idle"]:hover .sa-mascot-eye {
-  opacity: 0;
-}
-.sa-mascot[data-interactive="true"][data-state="idle"]:hover .sa-mascot-eye-happy,
-.sa-mascot[data-interactive="true"][data-state="idle"]:hover .sa-mascot-smile {
-  opacity: 1;
-}
-
-/* 戳一戳 360° 欢快旋转弹跳 */
-.sa-mascot[data-poked="true"] .sa-mascot-body,
-.sa-mascot[data-poked="true"] .sa-mascot-photo {
-  animation: sa-m-poke 0.72s cubic-bezier(0.22, 1, 0.36, 1) 1 !important;
 }
 
 /* ---------- 2. 思考 / 组织回复（歪头眯眼 + 向上思索） ---------- */
@@ -187,6 +174,23 @@
   opacity: 0;
 }
 .sa-mascot[data-state="sleeping"] .sa-mascot-eye-sleep {
+  opacity: 1;
+}
+
+/* ---------- 鼠标放上去：笑成 ^ ^，微微歪头（盖过各状态的动作） ---------- */
+.sa-mascot[data-happy="true"][data-state] .sa-mascot-body,
+.sa-mascot[data-happy="true"][data-state] .sa-mascot-photo {
+  animation: none;
+  transform: translateY(-2px) rotate(-9deg) scale(1.06);
+}
+.sa-mascot[data-happy="true"][data-state] .sa-mascot-eyes {
+  animation: none;
+}
+.sa-mascot[data-happy="true"][data-state] .sa-mascot-eye,
+.sa-mascot[data-happy="true"][data-state] .sa-mascot-eye-error {
+  opacity: 0;
+}
+.sa-mascot[data-happy="true"][data-state] .sa-mascot-eye-happy {
   opacity: 1;
 }
 
@@ -293,9 +297,6 @@
   filter: none;
   opacity: 0.4;
 }
-.sa-mascot[data-shape="taiji"][data-poked="true"] .sa-taiji-whole {
-  animation: sa-m-poke 0.72s cubic-bezier(0.22, 1, 0.36, 1) 1;
-}
 
 @keyframes sa-tj-roll {
   0%, 100% { transform: rotate(var(--sa-roll)); }
@@ -346,19 +347,6 @@
 @keyframes sa-m-blink-idle {
   0%, 42%, 46%, 94%, 98%, 100% { --sa-lid: 1; }
   44%, 96% { --sa-lid: 0.08; }
-}
-
-@keyframes sa-m-nuzzle {
-  0%, 100% { transform: rotate(5deg) scale(1.03, 0.97); }
-  50% { transform: rotate(-6deg) scale(0.98, 1.03); }
-}
-
-@keyframes sa-m-poke {
-  0% { transform: translateY(0) scale(1) rotate(0deg); }
-  25% { transform: translateY(-16px) scale(0.92, 1.1) rotate(160deg); }
-  65% { transform: translateY(2px) scale(1.12, 0.88) rotate(360deg); }
-  85% { transform: translateY(-3px) scale(0.97, 1.04) rotate(360deg); }
-  100% { transform: translateY(0) scale(1) rotate(360deg); }
 }
 
 @keyframes sa-m-ponder {
@@ -441,11 +429,6 @@
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
-  }
-  .sa-mascot[data-poked="true"] .sa-mascot-body,
-  .sa-mascot[data-poked="true"] .sa-mascot-photo,
-  .sa-mascot[data-shape="taiji"][data-poked="true"] .sa-taiji-whole {
-    animation: none !important;
   }
 }
 
@@ -537,8 +520,8 @@
 
 .sa-shape-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
   margin-bottom: 14px;
 }
 
@@ -546,8 +529,8 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 8px 4px;
+  gap: 3px;
+  padding: 6px 2px;
   border-radius: 12px;
   border: 1.5px solid var(--sa-border);
   background: var(--sa-surface);

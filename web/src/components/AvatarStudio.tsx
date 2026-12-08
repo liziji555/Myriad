@@ -150,7 +150,7 @@ export function AvatarStudioModal({
           </button>
         </header>
 
-        {/* 顶部实时动态预览台：可盯鼠标、可戳 360° 弹跳、可切换 9 种生命态预览 */}
+        {/* 顶部预览：眼睛跟着鼠标，放上去会笑，可切换 9 种状态 */}
         <div className="sa-studio-stage">
           <div className="sa-studio-preview">
             <BotMascot
@@ -165,7 +165,7 @@ export function AvatarStudioModal({
               gaze
               interactive
             />
-            <span className="sa-studio-hint">点我戳一下 / 移动鼠标</span>
+            <span className="sa-studio-hint">把鼠标放上来试试</span>
           </div>
           <div className="sa-studio-states" aria-label="预览角色状态动效">
             {PREVIEW_STATES.map((item) => (
@@ -207,7 +207,7 @@ export function AvatarStudioModal({
           <>
             {!isMaster && (
               <>
-                <p className="sa-studio-section-label">选择造型（8 款）</p>
+                <p className="sa-studio-section-label">选择造型（{MASCOT_SHAPES.length} 款）</p>
                 <div className="sa-shape-grid">
                   {MASCOT_SHAPES.map((item) => (
                     <button
@@ -222,7 +222,7 @@ export function AvatarStudioModal({
                         name={item.label}
                         shape={item.id}
                         color={color}
-                        size={34}
+                        size={30}
                         showBadge={false}
                       />
                       <span>{item.label}</span>

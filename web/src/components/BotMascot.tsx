@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import {
   mascotStateFromPresence,
   mascotTimingFor,
@@ -21,9 +21,9 @@ export interface BotMascotProps {
   state?: PresenceState | "streaming" | MascotState;
   activeTool?: string;
   size?: number;
-  /** 是否开启实时鼠标眼神追踪（适合大尺寸主 Bot 卡、档案页与形象预览）。 */
+  /** 眼睛跟着鼠标看；默认 22px 及以上开启。 */
   gaze?: boolean;
-  /** 是否允许点击戳一戳 360° 弹跳与悬停抚摸。 */
+  /** 鼠标放上去时笑成 ^ ^ 并微微歪头，默认开启。 */
   interactive?: boolean;
   /** 是否在右下角显示状态角标或右上角显示主 Bot 金星。 */
   showBadge?: boolean;
@@ -31,9 +31,8 @@ export interface BotMascotProps {
 }
 
 /**
- * 子 Bot 形象：8 种造型 × 11 种纯色，带各状态的动作。
- * 支持：空闲呼吸/随机眨眼/眼神追踪、思考歪头眯眼、搜索扫视、按造型工作编舞、派活前冲、
- * 等待审批跳动、完成欢呼 ^ ^、报错摇头 > <、停止/停用平静闭眼休眠。
+ * Bot 形象：多种造型 × 11 种纯色，带各状态的动作。
+ * 眼睛跟着鼠标看，鼠标放上去笑成 ^ ^；其余为各运行状态的动作和表情。
  */
 export function BotMascot({
   id,
@@ -45,13 +44,14 @@ export function BotMascot({
   state,
   activeTool,
   size = 28,
-  gaze = false,
-  interactive = false,
+  gaze,
+  interactive = true,
   showBadge = true,
   className,
 }: BotMascotProps) {
   const rootRef = useRef<HTMLSpanElement>(null);
-  const [poked, setPoked] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const cutId = `sa-cut-${useId().replace(/:/g, "")}`;
   const detectDark = () => {
     if (typeof document === "undefined") return false;
     const t = document.documentElement.dataset.theme;
@@ -81,56 +81,20 @@ export function BotMascot({
   const colorDef = resolveMascotColor(id, color, isMaster);
   const timing = mascotTimingFor(id);
 
-  // 异步平滑眼球追踪（仅在 gaze=true 且未休眠时启用，避免全局无谓计算）
+  const tracking = (gaze ?? size >= 22) && canonicalState !== "sleeping" && !image;
   useEffect(() => {
-    if (!gaze || canonicalState === "sleeping") return;
-    let raf = 0;
-    let lastX = 0;
-    let lastY = 0;
-    const update = () => {
-      raf = 0;
-      const el = rootRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const dx = (lastX - cx) / Math.max(rect.width * 2.2, 160);
-      const dy = (lastY - cy) / Math.max(rect.height * 2.2, 160);
-      const clampedX = Math.max(-1, Math.min(1, dx));
-      const clampedY = Math.max(-1, Math.min(1, dy));
-      el.style.setProperty("--sa-gx", clampedX.toFixed(3));
-      el.style.setProperty("--sa-gy", clampedY.toFixed(3));
-    };
-    const onMove = (event: PointerEvent) => {
-      lastX = event.clientX;
-      lastY = event.clientY;
-      if (!raf) raf = window.requestAnimationFrame(update);
-    };
-    const onLeave = () => {
-      const el = rootRef.current;
-      if (!el) return;
-      el.style.setProperty("--sa-gx", "0");
-      el.style.setProperty("--sa-gy", "0");
-    };
-    window.addEventListener("pointermove", onMove, { passive: true });
-    window.addEventListener("pointerleave", onLeave);
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerleave", onLeave);
-    };
-  }, [gaze, canonicalState]);
+    if (!tracking) return;
+    return followPointer(rootRef);
+  }, [tracking]);
 
-  const triggerPoke = () => {
-    if (!interactive || canonicalState === "sleeping") return;
-    setPoked(false);
-    window.requestAnimationFrame(() => setPoked(true));
-    window.setTimeout(() => setPoked(false), 740);
-  };
+  const happy = interactive && hovered && canonicalState !== "sleeping";
 
   const stops = isDark && colorDef.darkStops ? colorDef.darkStops : colorDef.stops;
   const eyeFill = isDark ? colorDef.eyeDark : colorDef.eyeLight;
   const eyeY = 104 + (shapeDef.eyeOffsetY ?? 0);
+  const eyeScale = shapeDef.eyeScale ?? 1;
+  const eyeFrame = `translate(${shapeDef.eyeOffsetX ?? 0} 0) translate(112 ${eyeY}) scale(${eyeScale}) translate(-112 ${-eyeY})`;
+  const parts = shapeDef.path ? [{ d: shapeDef.path }, ...(shapeDef.parts ?? [])] : (shapeDef.parts ?? []);
 
   const style: CSSProperties = {
     "--sa-mascot-size": `${size}px`,
@@ -164,16 +128,16 @@ export function BotMascot({
       data-motion={shapeDef.motion}
       data-shape={isMaster && !image ? "taiji" : shapeDef.id}
       data-color={colorDef.id}
-      data-interactive={interactive ? "true" : undefined}
-      data-poked={poked ? "true" : undefined}
-      onClick={interactive ? triggerPoke : undefined}
+      data-happy={happy ? "true" : undefined}
+      onPointerEnter={interactive ? () => setHovered(true) : undefined}
+      onPointerLeave={interactive ? () => setHovered(false) : undefined}
       aria-hidden="true"
     >
       {image ? (
         <img className="sa-mascot-photo" src={image} alt={name} draggable={false} />
       ) : isMaster ? (
         <TaijiMascot
-          state={canonicalState}
+          state={happy ? "done" : canonicalState}
           dark={isDark}
           small={size < 40}
         />
@@ -184,8 +148,31 @@ export function BotMascot({
           role="presentation"
           focusable="false"
         >
+          {shapeDef.cuts && (
+            <mask id={cutId} maskUnits="userSpaceOnUse" x="-18" y="-18" width="260" height="260">
+              <rect x="-18" y="-18" width="260" height="260" fill="#fff" />
+              {shapeDef.cuts.map((d) => (
+                <path key={d} d={d} fill="#000" />
+              ))}
+            </mask>
+          )}
           <g className="sa-mascot-body">
-            <path d={shapeDef.path} fill={stops[1]} />
+            <g mask={shapeDef.cuts ? `url(#${cutId})` : undefined} fill={stops[1]}>
+              {parts.map((part) =>
+                part.round ? (
+                  <path
+                    key={part.d}
+                    d={part.d}
+                    stroke={stops[1]}
+                    strokeWidth={part.round}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                ) : (
+                  <path key={part.d} d={part.d} />
+                ),
+              )}
+            </g>
 
             {/* 完成态星光微粒 */}
             <g className="sa-mascot-sparkles" fill={stops[0]}>
@@ -195,6 +182,7 @@ export function BotMascot({
             </g>
 
             {/* 眼睛与表情层 */}
+            <g transform={eyeFrame}>
             <g className="sa-mascot-gaze">
               <g className="sa-mascot-eyes">
                 {/* 常规活力双眸（带斜角灵动感） */}
@@ -266,6 +254,7 @@ export function BotMascot({
                 />
               </g>
             </g>
+            </g>
           </g>
         </svg>
       )}
@@ -329,4 +318,66 @@ export function MasterStar({ className }: { className?: string }) {
       <path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.4l-5.8 3.1 1.1-6.5L2.6 9.4l6.5-.9L12 2.6z" />
     </svg>
   );
+}
+
+type GazeTarget = { current: HTMLElement | null };
+const gazeTargets = new Set<GazeTarget>();
+let pointer: { x: number; y: number } | null = null;
+let gazeFrame = 0;
+
+function aimEyes() {
+  gazeFrame = 0;
+  for (const target of gazeTargets) {
+    const el = target.current;
+    if (!el) continue;
+    if (!pointer) {
+      el.style.setProperty("--sa-gx", "0");
+      el.style.setProperty("--sa-gy", "0");
+      continue;
+    }
+    const rect = el.getBoundingClientRect();
+    const dx = pointer.x - (rect.left + rect.width / 2);
+    const dy = pointer.y - (rect.top + rect.height / 2);
+    const dist = Math.hypot(dx, dy);
+    // 离得越近眼睛转得越多，远处也会略微朝鼠标看
+    const reach = Math.min(1, dist / Math.max(rect.width * 1.6, 90));
+    const x = dist ? (dx / dist) * reach : 0;
+    const y = dist ? (dy / dist) * reach : 0;
+    el.style.setProperty("--sa-gx", x.toFixed(3));
+    el.style.setProperty("--sa-gy", y.toFixed(3));
+  }
+}
+
+function scheduleAim() {
+  if (!gazeFrame) gazeFrame = window.requestAnimationFrame(aimEyes);
+}
+
+function onPointerMove(event: PointerEvent) {
+  pointer = { x: event.clientX, y: event.clientY };
+  scheduleAim();
+}
+
+function onPointerOut(event: PointerEvent) {
+  if (event.relatedTarget) return;
+  pointer = null;
+  scheduleAim();
+}
+
+/** 所有 Bot 共用一个鼠标监听，每帧统一算一次视线。 */
+function followPointer(target: GazeTarget): () => void {
+  if (gazeTargets.size === 0) {
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    document.addEventListener("pointerout", onPointerOut);
+  }
+  gazeTargets.add(target);
+  scheduleAim();
+  return () => {
+    gazeTargets.delete(target);
+    target.current?.style.setProperty("--sa-gx", "0");
+    target.current?.style.setProperty("--sa-gy", "0");
+    if (gazeTargets.size === 0) {
+      window.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("pointerout", onPointerOut);
+    }
+  };
 }
