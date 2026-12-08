@@ -75,6 +75,8 @@ const MAX_ROUNDS = 3;
 
 interface Props {
   room: Room;
+  /** 当前房间是否可删除（非 1v1 默认私聊房间，含成员被删后仅剩 1 人的协作房间）。 */
+  canDeleteRoom?: boolean;
   /** 房间里的 Bot，按进房间的先后。 */
   members: readonly Bot[];
   /** 所有 Bot。 */
@@ -85,7 +87,7 @@ interface Props {
 /** 正在编辑哪个 Bot；`"new"` 是新建。 */
 type Editing = Bot | "new" | null;
 
-export function MembersPanel({ room, members, bots, team }: Props) {
+export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props) {
   const [editing, setEditing] = useState<Editing>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -422,7 +424,7 @@ export function MembersPanel({ room, members, bots, team }: Props) {
         </p>
       )}
 
-      {isGroupRoom && (
+      {(canDeleteRoom ?? isGroupRoom) && (
         <>
           <h3 className="sa-panel-heading">管理房间</h3>
           <p className="sa-panel-note">

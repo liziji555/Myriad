@@ -1155,6 +1155,7 @@ function Shell() {
               width={layout.panelWidth}
               onResize={(panelWidth) => changeLayout({ panelWidth })}
               room={room}
+              canDeleteRoom={!directRoomIds.has(room.id)}
               members={members}
               bots={workspace.bots}
               team={workspace.team}
