@@ -49,7 +49,7 @@ describe("mascotShapes", () => {
     expect(resolveMascotShape("b-sub-1", "sparkle", false).id).toBe("star");
     expect(resolveMascotShape("b-sub-1", "blob", false).id).toBe("ball");
     expect(resolveMascotShape("b-sub-1", "gear", false).id).toBe("hexagon");
-    expect(resolveMascotShape("b-sub-1", "whale", false).id).toBe("penguin");
+    expect(resolveMascotShape("b-sub-1", "whale", false).id).toBe("owl");
     expect(resolveMascotColor("b-sub-1", "teal", false).id).toBe("cyan");
     expect(resolveMascotColor("b-sub-1", "pink", false).id).toBe("magenta");
     expect(resolveMascotColor("b-sub-1", "aurora", false).id).toBe("blue");

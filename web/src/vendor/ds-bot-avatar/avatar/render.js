@@ -58,6 +58,30 @@ export function shapesOf(rig, frame, scratch = {}) {
     }
   })
 
+  // Outlines traced on a ball (the taiji's): a point that has turned past the edge
+  // slides onto the edge, so the shape stays whole on the visible half.
+  if (scratch.curveRig !== rig) {
+    scratch.curveRig = rig
+    scratch.curves = rig.curves.map(({ fill, opacity, loops }) => ({ fill, opacity, loops: loops.map(loop => new Float32Array((loop.length / 3) * 2)) }))
+  }
+  const curves = scratch.curves
+  rig.curves.forEach(({ loops }, index) => {
+    loops.forEach((loop, l) => {
+      const out = curves[index].loops[l]
+      for (let i = 0, j = 0; i < loop.length; i += 3, j += 2) {
+        let x = loop[i], y = loop[i + 1], z = loop[i + 2]
+        const d = x * dir[0] + y * dir[1] + z * dir[2]
+        if (d < 0) {
+          const r = Math.hypot(x, y, z)
+          x -= d * dir[0]; y -= d * dir[1]; z -= d * dir[2]
+          const f = r / (Math.hypot(x, y, z) || 1)
+          x *= f; y *= f; z *= f
+        }
+        place(R[0] * x + R[1] * y + R[2] * z, R[3] * x + R[4] * y + R[5] * z, out, j)
+      }
+    })
+  })
+
   const eyes = []
   const eyeOf = []
   const pupil = 1 + frame.pupil
@@ -111,7 +135,7 @@ export function shapesOf(rig, frame, scratch = {}) {
       eyeOf.push(index)
     }
   })
-  return { body, paints, eyes, eyeOf, eyeFills: rig.eyeFills, accent: frame.accent, offset: [frame.x, frame.y] }
+  return { body, paints, curves, eyes, eyeOf, eyeFills: rig.eyeFills, accent: frame.accent, offset: [frame.x, frame.y] }
 }
 
 function surfaceFrame(sdf, p) {
@@ -192,6 +216,14 @@ export function drawShapes(ctx, shapes, ink, confetti = []) {
     ctx.beginPath()
     for (let k = 0, from = 0; k < paint.count; from = paint.ends[k], k += 1) facet(ctx, paint.points, from, paint.ends[k])
     ctx.fill('nonzero')
+    ctx.globalAlpha = 1
+  }
+  for (const curve of shapes.curves ?? []) {
+    ctx.globalAlpha = curve.opacity
+    ctx.fillStyle = curve.fill
+    ctx.beginPath()
+    for (const loop of curve.loops) polygon(ctx, loop)
+    ctx.fill('evenodd')
     ctx.globalAlpha = 1
   }
   ctx.globalCompositeOperation = 'source-over'
@@ -352,7 +384,10 @@ export function pathsOf(shapes) {
   }
   return {
     body: shapes.body.map(loop).join(''),
-    paints: shapes.paints.map(paint => ({ fill: paint.fill, opacity: paint.opacity, d: [...decalPolys(paint)].map(([from, to]) => poly(paint.points, from, to)).join('') })),
+    paints: [
+      ...shapes.paints.map(paint => ({ fill: paint.fill, opacity: paint.opacity, d: [...decalPolys(paint)].map(([from, to]) => poly(paint.points, from, to)).join('') })),
+      ...(shapes.curves ?? []).map(curve => ({ fill: curve.fill, opacity: curve.opacity, d: curve.loops.map(pts => poly(pts)).join('') })),
+    ],
     eyes: shapes.eyes.map(pts => poly(pts)).join(''),
   }
 }

@@ -81,7 +81,7 @@ export function* rigSteps(model, { view = VIEW, cell = model.cell ?? 0.05 } = {}
     return out
   })
   const paints = []
-  for (const paint of model.paints ?? []) paints.push({ fill: paint.fill, opacity: paint.opacity ?? 1, faces: yield* clipSteps(mesh, paint.region) })
+  for (const paint of model.curves ? [] : model.paints ?? []) paints.push({ fill: paint.fill, opacity: paint.opacity ?? 1, faces: yield* clipSteps(mesh, paint.region) })
   yield
   // Decals at rest, in the box: the faces turned to the viewer.
   const decals = []
@@ -109,7 +109,7 @@ export function* rigSteps(model, { view = VIEW, cell = model.cell ?? 0.05 } = {}
     const tilt = Math.atan2(R[0] * eye.v[0] + R[1] * eye.v[1] + R[2] * eye.v[2], R[3] * eye.v[0] + R[4] * eye.v[1] + R[5] * eye.v[2]) + eye.tilt
     return { x, y, tilt, w: eye.w * eye.size * across(eye.u) * Math.min(1, facing / 0.15), h: eye.h * eye.size * across(eye.v) }
   }))
-  return { sdf: model.sdf, mesh, view, cx, cy, scale, bottom: 50 + ((cy - y0) * scale), eyes, look, paints, eyeFills: model.eyeFills }
+  return { sdf: model.sdf, mesh, view, cx, cy, scale, bottom: 50 + ((cy - y0) * scale), eyes, look, paints, curves: model.curves ?? [], eyeFills: model.eyeFills }
 }
 
 // Where an eye may be, at rest: a grid over the mark's box, FREE_CELL units a cell, set

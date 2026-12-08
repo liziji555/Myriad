@@ -20,7 +20,7 @@ export type MascotShapeId =
   | "slime"
   | "ghost"
   | "chick"
-  | "penguin"
+  | "owl"
   | "jelly"
   | "mushroom";
 
@@ -86,7 +86,7 @@ export const MASCOT_SHAPES: readonly MascotShapeDef[] = [
   { id: "slime", label: "史莱姆" },
   { id: "ghost", label: "幽灵" },
   { id: "chick", label: "小鸡" },
-  { id: "penguin", label: "企鹅" },
+  { id: "owl", label: "猫头鹰" },
   { id: "jelly", label: "水母" },
   { id: "mushroom", label: "蘑菇" },
 ];
@@ -227,7 +227,7 @@ const LEGACY_SHAPES: Record<string, MascotShapeId> = {
   cap: "mushroom",
   robot: "square",
   fish: "drop",
-  whale: "penguin",
+  whale: "owl",
   spark: "star",
   puppy: "ghost",
   kitty: "ghost",
@@ -239,10 +239,10 @@ const LEGACY_SHAPES: Record<string, MascotShapeId> = {
   fox: "chick",
   frog: "slime",
   hamster: "ball",
-  owl: "chick",
+  penguin: "owl",
   dumpling: "peanut",
   pudding: "pill",
-  seal: "penguin",
+  seal: "owl",
   snail: "pebble",
   rocket: "triangle",
   cactus: "plus",

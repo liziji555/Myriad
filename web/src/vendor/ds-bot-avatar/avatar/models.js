@@ -16,7 +16,7 @@ export const ORDER = [
   'ball', 'square', 'star', 'triangle', 'hexagon',
   'drop', 'pill', 'heart', 'cloud', 'gem',
   'moon', 'plus', 'pebble', 'peanut', 'slime',
-  'ghost', 'chick', 'penguin', 'jelly', 'mushroom',
+  'ghost', 'chick', 'owl', 'jelly', 'mushroom',
 ]
 
 const TO_WORLD = mm(rz(VIEW.roll), mm(rx(VIEW.pitch), ry(VIEW.yaw)))
@@ -30,6 +30,59 @@ const core = (dy = 0, scale = [1, 1, 1]) => ellipsoid([0, CORE.c[1] + dy, 0], CO
 const EYES = [[-0.26, 0.1], [0.26, 0.1]]
 const EYE = 0.96
 const eyesAt = (dy = 0, dx = 0) => EYES.map(([x, y]) => [x + Math.sign(x) * dx, y + dy])
+
+// The outlines of the region where f(u, v) < 0, over [lo, hi]² in steps of h: closed
+// loops of [u, v] points (marching squares, crossings placed linearly on the edges).
+function contours2(f, lo, hi, h) {
+  const n = Math.round((hi - lo) / h) + 1
+  const val = new Float64Array(n * n)
+  for (let j = 0; j < n; j += 1) for (let i = 0; i < n; i += 1) val[j * n + i] = f(lo + i * h, lo + j * h)
+  const at = (i, j) => val[j * n + i]
+  const cross = (a, b, pa, pb) => {
+    const t = a / (a - b)
+    return [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t]
+  }
+  const points = new Map()
+  const links = new Map()
+  const link = (a, b) => {
+    links.set(a, [...(links.get(a) ?? []), b])
+    links.set(b, [...(links.get(b) ?? []), a])
+  }
+  for (let j = 0; j < n - 1; j += 1) {
+    for (let i = 0; i < n - 1; i += 1) {
+      const c = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]]
+      const v = c.map(([x, y]) => at(x, y))
+      const edges = []
+      for (let e = 0; e < 4; e += 1) {
+        const a = v[e], b = v[(e + 1) % 4]
+        if ((a < 0) === (b < 0)) continue
+        const [p, q] = [c[e], c[(e + 1) % 4]]
+        const key = p[1] === q[1] ? `h${Math.min(p[0], q[0])},${p[1]}` : `v${p[0]},${Math.min(p[1], q[1])}`
+        if (!points.has(key)) points.set(key, cross(a, b, [lo + p[0] * h, lo + p[1] * h], [lo + q[0] * h, lo + q[1] * h]))
+        edges.push(key)
+      }
+      if (edges.length === 2) link(edges[0], edges[1])
+      else if (edges.length === 4) { link(edges[0], edges[1]); link(edges[2], edges[3]) }
+    }
+  }
+  const loops = []
+  const seen = new Set()
+  for (const start of links.keys()) {
+    if (seen.has(start)) continue
+    const loop = []
+    let prev = null
+    let at = start
+    while (at && !seen.has(at)) {
+      seen.add(at)
+      loop.push(points.get(at))
+      const next = links.get(at).find(k => k !== prev && !seen.has(k))
+      prev = at
+      at = next
+    }
+    if (loop.length > 12) loops.push(loop)
+  }
+  return loops
+}
 
 // The Main Bot: the original taiji art (a 120-unit picture: a white disc of radius 48
 // with a rolled yin half, two slanted capsule eyes and a rim), laid on a ball. The
@@ -59,9 +112,19 @@ function taiji() {
     const p = mul(TO_OBJECT, [X, Y, Math.sqrt(R * R - X * X - Y * Y)])
     return [+p[0].toFixed(4), +p[1].toFixed(4)]
   }
+  const lift = ([u, v]) => {
+    const X = (u - 60) * k
+    const Y = (60 - v) * k
+    return mul(TO_OBJECT, [X, Y, Math.sqrt(Math.max(0, R * R - X * X - Y * Y))])
+  }
+  const flat = sign => (u, v) => Math.max(sign * yin(u, v), disc(u, v, 60, 60, 48))
+  const curve = (sign, fill) => ({ fill, opacity: 1, loops: contours2(flat(sign), 8, 112, 0.5).map(loop => Float32Array.from(loop.flatMap(lift))) })
   return {
     cell: 0.035,
     sdf: sphere([0, 0, 0], R),
+    // The live mark draws the pattern from these traced outlines, so its edges stay
+    // smooth; `paints` is what the static table is built from.
+    curves: [curve(-1, TAIJI_PAPER), curve(1, TAIJI_INK)],
     paintAll: true,
     eyesOverPaint: true,
     eyes: [eyeAt(64.93, 44.34), eyeAt(87.3, 33.73)],
@@ -205,16 +268,16 @@ export function createModels() {
       eye: EYE,
       paints: [{ region: front(ellipse2(0, -0.16, 0.1, 0.07), 0.3), fill: '#FFB020', opacity: 1 }],
     },
-    penguin: {
-      sdf: smin(0.1,
-        core(0.02, [0.96, 1.04, 1]),
-        ellipsoid([-0.8, -0.18, 0], [0.1, 0.28, 0.14], -16),
-        ellipsoid([0.8, -0.18, 0], [0.1, 0.28, 0.14], 16),
-        ellipsoid([-0.24, -0.8, 0.2], [0.16, 0.06, 0.14]),
-        ellipsoid([0.24, -0.8, 0.2], [0.16, 0.06, 0.14])),
+    owl: {
+      sdf: smin(0.08,
+        core(0, [1, 1.04, 1]),
+        roundCone([-0.46, 0.56, -0.06], [-0.62, 0.86, -0.1], 0.16, 0.04),
+        roundCone([0.46, 0.56, -0.06], [0.62, 0.86, -0.1], 0.16, 0.04),
+        ellipsoid([-0.82, -0.18, -0.04], [0.1, 0.34, 0.2], -8),
+        ellipsoid([0.82, -0.18, -0.04], [0.1, 0.34, 0.2], 8)),
       eyes: eyesAt(),
       eye: EYE,
-      paints: [{ region: front(ellipse2(0, -0.12, 0.56, 0.6)), fill: '#FFFFFF', opacity: 0.94 }],
+      paints: [{ region: front(ellipse2(0, -0.12, 0.07, 0.05), 0.3), fill: '#FFB020', opacity: 1 }],
     },
     jelly: {
       sdf: smin(0.12,
