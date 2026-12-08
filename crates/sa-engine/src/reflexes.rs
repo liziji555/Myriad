@@ -352,9 +352,11 @@ impl Engine {
                 let promoted = promote_ready(tx)?;
                 let mut notes: Vec<String> = promoted
                     .iter()
-                    .map(|name| {
+                    .filter(|r| in_scope(r, scope))
+                    .map(|r| {
                         format!(
-                            "【规则「{name}」观察期满】{PROMOTE_AFTER} 次本来会拦都没被标成误拦，从这次起真拦。"
+                            "【规则「{}」观察期满】{PROMOTE_AFTER} 次本来会拦都没被标成误拦，从这次起真拦。",
+                            r.name
                         )
                     })
                     .collect();
@@ -374,10 +376,10 @@ impl Engine {
             })())
         })??;
         let (verdict, promoted) = verdict;
-        for name in promoted {
+        for reflex in promoted {
             self.audit(Audit::system(
                 "reflex.promoted",
-                format!("规则「{name}」观察期满，改成真拦"),
+                format!("规则「{}」观察期满，改成真拦", reflex.name),
             ));
         }
         Ok(verdict)
@@ -448,8 +450,8 @@ impl Engine {
     }
 }
 
-/// 观察中的拦截：从上次改写起本来会拦够了次数、没被标过误拦，就改成真拦。返回改了的规则名。
-fn promote_ready(tx: &Transaction<'_>) -> Result<Vec<String>> {
+/// 观察中的拦截：从上次改写起本来会拦够了次数、没被标过误拦，就改成真拦。返回改了的规则。
+fn promote_ready(tx: &Transaction<'_>) -> Result<Vec<Reflex>> {
     let mut promoted = vec![];
     for mut reflex in store::list(tx)? {
         if reflex.kind != ReflexKind::Guard || reflex.mode != ReflexMode::Observe {
@@ -463,7 +465,7 @@ fn promote_ready(tx: &Transaction<'_>) -> Result<Vec<String>> {
         reflex.mode = ReflexMode::Enforce;
         reflex.updated_at = now_ms();
         store::update(tx, &reflex)?;
-        promoted.push(reflex.name);
+        promoted.push(reflex);
     }
     Ok(promoted)
 }
@@ -1380,6 +1382,34 @@ mod tests {
             }),
             Err(EngineError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn promotion_notices_stay_with_the_bots_the_guard_applies_to() {
+        let (engine, scope) = setup();
+        let guard = engine
+            .create_reflex(SaveReflexRequest {
+                bot_id: Some(scope.bot_id.clone()),
+                tool: Some("shell".into()),
+                mode: None,
+                ..request("只管我", ReflexKind::Guard)
+            })
+            .unwrap();
+        sensor(&engine, "全队都听", ReflexEvent::ToolCall, "zzz");
+        for _ in 0..PROMOTE_AFTER {
+            engine.reflex_guard(&scope, "shell", "ls").unwrap();
+        }
+        let other = ReflexScope {
+            bot_id: BotId::from("someone-else".to_string()),
+            ..scope.clone()
+        };
+        let verdict = engine.reflex_guard(&other, "shell", "ls").unwrap();
+        assert!(verdict.blocked.is_none(), "{verdict:?}");
+        assert!(verdict.notes.is_empty(), "{verdict:?}");
+        assert_eq!(
+            engine.get_reflex(&guard.id).unwrap().unwrap().mode,
+            ReflexMode::Enforce
+        );
     }
 
     #[test]
