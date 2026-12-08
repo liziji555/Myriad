@@ -37,7 +37,10 @@ pub(crate) async fn remind(
     inputs: &mut Vec<UserInput>,
 ) {
     let (engine, scope) = (engine.clone(), scope.clone());
-    let texts: Vec<String> = inputs.iter().map(|i| i.content.clone()).collect();
+    let texts: Vec<String> = inputs
+        .iter()
+        .map(|i| spoken(&i.content).to_string())
+        .collect();
     let notes = db(move || {
         let mut notes = engine.reflex_take_pending(&scope)?;
         for text in &texts {
@@ -56,6 +59,23 @@ pub(crate) async fn remind(
             message_id: None,
             message_seq: None,
         });
+    }
+}
+
+/// 房间里的话前面带着「【用户】」这样的说话人标注，规则听的是后面的原话。
+fn spoken(content: &str) -> &str {
+    content
+        .strip_prefix('【')
+        .and_then(|rest| rest.split_once('】'))
+        .map_or(content, |(_, said)| said)
+}
+
+/// 工具被拦下时不会有工具结果，这次触发的提醒附在拦截原因后面。
+fn with_notes(reason: String, notes: &[String]) -> String {
+    if notes.is_empty() {
+        reason
+    } else {
+        format!("{reason}\n{}", notes.join("\n"))
     }
 }
 
@@ -104,18 +124,26 @@ impl HookBackend for ReflexHooks {
     ) -> HookOutcome {
         let (engine, scope) = (self.engine.clone(), self.scope.clone());
         let (name, text) = (tool.to_string(), input_text(input));
+        let mut notes = vec![];
         match db(move || engine.reflex_guard(&scope, &name, &text)).await {
             Ok(verdict) => {
                 if let Some(reason) = verdict.blocked {
-                    return HookOutcome::Block(reason);
+                    return HookOutcome::Block(with_notes(reason, &verdict.notes));
                 }
-                self.early.lock().unwrap().extend(verdict.notes);
+                notes = verdict.notes;
             }
             Err(error) => tracing::warn!(tool, "反射规则出错，这次照常放行：{error}"),
         }
-        match self.plugins(workdir, ctx) {
+        let outcome = match self.plugins(workdir, ctx) {
             Some(p) => p.run_pre_tool(tool, input, cancel).await,
             None => HookOutcome::Allow { feedback: None },
+        };
+        match outcome {
+            HookOutcome::Block(reason) => HookOutcome::Block(with_notes(reason, &notes)),
+            other => {
+                self.early.lock().unwrap().extend(notes);
+                other
+            }
         }
     }
 
@@ -165,5 +193,26 @@ impl HookBackend for ReflexHooks {
             Some(p) => p.run_stop(reply_text, cancel).await,
             None => HookOutcome::Allow { feedback: None },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_hear_what_was_said_not_who_said_it() {
+        assert_eq!(spoken("【用户（@Butler）】deploy now"), "deploy now");
+        assert_eq!(spoken("deploy now"), "deploy now");
+        assert_eq!(spoken("【没有收尾"), "【没有收尾");
+    }
+
+    #[test]
+    fn blocked_calls_carry_their_reminders() {
+        assert_eq!(with_notes("拦下".into(), &[]), "拦下");
+        assert_eq!(
+            with_notes("拦下".into(), &["先跑测试".into()]),
+            "拦下\n先跑测试"
+        );
     }
 }
