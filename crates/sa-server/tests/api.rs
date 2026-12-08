@@ -215,14 +215,20 @@ async fn create_room_then_list() {
         .unwrap()
         .id;
 
-    // 少于 2 个成员（0 个或 1 个）直接拒绝，不再自动塞 Bot。
-    for bad in [
-        r#"{"name":"零成员"}"#.to_string(),
-        format!(r#"{{"name":"单成员","member_bot_ids":["{}"]}}"#, bot1),
-    ] {
-        let resp = app.clone().oneshot(post("/api/rooms", &bad)).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad}");
-    }
+    // 0 个成员直接拒绝，不再自动塞 Bot；1 个成员是和它的单聊，可以建。
+    let resp = app
+        .clone()
+        .oneshot(post("/api/rooms", r#"{"name":"零成员"}"#))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let direct = format!(r#"{{"name":"单聊","member_bot_ids":["{}"]}}"#, bot1);
+    let resp = app
+        .clone()
+        .oneshot(post("/api/rooms", &direct))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
 
     let body = format!(
         r#"{{"name":"个人助理","member_bot_ids":["{}","{}"]}}"#,
@@ -245,7 +251,7 @@ async fn create_room_then_list() {
     assert_eq!(created.member_bot_ids, vec![bot1, bot2]);
 
     let rooms: Vec<Room> = json(app.oneshot(get("/api/rooms")).await.unwrap()).await;
-    assert_eq!(rooms.len(), 2);
+    assert_eq!(rooms.len(), 3);
     assert!(rooms.contains(&created));
 }
 

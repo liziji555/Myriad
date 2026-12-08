@@ -233,9 +233,12 @@ impl Engine {
                     members.push(id.clone());
                 }
             }
-            if !(team::MIN_ROOM_MEMBERS..=team::MAX_ROOM_MEMBERS).contains(&members.len()) {
+            // 1 个成员是和这个 Bot 的单聊；群聊要 2 到 6 个。
+            if members.len() != 1
+                && !(team::MIN_ROOM_MEMBERS..=team::MAX_ROOM_MEMBERS).contains(&members.len())
+            {
                 return Ok(Err(EngineError::Invalid(format!(
-                    "房间成员数必须在 {} 到 {} 个之间",
+                    "群聊成员数必须在 {} 到 {} 个之间",
                     team::MIN_ROOM_MEMBERS,
                     team::MAX_ROOM_MEMBERS
                 ))));
@@ -474,5 +477,33 @@ mod tests {
         // 从存储回读也必须保持建房时的成员顺序，不能被 BotId 字典序打乱。
         let stored = engine.get_room(&room.id).unwrap();
         assert_eq!(stored.member_bot_ids, vec![b.id, a.id]);
+    }
+
+    #[test]
+    fn create_room_with_allows_a_direct_chat_but_not_an_empty_or_oversized_group() {
+        let engine = engine();
+        let bots: Vec<_> = (0..7)
+            .map(|i| {
+                engine
+                    .create_bot(&format!("b{i}"), sa_protocol::ModelTier::Mid, "")
+                    .unwrap()
+            })
+            .collect();
+        let req = |n: usize| sa_protocol::CreateRoomRequest {
+            name: "r".into(),
+            member_bot_ids: Some(bots[..n].iter().map(|b| b.id.clone()).collect()),
+            host_bot_id: None,
+            discussion: None,
+        };
+        let direct = engine.create_room_with(&req(1)).unwrap();
+        assert_eq!(direct.member_bot_ids, vec![bots[0].id.clone()]);
+        assert_eq!(direct.host_bot_id.as_ref(), Some(&bots[0].id));
+        assert!(engine.create_room_with(&req(6)).is_ok());
+        for n in [0, 7] {
+            assert!(matches!(
+                engine.create_room_with(&req(n)),
+                Err(EngineError::Invalid(_))
+            ));
+        }
     }
 }
