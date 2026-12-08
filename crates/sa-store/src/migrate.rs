@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0024_message_result_card.sql"),
     include_str!("../migrations/0025_master_default_label.sql"),
     include_str!("../migrations/0026_master_default_name.sql"),
+    include_str!("../migrations/0027_reflexes.sql"),
 ];
 
 pub const LATEST_SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

@@ -8,7 +8,7 @@ use sa_llm::MockProvider;
 use sa_orchestrator::{Orchestrator, ResolvedModel, Settings, SingleModel};
 use sa_protocol::{
     ApiError, Bot, Event, EventKind, Health, Message, MessageDelta, MessagePage, MessageState,
-    PermissionRule, Room, RoomActivity, Sender, StepState, StopResponse, StreamReady,
+    PermissionRule, Reflex, Room, RoomActivity, Sender, StepState, StopResponse, StreamReady,
 };
 use sa_server::{router, AppState};
 use sa_store::Store;
@@ -1890,4 +1890,97 @@ async fn task_result_and_diff_endpoints_expose_result_card_and_errors() {
             .status(),
         StatusCode::NOT_FOUND
     );
+}
+
+/// 反射规则：建、查、改、删；拦截在工具执行前拦下，工具结果上的提醒跟着结果给 Bot。
+#[tokio::test]
+async fn reflexes_guard_tools_and_remind_on_results() {
+    let (app, engine) = app();
+    let room = engine.list_rooms().unwrap().pop().unwrap();
+    let path = format!("/api/rooms/{}/messages", room.id);
+    let say = |text: &str| post(&path, &serde_json::json!({ "content": text }).to_string());
+    let status = |request: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+
+    assert_eq!(
+        status(post(
+            "/api/reflexes",
+            r#"{"name":"空","kind":"guard","message":"x"}"#
+        ))
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let created = app
+        .clone()
+        .oneshot(post(
+            "/api/reflexes",
+            r#"{"name":"别删","kind":"guard","tool":"shell","pattern":"rm -rf","message":"不许删"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let guard: Reflex = json(created).await;
+    let sensor: Reflex = json(
+        app.clone()
+            .oneshot(post(
+                "/api/reflexes",
+                r#"{"name":"读完","kind":"sensor","event":"tool_result","tool":"read","pattern":".","message":"读完记得核对路径"}"#,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let all: Vec<Reflex> = json(app.clone().oneshot(get("/api/reflexes")).await.unwrap()).await;
+    assert_eq!(all.len(), 2);
+
+    assert_eq!(
+        status(say("运行 `rm -rf build`")).await,
+        StatusCode::CREATED
+    );
+    let messages = settled(&app, &room, 2).await;
+    let step = &messages[1].steps[0];
+    assert_ne!(step.state, StepState::Ok, "{step:?}");
+    assert_eq!(step.approval, None);
+    assert!(
+        step.output.as_deref().unwrap_or("").contains("不许删"),
+        "{step:?}"
+    );
+
+    assert_eq!(status(say("读一下 `README.md`")).await, StatusCode::CREATED);
+    let messages = settled(&app, &room, 4).await;
+    let step = &messages[3].steps[0];
+    assert!(
+        step.output
+            .as_deref()
+            .unwrap_or("")
+            .contains("【提醒 · 读完】读完记得核对路径"),
+        "{step:?}"
+    );
+
+    let updated = app
+        .clone()
+        .oneshot(send(
+            "PUT",
+            &format!("/api/reflexes/{}", guard.id),
+            r#"{"name":"别删","kind":"guard","tool":"shell","pattern":"rm -rf","enabled":false}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert!(!json::<Reflex>(updated).await.enabled);
+    let one: Reflex = json(
+        app.clone()
+            .oneshot(get(&format!("/api/reflexes/{}", sensor.id)))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(one.name, "读完");
+
+    let gone = format!("/api/reflexes/{}", sensor.id);
+    assert_eq!(status(delete(&gone)).await, StatusCode::NO_CONTENT);
+    assert_eq!(status(delete(&gone)).await, StatusCode::NOT_FOUND);
+    assert_eq!(status(get(&gone)).await, StatusCode::NOT_FOUND);
 }

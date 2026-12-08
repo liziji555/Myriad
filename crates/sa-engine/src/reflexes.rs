@@ -1,0 +1,1061 @@
+//! 反射规则：把一条靠自觉记不住的做法做成自动提醒或拦截（03 第 6 节失败免疫）。
+//!
+//! 传感器在四个时刻（收到的话、Bot 的回复、工具执行前、工具执行后）用正则听事件，亮起时提醒一句；
+//! 组合把几条传感器按「全都亮 / 任一亮 / 按顺序依次亮」拼起来，抑制项亮着时算不满足；
+//! 拦截在工具执行前把关：输入不满足就拦下，并说明还差什么。
+
+use crate::{now_ms, Audit, Engine, EngineError, Result};
+use regex::{Regex, RegexBuilder};
+use sa_protocol::{
+    BotId, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexOp, RoomId,
+    SaveReflexRequest,
+};
+use sa_store::reflexes::{self as store, ReflexState, PERMANENT_SCOPE};
+use sa_store::{bots, rooms, Transaction};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+
+/// Bot 管规则用的工具。它永远不被拦：坏掉的拦截规则也拦不住修它的那次调用。
+pub const REFLEX_TOOL: &str = "reflex";
+
+const MAX_NAME_CHARS: usize = 60;
+const MAX_MESSAGE_CHARS: usize = 2_000;
+const MAX_PATTERN_CHARS: usize = 1_000;
+/// 只拿前面这么多字去匹配，太长的工具结果不整段跑正则。
+const MAX_MATCH_CHARS: usize = 20_000;
+const REGEX_SIZE_LIMIT: usize = 1 << 20;
+const MAX_DEPTH: usize = 16;
+const MAX_PROPAGATE_ROUNDS: usize = 32;
+const REGEX_CACHE_LIMIT: usize = 256;
+
+/// 一次事件发生在哪：哪个房间、哪个 Bot、哪个会话。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReflexScope {
+    pub room_id: RoomId,
+    pub bot_id: BotId,
+    /// 会话 ID。保持到会话结束的规则在这里亮着。
+    pub session: String,
+}
+
+/// 工具执行前的判断：拦不拦，以及这次调用触发的提醒。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuardVerdict {
+    pub blocked: Option<String>,
+    pub notes: Vec<String>,
+}
+
+impl Engine {
+    pub fn list_reflexes(&self) -> Result<Vec<Reflex>> {
+        Ok(self.store.read(store::list)?)
+    }
+
+    pub fn get_reflex(&self, id: &ReflexId) -> Result<Option<Reflex>> {
+        Ok(self.store.read(|c| store::get(c, id))?)
+    }
+
+    pub fn create_reflex(&self, request: SaveReflexRequest) -> Result<Reflex> {
+        let now = now_ms();
+        let reflex = build(ReflexId::new(), request, now, now)?;
+        self.store.write(|tx| {
+            split((|| {
+                validate(tx, &reflex)?;
+                store::insert(tx, &reflex)?;
+                Ok(())
+            })())
+        })??;
+        self.audit(Audit::user(
+            "reflex.created",
+            format!("新建了规则「{}」", reflex.name),
+        ));
+        Ok(reflex)
+    }
+
+    /// 整条改写。改写后这条规则在各个会话里的状态从头算。
+    pub fn update_reflex(&self, id: &ReflexId, request: SaveReflexRequest) -> Result<Reflex> {
+        let reflex = self.store.write(|tx| {
+            split((|| {
+                let Some(old) = store::get(tx, id)? else {
+                    return Ok(None);
+                };
+                let reflex = build(id.clone(), request, old.created_at, now_ms())?;
+                validate(tx, &reflex)?;
+                if reflex.kind == ReflexKind::Guard {
+                    let all = store::list(tx)?;
+                    if let Some(user) = all.iter().find(|r| references(r, id)) {
+                        return Err(EngineError::Invalid(format!(
+                            "规则「{}」把它当输入用，不能改成拦截",
+                            user.name
+                        )));
+                    }
+                }
+                store::update(tx, &reflex)?;
+                store::reset_state(tx, id)?;
+                Ok(Some(reflex))
+            })())
+        })??;
+        let reflex = reflex.ok_or_else(|| EngineError::NotFound("没有这条规则".into()))?;
+        self.audit(Audit::user(
+            "reflex.updated",
+            format!("改了规则「{}」", reflex.name),
+        ));
+        Ok(reflex)
+    }
+
+    /// 删除一条，别的规则里引用它的地方一起去掉。返回是否真的有这条。
+    pub fn delete_reflex(&self, id: &ReflexId) -> Result<bool> {
+        let gone = self.store.write(|tx| {
+            split((|| {
+                let Some(reflex) = store::get(tx, id)? else {
+                    return Ok(None);
+                };
+                for mut other in store::list(tx)? {
+                    if other.id != *id && references(&other, id) {
+                        other.inputs.retain(|x| x != id);
+                        other.inhibitors.retain(|x| x != id);
+                        store::update(tx, &other)?;
+                        store::reset_state(tx, &other.id)?;
+                    }
+                }
+                store::delete(tx, id)?;
+                Ok(Some(reflex))
+            })())
+        })??;
+        let Some(reflex) = gone else {
+            return Ok(false);
+        };
+        self.audit(Audit::user(
+            "reflex.removed",
+            format!("删除了规则「{}」", reflex.name),
+        ));
+        Ok(true)
+    }
+
+    /// 一件事发生了：亮起该亮的传感器和组合，返回要给 Bot 的提醒。
+    pub fn reflex_sense(
+        &self,
+        scope: &ReflexScope,
+        event: ReflexEvent,
+        tool: Option<&str>,
+        text: &str,
+    ) -> Result<Vec<String>> {
+        if !self.store.read(store::any_enabled)? {
+            return Ok(vec![]);
+        }
+        self.store.write(|tx| {
+            split((|| {
+                let Some(mut eval) = Eval::load(tx, scope)? else {
+                    return Ok(vec![]);
+                };
+                eval.sense(event, tool, text);
+                eval.save(tx)?;
+                Ok(eval.notes)
+            })())
+        })?
+    }
+
+    /// 工具执行前：先当作一次「工具调用」事件听一遍，再看有没有拦截规则要拦。
+    pub fn reflex_guard(
+        &self,
+        scope: &ReflexScope,
+        tool: &str,
+        input: &str,
+    ) -> Result<GuardVerdict> {
+        if !self.store.read(store::any_enabled)? {
+            return Ok(GuardVerdict::default());
+        }
+        self.store.write(|tx| {
+            split((|| {
+                let Some(mut eval) = Eval::load(tx, scope)? else {
+                    return Ok(GuardVerdict::default());
+                };
+                eval.sense(ReflexEvent::ToolCall, Some(tool), input);
+                let blocked = if tool == REFLEX_TOOL {
+                    None
+                } else {
+                    eval.guard(tool, input)
+                };
+                eval.save(tx)?;
+                Ok(GuardVerdict {
+                    blocked,
+                    notes: eval.notes,
+                })
+            })())
+        })?
+    }
+
+    /// 先存着，等这个会话下一轮开始时再给 Bot（回复里触发的提醒这一轮已经送不到了）。
+    pub fn reflex_defer(&self, scope: &ReflexScope, notes: &[String]) -> Result<()> {
+        if notes.is_empty() {
+            return Ok(());
+        }
+        let now = now_ms();
+        self.store.write(|tx| {
+            split((|| {
+                for note in notes {
+                    store::push_pending(tx, &scope.session, note, now)?;
+                }
+                Ok(())
+            })())
+        })?
+    }
+
+    pub fn reflex_take_pending(&self, scope: &ReflexScope) -> Result<Vec<String>> {
+        if !self.store.read(|c| store::has_pending(c, &scope.session))? {
+            return Ok(vec![]);
+        }
+        Ok(self
+            .store
+            .write(|tx| store::take_pending(tx, &scope.session))?)
+    }
+
+    /// 一轮结束：只保持一轮的规则都灭掉。
+    pub fn reflex_end_turn(&self, scope: &ReflexScope) -> Result<()> {
+        Ok(self.store.write(|tx| store::end_turn(tx, &scope.session))?)
+    }
+}
+
+/// 把业务错误从事务里带出来：存储出错就回滚，规则写错了照常返回（出错前什么都还没写）。
+fn split<T>(result: Result<T>) -> sa_store::Result<Result<T>> {
+    match result {
+        Err(EngineError::Store(e)) => Err(e),
+        other => Ok(other),
+    }
+}
+
+fn build(
+    id: ReflexId,
+    request: SaveReflexRequest,
+    created_at: i64,
+    updated_at: i64,
+) -> Result<Reflex> {
+    let trimmed = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let name = request.name.trim().to_string();
+    if name.is_empty() {
+        return Err(EngineError::Invalid("规则名不能为空".into()));
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(EngineError::Invalid(format!(
+            "规则名不能超过 {MAX_NAME_CHARS} 个字"
+        )));
+    }
+    let message = request.message.unwrap_or_default().trim().to_string();
+    if message.chars().count() > MAX_MESSAGE_CHARS {
+        return Err(EngineError::Invalid(format!(
+            "提醒的话不能超过 {MAX_MESSAGE_CHARS} 个字"
+        )));
+    }
+    let pattern = request.pattern.filter(|p| !p.trim().is_empty());
+    if let Some(pattern) = &pattern {
+        if pattern.chars().count() > MAX_PATTERN_CHARS {
+            return Err(EngineError::Invalid(format!(
+                "正则不能超过 {MAX_PATTERN_CHARS} 个字"
+            )));
+        }
+        compile(pattern).map_err(|e| EngineError::Invalid(format!("正则写错了：{e}")))?;
+    }
+    let reflex = Reflex {
+        id,
+        name,
+        kind: request.kind,
+        bot_id: request.bot_id,
+        room_id: request.room_id,
+        event: request.event,
+        tool: trimmed(request.tool),
+        pattern,
+        op: request.op.unwrap_or_default(),
+        inputs: request.inputs.unwrap_or_default(),
+        inhibitors: request.inhibitors.unwrap_or_default(),
+        message,
+        lifespan: request.lifespan.unwrap_or_default(),
+        enabled: request.enabled.unwrap_or(true),
+        created_at,
+        updated_at,
+    };
+    let invalid = |m: &str| Err(EngineError::Invalid(m.into()));
+    match reflex.kind {
+        ReflexKind::Sensor => {
+            let Some(event) = reflex.event else {
+                return invalid("传感器要说明听哪个时刻");
+            };
+            if reflex.pattern.is_none() {
+                return invalid("传感器要给一个正则");
+            }
+            if reflex.tool.is_some()
+                && !matches!(event, ReflexEvent::ToolCall | ReflexEvent::ToolResult)
+            {
+                return invalid("只有听工具调用或工具结果的传感器才能限定工具");
+            }
+            if !reflex.inputs.is_empty() || !reflex.inhibitors.is_empty() {
+                return invalid("传感器没有输入和抑制项");
+            }
+        }
+        ReflexKind::Logic => {
+            if reflex.event.is_some() || reflex.tool.is_some() || reflex.pattern.is_some() {
+                return invalid("组合不直接听事件，只看输入");
+            }
+            if reflex.inputs.is_empty() {
+                return invalid("组合至少要有一个输入");
+            }
+        }
+        ReflexKind::Guard => {
+            if reflex.event.is_some() {
+                return invalid("拦截只在工具执行前起作用，不用选时刻");
+            }
+            if reflex.tool.is_none() {
+                return invalid("拦截要说明拦哪个工具");
+            }
+            if reflex.op == ReflexOp::Chain {
+                return invalid("拦截不能按顺序组合输入，先做一条按顺序的组合再当输入");
+            }
+        }
+    }
+    Ok(reflex)
+}
+
+fn validate(tx: &Transaction<'_>, reflex: &Reflex) -> Result<()> {
+    if let Some(bot) = &reflex.bot_id {
+        if bots::get(tx, bot)?.is_none() {
+            return Err(EngineError::Invalid("没有这个 Bot".into()));
+        }
+    }
+    if let Some(room) = &reflex.room_id {
+        if rooms::get(tx, room)?.is_none() {
+            return Err(EngineError::Invalid("没有这个房间".into()));
+        }
+    }
+    let mut all: HashMap<ReflexId, Reflex> = store::list(tx)?
+        .into_iter()
+        .map(|r| (r.id.clone(), r))
+        .collect();
+    for id in reflex.inputs.iter().chain(&reflex.inhibitors) {
+        if *id == reflex.id {
+            return Err(EngineError::Invalid("规则不能引用自己".into()));
+        }
+        match all.get(id) {
+            None => return Err(EngineError::Invalid(format!("没有规则 {id}"))),
+            Some(r) if r.kind == ReflexKind::Guard => {
+                return Err(EngineError::Invalid(format!(
+                    "「{}」是拦截，不能当输入或抑制项",
+                    r.name
+                )))
+            }
+            Some(_) => {}
+        }
+    }
+    all.insert(reflex.id.clone(), reflex.clone());
+    if has_cycle(&all, &reflex.id) {
+        return Err(EngineError::Invalid("规则之间不能互相引用成环".into()));
+    }
+    Ok(())
+}
+
+fn references(reflex: &Reflex, id: &ReflexId) -> bool {
+    reflex.inputs.contains(id) || reflex.inhibitors.contains(id)
+}
+
+fn has_cycle(all: &HashMap<ReflexId, Reflex>, start: &ReflexId) -> bool {
+    fn visit(
+        all: &HashMap<ReflexId, Reflex>,
+        id: &ReflexId,
+        start: &ReflexId,
+        seen: &mut HashSet<ReflexId>,
+    ) -> bool {
+        let Some(reflex) = all.get(id) else {
+            return false;
+        };
+        for next in reflex.inputs.iter().chain(&reflex.inhibitors) {
+            if next == start {
+                return true;
+            }
+            if seen.insert(next.clone()) && visit(all, next, start, seen) {
+                return true;
+            }
+        }
+        false
+    }
+    visit(all, start, start, &mut HashSet::new())
+}
+
+fn compile(pattern: &str) -> std::result::Result<Regex, regex::Error> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Regex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(re) = cache.lock().unwrap().get(pattern) {
+        return Ok(re.clone());
+    }
+    let re = RegexBuilder::new(pattern)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()?;
+    let mut cache = cache.lock().unwrap();
+    if cache.len() >= REGEX_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(pattern.to_string(), re.clone());
+    Ok(re)
+}
+
+fn pattern_matches(pattern: &str, text: &str) -> bool {
+    let text = match text.char_indices().nth(MAX_MATCH_CHARS) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    };
+    compile(pattern)
+        .map(|re| re.is_match(text))
+        .unwrap_or(false)
+}
+
+fn tool_matches(pattern: &str, tool: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    match pattern.strip_suffix('*') {
+        Some(prefix) => tool.starts_with(prefix),
+        None => tool == pattern,
+    }
+}
+
+/// 一次判断要用的东西：这个范围里生效的规则、它们的状态、这次产生的提醒和命中。
+struct Eval {
+    scope: ReflexScope,
+    reflexes: Vec<Reflex>,
+    index: HashMap<ReflexId, usize>,
+    states: HashMap<(String, ReflexId), ReflexState>,
+    dirty: HashSet<(String, ReflexId)>,
+    next_seq: i64,
+    notes: Vec<String>,
+    hits: Vec<(ReflexId, &'static str)>,
+}
+
+impl Eval {
+    /// 这个范围里一条生效的规则都没有时返回 `None`。
+    fn load(tx: &Transaction<'_>, scope: &ReflexScope) -> Result<Option<Self>> {
+        let reflexes: Vec<Reflex> = store::list(tx)?
+            .into_iter()
+            .filter(|r| {
+                r.enabled
+                    && r.bot_id.as_ref().is_none_or(|b| *b == scope.bot_id)
+                    && r.room_id.as_ref().is_none_or(|room| *room == scope.room_id)
+            })
+            .collect();
+        if reflexes.is_empty() {
+            return Ok(None);
+        }
+        let index = reflexes
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id.clone(), i))
+            .collect();
+        let states = store::states(tx, &[scope.session.as_str(), PERMANENT_SCOPE])?;
+        Ok(Some(Self {
+            scope: scope.clone(),
+            reflexes,
+            index,
+            states,
+            dirty: HashSet::new(),
+            next_seq: store::next_seq(tx)?,
+            notes: vec![],
+            hits: vec![],
+        }))
+    }
+
+    fn key(&self, reflex: &Reflex) -> (String, ReflexId) {
+        let scope = match reflex.lifespan {
+            ReflexLifespan::Permanent => PERMANENT_SCOPE.to_string(),
+            _ => self.scope.session.clone(),
+        };
+        (scope, reflex.id.clone())
+    }
+
+    fn state(&self, reflex: &Reflex) -> ReflexState {
+        self.states
+            .get(&self.key(reflex))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn set_state(&mut self, i: usize, state: ReflexState) {
+        let key = self.key(&self.reflexes[i]);
+        self.states.insert(key.clone(), state);
+        self.dirty.insert(key);
+    }
+
+    fn seq(&mut self) -> i64 {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        seq
+    }
+
+    fn fire(&mut self, i: usize) {
+        let reflex = &self.reflexes[i];
+        if !reflex.message.is_empty() {
+            self.notes
+                .push(format!("【提醒 · {}】{}", reflex.name, reflex.message));
+        }
+        self.hits.push((reflex.id.clone(), "fire"));
+    }
+
+    /// 现在亮不亮。不在这个范围里生效的规则算不亮。
+    fn is_active(&self, id: &ReflexId, depth: usize) -> bool {
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        let Some(&i) = self.index.get(id) else {
+            return false;
+        };
+        let reflex = &self.reflexes[i];
+        let on = match reflex.kind {
+            ReflexKind::Sensor => self.state(reflex).active,
+            ReflexKind::Logic | ReflexKind::Guard => self.powered(reflex, depth),
+        };
+        on && !reflex
+            .inhibitors
+            .iter()
+            .any(|x| self.is_active(x, depth + 1))
+    }
+
+    fn powered(&self, reflex: &Reflex, depth: usize) -> bool {
+        if reflex.inputs.is_empty() {
+            return false;
+        }
+        match reflex.op {
+            ReflexOp::And => reflex.inputs.iter().all(|x| self.is_active(x, depth + 1)),
+            ReflexOp::Or => reflex.inputs.iter().any(|x| self.is_active(x, depth + 1)),
+            ReflexOp::Chain => self.state(reflex).chain_pos as usize >= reflex.inputs.len(),
+        }
+    }
+
+    fn sense(&mut self, event: ReflexEvent, tool: Option<&str>, text: &str) {
+        for i in 0..self.reflexes.len() {
+            let reflex = &self.reflexes[i];
+            if reflex.kind != ReflexKind::Sensor || reflex.event != Some(event) {
+                continue;
+            }
+            if let Some(want) = &reflex.tool {
+                if !tool.is_some_and(|t| tool_matches(want, t)) {
+                    continue;
+                }
+            }
+            let hit = reflex
+                .pattern
+                .as_deref()
+                .is_some_and(|p| pattern_matches(p, text));
+            if !hit || self.state(reflex).active {
+                continue;
+            }
+            let seq = self.seq();
+            let state = ReflexState {
+                active: true,
+                seq,
+                ..self.state(&self.reflexes[i])
+            };
+            self.set_state(i, state);
+            self.fire(i);
+        }
+        self.propagate();
+    }
+
+    /// 组合按输入重新算，直到不再变化。刚亮起的提醒一次。
+    fn propagate(&mut self) {
+        for _ in 0..MAX_PROPAGATE_ROUNDS {
+            let mut changed = false;
+            for i in 0..self.reflexes.len() {
+                if self.reflexes[i].kind != ReflexKind::Logic {
+                    continue;
+                }
+                if self.reflexes[i].op == ReflexOp::Chain && self.advance_chain(i) {
+                    changed = true;
+                }
+                let reflex = &self.reflexes[i];
+                let now = self.is_active(&reflex.id, 0);
+                let mut state = self.state(reflex);
+                if now && !state.active {
+                    state.active = true;
+                    state.seq = self.seq();
+                    self.set_state(i, state);
+                    self.fire(i);
+                    changed = true;
+                } else if !now && state.active && reflex.op != ReflexOp::Chain {
+                    // 输入灭了，下次再满足时还要再提醒一次。
+                    state.active = false;
+                    self.set_state(i, state);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// 按顺序组合：下一个输入在上一步之后亮起，才往前走一步。
+    fn advance_chain(&mut self, i: usize) -> bool {
+        let reflex = &self.reflexes[i];
+        let mut state = self.state(reflex);
+        let mut moved = false;
+        while (state.chain_pos as usize) < reflex.inputs.len() {
+            let member = &reflex.inputs[state.chain_pos as usize];
+            let Some(&m) = self.index.get(member) else {
+                break;
+            };
+            let member_state = self.state(&self.reflexes[m]);
+            if !self.is_active(member, 1) || member_state.seq <= state.chain_seq {
+                break;
+            }
+            state.chain_pos += 1;
+            state.chain_seq = member_state.seq;
+            moved = true;
+        }
+        if moved {
+            self.set_state(i, state);
+        }
+        moved
+    }
+
+    /// 拦不拦：匹配上的拦截规则里只要有一条输入不满足就拦，原因合在一起说。
+    fn guard(&mut self, tool: &str, input: &str) -> Option<String> {
+        let mut reasons = vec![];
+        for i in 0..self.reflexes.len() {
+            let reflex = &self.reflexes[i];
+            if reflex.kind != ReflexKind::Guard {
+                continue;
+            }
+            if !reflex
+                .tool
+                .as_deref()
+                .is_some_and(|t| tool_matches(t, tool))
+            {
+                continue;
+            }
+            if let Some(pattern) = &reflex.pattern {
+                if !pattern_matches(pattern, input) {
+                    continue;
+                }
+            }
+            if self.is_active(&reflex.id, 0) {
+                self.hits.push((reflex.id.clone(), "pass"));
+                continue;
+            }
+            let reason = if reflex.message.is_empty() {
+                "条件还没满足".to_string()
+            } else {
+                reflex.message.clone()
+            };
+            reasons.push(format!("【规则「{}」拦下了这次操作】{reason}", reflex.name));
+            self.hits.push((reflex.id.clone(), "block"));
+        }
+        (!reasons.is_empty()).then(|| reasons.join("\n"))
+    }
+
+    fn save(&self, tx: &Transaction<'_>) -> Result<()> {
+        for key in &self.dirty {
+            let state = self.states[key];
+            if state == ReflexState::default() {
+                store::clear_state(tx, &key.0, &key.1)?;
+            } else {
+                store::put_state(tx, &key.0, &key.1, state)?;
+            }
+        }
+        let now = now_ms();
+        for (id, outcome) in &self.hits {
+            store::record_hit(
+                tx,
+                id,
+                outcome,
+                Some(&self.scope.room_id),
+                Some(&self.scope.bot_id),
+                now,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sa_store::Store;
+
+    fn setup() -> (Engine, ReflexScope) {
+        let engine = Engine::new(Store::open_in_memory().unwrap()).unwrap();
+        engine.ensure_defaults().unwrap();
+        let room_id = engine.list_rooms().unwrap().remove(0).id;
+        let bot_id = engine.list_bots().unwrap().remove(0).id;
+        let scope = ReflexScope {
+            room_id,
+            bot_id,
+            session: "s1".into(),
+        };
+        (engine, scope)
+    }
+
+    fn request(name: &str, kind: ReflexKind) -> SaveReflexRequest {
+        SaveReflexRequest {
+            name: name.into(),
+            kind,
+            bot_id: None,
+            room_id: None,
+            event: None,
+            tool: None,
+            pattern: None,
+            op: None,
+            inputs: None,
+            inhibitors: None,
+            message: None,
+            lifespan: None,
+            enabled: None,
+        }
+    }
+
+    fn sensor(engine: &Engine, name: &str, event: ReflexEvent, pattern: &str) -> Reflex {
+        engine
+            .create_reflex(SaveReflexRequest {
+                event: Some(event),
+                pattern: Some(pattern.into()),
+                message: Some(format!("{name} 亮了")),
+                ..request(name, ReflexKind::Sensor)
+            })
+            .unwrap()
+    }
+
+    fn logic(engine: &Engine, name: &str, op: ReflexOp, inputs: &[&Reflex]) -> Reflex {
+        engine
+            .create_reflex(SaveReflexRequest {
+                op: Some(op),
+                inputs: Some(inputs.iter().map(|r| r.id.clone()).collect()),
+                message: Some(format!("{name} 满足")),
+                ..request(name, ReflexKind::Logic)
+            })
+            .unwrap()
+    }
+
+    fn user(engine: &Engine, scope: &ReflexScope, text: &str) -> Vec<String> {
+        engine
+            .reflex_sense(scope, ReflexEvent::UserMessage, None, text)
+            .unwrap()
+    }
+
+    #[test]
+    fn sensor_reminds_once_until_its_lifespan_ends() {
+        let (engine, scope) = setup();
+        engine
+            .create_reflex(SaveReflexRequest {
+                event: Some(ReflexEvent::UserMessage),
+                pattern: Some("(?i)deploy".into()),
+                message: Some("先跑测试".into()),
+                lifespan: Some(ReflexLifespan::Turn),
+                ..request("上线前", ReflexKind::Sensor)
+            })
+            .unwrap();
+
+        assert!(user(&engine, &scope, "你好").is_empty());
+        assert_eq!(
+            user(&engine, &scope, "please Deploy"),
+            vec!["【提醒 · 上线前】先跑测试".to_string()]
+        );
+        assert!(user(&engine, &scope, "deploy again").is_empty());
+        engine.reflex_end_turn(&scope).unwrap();
+        assert_eq!(user(&engine, &scope, "deploy").len(), 1);
+    }
+
+    #[test]
+    fn session_and_permanent_lifespans_are_kept_apart() {
+        let (engine, scope) = setup();
+        sensor(&engine, "会话", ReflexEvent::UserMessage, "x");
+        engine
+            .create_reflex(SaveReflexRequest {
+                event: Some(ReflexEvent::UserMessage),
+                pattern: Some("x".into()),
+                message: Some("永久".into()),
+                lifespan: Some(ReflexLifespan::Permanent),
+                ..request("永久", ReflexKind::Sensor)
+            })
+            .unwrap();
+        assert_eq!(user(&engine, &scope, "x").len(), 2);
+        engine.reflex_end_turn(&scope).unwrap();
+        assert!(user(&engine, &scope, "x").is_empty());
+
+        let other = ReflexScope {
+            session: "s2".into(),
+            ..scope.clone()
+        };
+        assert_eq!(
+            user(&engine, &other, "x"),
+            vec!["【提醒 · 会话】会话 亮了".to_string()]
+        );
+    }
+
+    #[test]
+    fn sensors_only_hear_their_event_tool_and_scope() {
+        let (engine, scope) = setup();
+        engine
+            .create_reflex(SaveReflexRequest {
+                event: Some(ReflexEvent::ToolResult),
+                tool: Some("git_*".into()),
+                pattern: Some("conflict".into()),
+                message: Some("先解决冲突".into()),
+                ..request("冲突", ReflexKind::Sensor)
+            })
+            .unwrap();
+        let other_room = engine.create_room("别处").unwrap().id;
+        engine
+            .create_reflex(SaveReflexRequest {
+                event: Some(ReflexEvent::UserMessage),
+                pattern: Some("conflict".into()),
+                room_id: Some(other_room),
+                message: Some("别处".into()),
+                ..request("别处", ReflexKind::Sensor)
+            })
+            .unwrap();
+
+        assert!(user(&engine, &scope, "conflict").is_empty());
+        let sense = |tool| {
+            engine
+                .reflex_sense(
+                    &scope,
+                    ReflexEvent::ToolResult,
+                    Some(tool),
+                    "merge conflict",
+                )
+                .unwrap()
+        };
+        assert!(sense("shell").is_empty());
+        assert_eq!(sense("git_merge").len(), 1);
+    }
+
+    #[test]
+    fn and_or_logic_follow_their_inputs_and_inhibitors() {
+        let (engine, scope) = setup();
+        let a = sensor(&engine, "A", ReflexEvent::UserMessage, "alpha");
+        let b = sensor(&engine, "B", ReflexEvent::ModelMessage, "beta");
+        let both = logic(&engine, "AB", ReflexOp::And, &[&a, &b]);
+        let either = logic(&engine, "A或B", ReflexOp::Or, &[&a, &b]);
+        let stop = sensor(&engine, "停", ReflexEvent::UserMessage, "stop");
+        let mut req = request("AB", ReflexKind::Logic);
+        req.op = Some(ReflexOp::And);
+        req.inputs = Some(vec![a.id.clone(), b.id.clone()]);
+        req.inhibitors = Some(vec![stop.id.clone()]);
+        req.message = Some("AB 满足".into());
+        engine.update_reflex(&both.id, req).unwrap();
+        let _ = either;
+
+        let notes = user(&engine, &scope, "alpha");
+        assert!(notes.iter().any(|n| n.contains("A或B")));
+        assert!(!notes.iter().any(|n| n.contains("【提醒 · AB】")));
+        let notes = engine
+            .reflex_sense(&scope, ReflexEvent::ModelMessage, None, "beta")
+            .unwrap();
+        assert!(notes.iter().any(|n| n.contains("【提醒 · AB】")));
+
+        let other = ReflexScope {
+            session: "s2".into(),
+            ..scope.clone()
+        };
+        user(&engine, &other, "stop");
+        user(&engine, &other, "alpha");
+        let notes = engine
+            .reflex_sense(&other, ReflexEvent::ModelMessage, None, "beta")
+            .unwrap();
+        assert!(!notes.iter().any(|n| n.contains("【提醒 · AB】")));
+    }
+
+    #[test]
+    fn chain_needs_its_inputs_in_order() {
+        let (engine, scope) = setup();
+        let a = sensor(&engine, "读", ReflexEvent::UserMessage, "read");
+        let b = sensor(&engine, "改", ReflexEvent::UserMessage, "edit");
+        logic(&engine, "先读后改", ReflexOp::Chain, &[&a, &b]);
+
+        let notes = user(&engine, &scope, "edit");
+        assert!(!notes.iter().any(|n| n.contains("先读后改")));
+        user(&engine, &scope, "read");
+        // 「改」已经亮着，是在「读」之前亮的，不算按顺序。
+        assert!(!user(&engine, &scope, "edit")
+            .iter()
+            .any(|n| n.contains("先读后改")));
+
+        let other = ReflexScope {
+            session: "s2".into(),
+            ..scope.clone()
+        };
+        user(&engine, &other, "read");
+        let notes = user(&engine, &other, "edit");
+        assert!(notes.iter().any(|n| n.contains("先读后改")));
+    }
+
+    #[test]
+    fn guard_blocks_until_its_condition_is_met() {
+        let (engine, scope) = setup();
+        let approved = sensor(&engine, "同意", ReflexEvent::UserMessage, "同意发送");
+        let guard = engine
+            .create_reflex(SaveReflexRequest {
+                tool: Some("send_*".into()),
+                pattern: Some("@".into()),
+                inputs: Some(vec![approved.id.clone()]),
+                message: Some("要先问过用户".into()),
+                ..request("发信要同意", ReflexKind::Guard)
+            })
+            .unwrap();
+
+        assert_eq!(
+            engine.reflex_guard(&scope, "shell", "ls").unwrap(),
+            GuardVerdict::default()
+        );
+        assert!(engine
+            .reflex_guard(&scope, "send_mail", "no address")
+            .unwrap()
+            .blocked
+            .is_none());
+        let verdict = engine.reflex_guard(&scope, "send_mail", "a@b.c").unwrap();
+        assert_eq!(
+            verdict.blocked.as_deref(),
+            Some("【规则「发信要同意」拦下了这次操作】要先问过用户")
+        );
+        assert!(engine
+            .reflex_guard(&scope, REFLEX_TOOL, "a@b.c")
+            .unwrap()
+            .blocked
+            .is_none());
+
+        user(&engine, &scope, "我同意发送");
+        assert!(engine
+            .reflex_guard(&scope, "send_mail", "a@b.c")
+            .unwrap()
+            .blocked
+            .is_none());
+
+        let hits = engine.store.read(store::hit_counts).unwrap();
+        assert_eq!(hits.get(&(guard.id.clone(), "block".into())), Some(&1));
+        assert_eq!(hits.get(&(guard.id.clone(), "pass".into())), Some(&1));
+    }
+
+    #[test]
+    fn guard_without_inputs_always_blocks_and_disabled_rules_sleep() {
+        let (engine, scope) = setup();
+        let guard = engine
+            .create_reflex(SaveReflexRequest {
+                tool: Some("*".into()),
+                pattern: Some("rm -rf /".into()),
+                ..request("别删根目录", ReflexKind::Guard)
+            })
+            .unwrap();
+        let verdict = engine.reflex_guard(&scope, "shell", "rm -rf /").unwrap();
+        assert!(verdict.blocked.unwrap().contains("条件还没满足"));
+
+        let mut req = request("别删根目录", ReflexKind::Guard);
+        req.tool = Some("*".into());
+        req.pattern = Some("rm -rf /".into());
+        req.enabled = Some(false);
+        engine.update_reflex(&guard.id, req).unwrap();
+        assert!(engine
+            .reflex_guard(&scope, "shell", "rm -rf /")
+            .unwrap()
+            .blocked
+            .is_none());
+    }
+
+    #[test]
+    fn deferred_notes_are_handed_out_once_per_session() {
+        let (engine, scope) = setup();
+        engine
+            .reflex_defer(&scope, &["一".to_string(), "二".to_string()])
+            .unwrap();
+        let other = ReflexScope {
+            session: "s2".into(),
+            ..scope.clone()
+        };
+        assert!(engine.reflex_take_pending(&other).unwrap().is_empty());
+        assert_eq!(
+            engine.reflex_take_pending(&scope).unwrap(),
+            vec!["一", "二"]
+        );
+        assert!(engine.reflex_take_pending(&scope).unwrap().is_empty());
+    }
+
+    #[test]
+    fn malformed_rules_are_rejected() {
+        let (engine, _) = setup();
+        let bad = |req: SaveReflexRequest| {
+            matches!(engine.create_reflex(req), Err(EngineError::Invalid(_)))
+        };
+        assert!(bad(request(" ", ReflexKind::Sensor)));
+        assert!(bad(request("没时刻", ReflexKind::Sensor)));
+        assert!(bad(SaveReflexRequest {
+            event: Some(ReflexEvent::UserMessage),
+            pattern: Some("(".into()),
+            ..request("坏正则", ReflexKind::Sensor)
+        }));
+        assert!(bad(SaveReflexRequest {
+            event: Some(ReflexEvent::UserMessage),
+            pattern: Some("x".into()),
+            tool: Some("shell".into()),
+            ..request("消息不分工具", ReflexKind::Sensor)
+        }));
+        assert!(bad(request("空组合", ReflexKind::Logic)));
+        assert!(bad(request("没工具", ReflexKind::Guard)));
+        assert!(bad(SaveReflexRequest {
+            inputs: Some(vec![ReflexId::new()]),
+            ..request("输入不存在", ReflexKind::Logic)
+        }));
+
+        let a = sensor(&engine, "A", ReflexEvent::UserMessage, "a");
+        let guard = engine
+            .create_reflex(SaveReflexRequest {
+                tool: Some("shell".into()),
+                inputs: Some(vec![a.id.clone()]),
+                ..request("拦", ReflexKind::Guard)
+            })
+            .unwrap();
+        assert!(bad(SaveReflexRequest {
+            inputs: Some(vec![guard.id.clone()]),
+            ..request("拿拦截当输入", ReflexKind::Logic)
+        }));
+
+        let x = logic(&engine, "X", ReflexOp::Or, &[&a]);
+        let y = logic(&engine, "Y", ReflexOp::Or, &[&x]);
+        let mut req = request("X", ReflexKind::Logic);
+        req.inputs = Some(vec![y.id.clone()]);
+        assert!(matches!(
+            engine.update_reflex(&x.id, req),
+            Err(EngineError::Invalid(_))
+        ));
+        let mut req = request("Y", ReflexKind::Guard);
+        req.tool = Some("shell".into());
+        req.inputs = Some(vec![x.id.clone()]);
+        // Y 没被谁引用，可以改成拦截；X 被 Y 引用，不行。
+        assert!(engine.update_reflex(&y.id, req).is_ok());
+        let mut req = request("A", ReflexKind::Guard);
+        req.tool = Some("shell".into());
+        assert!(matches!(
+            engine.update_reflex(&a.id, req),
+            Err(EngineError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn deleting_a_chain_input_restarts_the_chain() {
+        let (engine, scope) = setup();
+        let a = sensor(&engine, "A", ReflexEvent::UserMessage, "alpha");
+        let b = sensor(&engine, "B", ReflexEvent::UserMessage, "beta");
+        let c = sensor(&engine, "C", ReflexEvent::UserMessage, "gamma");
+        logic(&engine, "ABC", ReflexOp::Chain, &[&a, &b, &c]);
+        user(&engine, &scope, "alpha");
+        engine.delete_reflex(&a.id).unwrap();
+        // 剩下的是「先 B 后 C」，B 还没亮过，C 亮了也不算。
+        assert!(!user(&engine, &scope, "gamma")
+            .iter()
+            .any(|n| n.contains("ABC")));
+    }
+
+    #[test]
+    fn deleting_a_rule_drops_references_to_it() {
+        let (engine, _) = setup();
+        let a = sensor(&engine, "A", ReflexEvent::UserMessage, "a");
+        let b = sensor(&engine, "B", ReflexEvent::UserMessage, "b");
+        let both = logic(&engine, "AB", ReflexOp::And, &[&a, &b]);
+        assert!(engine.delete_reflex(&a.id).unwrap());
+        assert!(!engine.delete_reflex(&a.id).unwrap());
+        assert_eq!(
+            engine.get_reflex(&both.id).unwrap().unwrap().inputs,
+            vec![b.id]
+        );
+    }
+}

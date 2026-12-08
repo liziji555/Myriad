@@ -11,11 +11,11 @@ use sa_protocol::{
     CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest, DecideApprovalRequest,
     EditQueuedRequest, Extensions, HarnessDesk, Health, ImportReport, ImportTemplateRequest, Link,
     LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice, NoticeId, Pairing,
-    PermissionRule, PostMessageRequest, QueuedId, RewindReport, RewindRequest, Room, RoomId,
-    RoomQueue, Routine, RoutineId, RuleId, SaveModelsRequest, Share, ShareCall, SharePoll,
-    ShareReply, StopResponse, Task, TaskActionRequest, TaskDetail, TaskId, TeamTemplate,
-    TemplateFile, TestModelRequest, TestModelResult, UpdateBotRequest, UpdateRoomRequest,
-    UpdateRoutineRequest, UsageSummary,
+    PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, RewindReport, RewindRequest,
+    Room, RoomId, RoomQueue, Routine, RoutineId, RuleId, SaveModelsRequest, SaveReflexRequest,
+    Share, ShareCall, SharePoll, ShareReply, StopResponse, Task, TaskActionRequest, TaskDetail,
+    TaskId, TeamTemplate, TemplateFile, TestModelRequest, TestModelResult, UpdateBotRequest,
+    UpdateRoomRequest, UpdateRoutineRequest, UsageSummary,
 };
 use serde::Deserialize;
 
@@ -208,6 +208,59 @@ pub async fn delete_rule(
             StatusCode::NOT_FOUND,
             "not_found",
             "没有这条许可",
+        ))
+    }
+}
+
+/// 所有反射规则：提醒、组合和拦截。
+pub async fn list_reflexes(State(state): State<AppState>) -> Result<Json<Vec<Reflex>>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.list_reflexes()).await?,
+    ))
+}
+
+pub async fn get_reflex(
+    State(state): State<AppState>,
+    Path(reflex_id): Path<ReflexId>,
+) -> Result<Json<Reflex>, AppError> {
+    blocking(&state, move |engine| engine.get_reflex(&reflex_id))
+        .await?
+        .map(Json)
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "没有这条规则"))
+}
+
+pub async fn create_reflex(
+    State(state): State<AppState>,
+    body: Result<Json<SaveReflexRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<Reflex>), AppError> {
+    let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
+    let reflex = blocking(&state, move |engine| engine.create_reflex(body)).await?;
+    Ok((StatusCode::CREATED, Json(reflex)))
+}
+
+/// 整条改写，没写的字段回到默认值。
+pub async fn update_reflex(
+    State(state): State<AppState>,
+    Path(reflex_id): Path<ReflexId>,
+    body: Result<Json<SaveReflexRequest>, JsonRejection>,
+) -> Result<Json<Reflex>, AppError> {
+    let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
+    Ok(Json(
+        blocking(&state, move |engine| engine.update_reflex(&reflex_id, body)).await?,
+    ))
+}
+
+pub async fn delete_reflex(
+    State(state): State<AppState>,
+    Path(reflex_id): Path<ReflexId>,
+) -> Result<StatusCode, AppError> {
+    if blocking(&state, move |engine| engine.delete_reflex(&reflex_id)).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(AppError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "没有这条规则",
         ))
     }
 }
