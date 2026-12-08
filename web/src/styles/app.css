@@ -422,8 +422,11 @@ button.sa-stage-room:hover,
   margin-left: auto;
 }
 /* 抽屉里（窄窗口）上面已经有现场栏写着「Myriad」，不再写一遍。 */
-.sa-shell[data-rooms="open"] .sa-sidebar-head {
+.sa-shell[data-rooms="open"] .sa-sidebar-head > :not(.sa-side-head-actions) {
   display: none;
+}
+.sa-shell[data-rooms="open"] .sa-sidebar-head {
+  justify-content: flex-end;
 }
 .sa-sidebar-body {
   flex: 1;
