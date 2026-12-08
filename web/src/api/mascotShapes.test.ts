@@ -52,6 +52,10 @@ describe("mascotShapes", () => {
     expect(MASCOT_SHAPES.length).toBe(29);
     expect(new Set(MASCOT_SHAPES.map((s) => s.id)).size).toBe(MASCOT_SHAPES.length);
     expect(MASCOT_COLORS.length).toBe(11);
+    const originals = MASCOT_SHAPES.slice(0, 8).map((s) => s.id);
+    for (let i = 0; i < 200; i++) {
+      expect(originals).toContain(resolveMascotShape(`bot-${i}`, null, false).id);
+    }
   });
 
   it("maps tool names and presence states into granular mascot animations", () => {

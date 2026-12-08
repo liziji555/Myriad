@@ -557,6 +557,8 @@ export function hashSeed(seed: string): number {
   return h >>> 0;
 }
 
+const DEFAULT_SHAPE_POOL = 8;
+
 export function resolveMascotShape(
   id: string,
   shape?: string | null,
@@ -568,8 +570,9 @@ export function resolveMascotShape(
     if (exact) return exact;
   }
   if (isMaster) return MASCOT_SHAPES[0]!;
+  // 没存造型的 Bot 只在最早的 8 款里挑，加新造型不会让老 Bot 变样
   const h = hashSeed(`shape:${id}`);
-  return MASCOT_SHAPES[h % MASCOT_SHAPES.length]!;
+  return MASCOT_SHAPES[h % DEFAULT_SHAPE_POOL]!;
 }
 
 export function resolveMascotColor(
