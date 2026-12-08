@@ -120,8 +120,8 @@ export function AvatarStudioModal({
     setError(null);
     try {
       await onSave({
-        avatar_shape: shape,
-        avatar_color: color,
+        avatar_shape: isMaster ? initial.avatar_shape : shape,
+        avatar_color: isMaster ? initial.avatar_color : color,
         avatar_image: tab === "upload" ? image : "",
       });
       onClose();
