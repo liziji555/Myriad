@@ -183,6 +183,7 @@ impl Engine {
                         store::reset_state(tx, &other.id)?;
                     }
                 }
+                sa_store::antigens::close_draft(tx, id, now_ms())?;
                 store::delete(tx, id)?;
                 Ok(Some(reflex))
             })())

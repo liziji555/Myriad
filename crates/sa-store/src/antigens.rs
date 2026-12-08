@@ -41,21 +41,42 @@ pub fn occurrences_since(
     )?)
 }
 
-/// 这个签名最近一次起草的时间，和那条规则还在不在。
+/// 这个签名最近一份草稿：还在就是 `Open`，被删了就是删的时间。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastDraft {
+    Open,
+    Closed(Millis),
+}
+
 pub fn last_draft(
     conn: &Connection,
     code: FailureCode,
     detail_hash: &str,
-) -> Result<Option<(Millis, bool)>> {
+) -> Result<Option<LastDraft>> {
     Ok(conn
         .query_row(
-            "SELECT created_at, reflex_id IS NOT NULL FROM reflex_drafts
+            "SELECT reflex_id IS NOT NULL, COALESCE(closed_at, created_at) FROM reflex_drafts
              WHERE code = ?1 AND detail_hash = ?2
              ORDER BY created_at DESC, id DESC LIMIT 1",
             params![code.as_str(), detail_hash],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| {
+                Ok(if row.get::<_, bool>(0)? {
+                    LastDraft::Open
+                } else {
+                    LastDraft::Closed(row.get(1)?)
+                })
+            },
         )
         .optional()?)
+}
+
+/// 规则要被删了：它要是哪份草稿，记下删的时间。要在删规则之前调。
+pub fn close_draft(conn: &Connection, reflex_id: &ReflexId, now: Millis) -> Result<()> {
+    conn.execute(
+        "UPDATE reflex_drafts SET closed_at = ?2 WHERE reflex_id = ?1",
+        params![reflex_id.as_str(), now],
+    )?;
+    Ok(())
 }
 
 pub fn insert_draft(
