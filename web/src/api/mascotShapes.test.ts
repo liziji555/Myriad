@@ -35,7 +35,7 @@ describe("mascotShapes", () => {
   it("resolves master defaults and sub-bots deterministically", () => {
     const masterShape = resolveMascotShape("b-master", "", true);
     const masterColor = resolveMascotColor("b-master", "", true);
-    expect(masterShape.id).toBe("chick");
+    expect(masterShape.id).toBe("ball");
     expect(masterColor.id).toBe("black");
 
     const subColor1 = resolveMascotColor("b-sub-1", "", false);
@@ -43,13 +43,13 @@ describe("mascotShapes", () => {
     expect(subColor1.id).toBe(subColor2.id);
     expect(subColor1.id).not.toBe("black");
 
-    expect(resolveMascotShape("b-sub-1", "fox", false).id).toBe("fox");
+    expect(resolveMascotShape("b-sub-1", "star", false).id).toBe("star");
     expect(resolveMascotShape("b-sub-1", "cat", false).id).toBe("ghost");
-    expect(resolveMascotShape("b-sub-1", "clover", false).id).toBe("ghost");
-    expect(resolveMascotShape("b-sub-1", "sparkle", false).id).toBe("rocket");
-    expect(resolveMascotShape("b-sub-1", "blob", false).id).toBe("slime");
-    expect(resolveMascotShape("b-sub-1", "gear", false).id).toBe("hamster");
-    expect(resolveMascotShape("b-sub-1", "whale", false).id).toBe("seal");
+    expect(resolveMascotShape("b-sub-1", "clover", false).id).toBe("cloud");
+    expect(resolveMascotShape("b-sub-1", "sparkle", false).id).toBe("star");
+    expect(resolveMascotShape("b-sub-1", "blob", false).id).toBe("ball");
+    expect(resolveMascotShape("b-sub-1", "gear", false).id).toBe("hexagon");
+    expect(resolveMascotShape("b-sub-1", "whale", false).id).toBe("penguin");
     expect(resolveMascotColor("b-sub-1", "teal", false).id).toBe("cyan");
     expect(resolveMascotColor("b-sub-1", "pink", false).id).toBe("magenta");
     expect(resolveMascotColor("b-sub-1", "aurora", false).id).toBe("blue");

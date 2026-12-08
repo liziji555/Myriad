@@ -1,4 +1,4 @@
-import { capsule, clipBelow, ellipsoid, mul, roundBox, roundCone, rx, ry, rz, mm, smin, sphere, torus } from './sdf.js'
+import { box2, capsule, circle2, clipBelow, ellipsoid, mul, polygonDistance, puffy, roundBox, roundCone, rx, ry, rz, mm, smin, sphere } from './sdf.js'
 
 // Myriad's own characters, built for the DS Bot avatar engine. Each one is a signed
 // distance in object space (x right, y up, z toward the viewer, about two units across).
@@ -13,10 +13,10 @@ import { capsule, clipBelow, ellipsoid, mul, roundBox, roundCone, rx, ry, rz, mm
 export const VIEW = Object.freeze({ yaw: 30, pitch: 14, roll: 8 })
 
 export const ORDER = [
-  'chick', 'penguin', 'fox', 'frog', 'hamster',
-  'owl', 'ghost', 'jelly', 'mushroom', 'dumpling',
-  'pudding', 'slime', 'seal', 'snail', 'rocket',
-  'cactus', 'duck', 'tv', 'planet', 'dino',
+  'ball', 'square', 'star', 'triangle', 'hexagon',
+  'drop', 'pill', 'heart', 'cloud', 'gem',
+  'moon', 'plus', 'pebble', 'peanut', 'slime',
+  'ghost', 'chick', 'penguin', 'jelly', 'mushroom',
 ]
 
 const TO_WORLD = mm(rz(VIEW.roll), mm(rx(VIEW.pitch), ry(VIEW.yaw)))
@@ -75,14 +75,125 @@ function taiji() {
   }
 }
 
-const tilted = (R, r, ax, az) => {
-  const m = mm(rz(az), rx(ax))
-  const ring = torus([0, 0, 0], R, r)
-  return p => ring(mul(m, p))
+// Flat outlines, puffed into soft slabs: an outline in object units, its corners
+// rounded by `round`, half as thick as `half`.
+const slab = (profile, half = 0.42, round = 0.24) => puffy(profile, half - round, round)
+const poly = points => (x, y) => polygonDistance([points], x, y)
+const ngon = (n, r, turn = 90, cy = 0) => Array.from({ length: n }, (_, i) => {
+  const a = ((turn + (360 * i) / n) * Math.PI) / 180
+  return [Math.cos(a) * r, cy + Math.sin(a) * r]
+})
+const starPoints = (outer, inner, cy) => Array.from({ length: 10 }, (_, i) => {
+  const a = ((90 + 36 * i) * Math.PI) / 180
+  const r = i % 2 ? inner : outer
+  return [Math.cos(a) * r, cy + Math.sin(a) * r]
+})
+// A heart `size` across its lobes' height, tip at y = `tip` (Inigo Quilez's 2D heart).
+const heart2 = (size, tip) => (x, y) => {
+  const px = Math.abs(x) / size
+  const py = (y - tip) / size
+  if (px + py > 1) return (Math.hypot(px - 0.25, py - 0.75) - Math.SQRT2 / 4) * size
+  const m = 0.5 * Math.max(px + py, 0)
+  return Math.sqrt(Math.min(px * px + (py - 1) ** 2, (px - m) ** 2 + (py - m) ** 2)) * Math.sign(px - py) * size
 }
 
 export function createModels() {
   const MODELS = {
+    ball: {
+      sdf: core(0, [1.02, 1.08, 1.04]),
+      eyes: eyesAt(),
+      eye: EYE,
+    },
+    square: {
+      sdf: roundBox([0, -0.04, 0], [0.78, 0.76, 0.58], 0.34),
+      eyes: eyesAt(),
+      eye: EYE,
+    },
+    star: {
+      sdf: slab(poly(starPoints(1.04, 0.56, -0.06)), 0.4, 0.2),
+      eyes: eyesAt(-0.02),
+      eye: EYE,
+    },
+    triangle: {
+      sdf: slab(poly([[0, 0.92], [-1, -0.8], [1, -0.8]]), 0.42, 0.3),
+      eyes: eyesAt(-0.2, -0.02),
+      eye: EYE,
+    },
+    hexagon: {
+      sdf: slab(poly(ngon(6, 0.94, 90, -0.04)), 0.42, 0.24),
+      eyes: eyesAt(),
+      eye: EYE,
+    },
+    drop: {
+      sdf: smin(0.3, sphere([0, -0.26, 0], 0.68), roundCone([0, -0.2, 0], [0.02, 0.86, -0.02], 0.5, 0.05)),
+      eyes: eyesAt(-0.16),
+      eye: EYE,
+    },
+    pill: {
+      sdf: capsule([-0.36, -0.06, 0], [0.36, -0.06, 0], 0.6),
+      eyes: eyesAt(),
+      eye: EYE,
+    },
+    heart: {
+      sdf: slab(heart2(1.5, -0.9), 0.42, 0.16),
+      eyes: eyesAt(0.02),
+      eye: EYE,
+    },
+    cloud: {
+      sdf: smin(0.24,
+        ellipsoid([-0.06, 0.2, 0], [0.56, 0.54, 0.6]),
+        ellipsoid([-0.6, -0.24, 0], [0.42, 0.4, 0.52]),
+        ellipsoid([0.56, -0.2, 0], [0.44, 0.44, 0.54]),
+        ellipsoid([0, -0.34, 0], [0.7, 0.32, 0.56])),
+      eyes: eyesAt(-0.04),
+      eye: EYE,
+    },
+    gem: {
+      sdf: slab(poly([[0, 1], [0.86, 0], [0, -1], [-0.86, 0]]), 0.42, 0.3),
+      eyes: eyesAt(-0.02, -0.02),
+      eye: EYE,
+    },
+    moon: {
+      sdf: slab((x, y) => Math.max(circle2(0, -0.04, 0.94)(x, y), -circle2(0.56, 0.44, 0.7)(x, y)), 0.42, 0.18),
+      eyes: [[-0.5, -0.22], [-0.12, -0.24]],
+      eye: EYE,
+    },
+    plus: {
+      sdf: slab((x, y) => Math.min(box2(0, -0.04, 0.92, 0.42)(x, y), box2(0, -0.04, 0.42, 0.92)(x, y)), 0.42, 0.3),
+      eyes: eyesAt(-0.04, -0.04),
+      eye: EYE,
+    },
+    pebble: {
+      sdf: ellipsoid([0, -0.1, 0], [0.96, 0.66, 0.72], -6),
+      eyes: eyesAt(-0.02),
+      eye: EYE,
+    },
+    peanut: {
+      sdf: smin(0.36,
+        ellipsoid([0, 0.38, 0], [0.56, 0.5, 0.56]),
+        ellipsoid([0, -0.42, 0], [0.64, 0.5, 0.6])),
+      eyes: eyesAt(0.3, -0.04),
+      eye: EYE,
+    },
+    slime: {
+      sdf: smin(0.2,
+        ellipsoid([0, -0.3, 0], [0.92, 0.5, 0.78]),
+        roundCone([0, -0.2, 0], [-0.06, 0.62, 0], 0.58, 0.1)),
+      eyes: eyesAt(-0.16),
+      eye: EYE,
+      paints: [{ region: sphere([-0.36, 0.2, 0.52], 0.12), fill: '#FFFFFF', opacity: 0.6 }],
+    },
+    ghost: {
+      sdf: smin(0.1,
+        capsule([0, 0.14, 0], [0, -0.3, 0], 0.7),
+        sphere([-0.44, -0.86, 0], 0.22),
+        sphere([0, -0.92, 0], 0.22),
+        sphere([0.44, -0.86, 0], 0.22),
+        ellipsoid([-0.74, -0.14, 0.08], [0.18, 0.1, 0.12], 30),
+        ellipsoid([0.74, -0.14, 0.08], [0.18, 0.1, 0.12], -30)),
+      eyes: eyesAt(0.06),
+      eye: EYE,
+    },
     chick: {
       sdf: smin(0.08,
         core(),
@@ -105,58 +216,6 @@ export function createModels() {
       eye: EYE,
       paints: [{ region: front(ellipse2(0, -0.12, 0.56, 0.6)), fill: '#FFFFFF', opacity: 0.94 }],
     },
-    fox: {
-      sdf: smin(0.08,
-        core(),
-        roundCone([-0.44, 0.42, -0.08], [-0.6, 0.86, -0.12], 0.2, 0.05),
-        roundCone([0.44, 0.42, -0.08], [0.6, 0.86, -0.12], 0.2, 0.05)),
-      eyes: eyesAt(),
-      eye: EYE,
-      paints: [{ region: front(ellipse2(0, -0.42, 0.46, 0.24)), fill: '#FFFFFF', opacity: 0.9 }],
-    },
-    frog: {
-      sdf: smin(0.16,
-        core(-0.04, [1.06, 0.9, 1]),
-        sphere([-0.34, 0.5, 0.06], 0.26),
-        sphere([0.34, 0.5, 0.06], 0.26)),
-      eyes: [[-0.34, 0.52], [0.34, 0.52]],
-      eye: 0.86,
-      paints: [{ region: front(ellipse2(0, -0.3, 0.3, 0.06), 0.3), fill: '#000000', opacity: 0.22 }],
-    },
-    hamster: {
-      sdf: smin(0.1,
-        core(),
-        sphere([-0.52, 0.58, -0.12], 0.16),
-        sphere([0.52, 0.58, -0.12], 0.16)),
-      eyes: eyesAt(),
-      eye: EYE,
-      paints: [
-        { region: front(ellipse2(0, -0.36, 0.4, 0.26)), fill: '#FFFFFF', opacity: 0.85 },
-        { region: front(p => Math.min(ellipse2(-0.5, -0.12, 0.12, 0.08)(p), ellipse2(0.5, -0.12, 0.12, 0.08)(p)), 0.2), fill: '#FF5E8A', opacity: 0.45 },
-      ],
-    },
-    owl: {
-      sdf: smin(0.08,
-        core(0, [1, 1.04, 1]),
-        roundCone([-0.46, 0.56, -0.06], [-0.62, 0.86, -0.1], 0.16, 0.04),
-        roundCone([0.46, 0.56, -0.06], [0.62, 0.86, -0.1], 0.16, 0.04),
-        ellipsoid([-0.82, -0.18, -0.04], [0.1, 0.34, 0.2], -8),
-        ellipsoid([0.82, -0.18, -0.04], [0.1, 0.34, 0.2], 8)),
-      eyes: eyesAt(),
-      eye: EYE,
-      paints: [{ region: front(ellipse2(0, -0.12, 0.07, 0.05), 0.3), fill: '#FFB020', opacity: 1 }],
-    },
-    ghost: {
-      sdf: smin(0.1,
-        capsule([0, 0.14, 0], [0, -0.3, 0], 0.7),
-        sphere([-0.44, -0.86, 0], 0.22),
-        sphere([0, -0.92, 0], 0.22),
-        sphere([0.44, -0.86, 0], 0.22),
-        ellipsoid([-0.74, -0.14, 0.08], [0.18, 0.1, 0.12], 30),
-        ellipsoid([0.74, -0.14, 0.08], [0.18, 0.1, 0.12], -30)),
-      eyes: eyesAt(0.06),
-      eye: EYE,
-    },
     jelly: {
       sdf: smin(0.12,
         clipBelow(core(0.18, [1, 1.02, 1]), -0.3),
@@ -177,117 +236,6 @@ export function createModels() {
         region: p => Math.max(Math.min(sphere([-0.4, 0.62, 0.42], 0.15)(p), sphere([0.34, 0.74, 0.36], 0.12)(p), sphere([0.02, 0.86, 0.06], 0.13)(p), sphere([0.72, 0.4, 0.38], 0.1)(p)), 0.06 - p[1]),
         fill: '#FFFFFF', opacity: 0.92,
       }],
-    },
-    dumpling: {
-      sdf: smin(0.1,
-        core(-0.06, [1.06, 0.86, 1]),
-        ellipsoid([0, 0.52, -0.04], [0.16, 0.12, 0.14])),
-      eyes: eyesAt(-0.08),
-      eye: EYE,
-      paints: [{ region: front(p => Math.min(ellipse2(-0.56, -0.28, 0.12, 0.08)(p), ellipse2(0.56, -0.28, 0.12, 0.08)(p)), 0.2), fill: '#FF5E8A', opacity: 0.4 }],
-    },
-    pudding: {
-      sdf: smin(0.06,
-        roundCone([0, -0.44, 0], [0, 0.12, 0], 0.86, 0.68),
-        sphere([0.04, 0.84, 0], 0.13)),
-      eyes: eyesAt(-0.16),
-      eye: EYE,
-      paints: [
-        { region: p => 0.42 - p[1] - 0.07 * Math.max(0, Math.sin(p[0] * 7 + 1)), fill: '#5A3418', opacity: 0.72 },
-        { region: sphere([0.04, 0.84, 0], 0.16), fill: '#FF3E51', opacity: 1 },
-      ],
-    },
-    slime: {
-      sdf: smin(0.2,
-        ellipsoid([0, -0.3, 0], [0.92, 0.5, 0.78]),
-        roundCone([0, -0.2, 0], [-0.06, 0.62, 0], 0.58, 0.1)),
-      eyes: eyesAt(-0.16),
-      eye: EYE,
-      paints: [{ region: sphere([-0.36, 0.2, 0.52], 0.12), fill: '#FFFFFF', opacity: 0.6 }],
-    },
-    seal: {
-      sdf: smin(0.12,
-        core(-0.04, [1.04, 0.92, 1]),
-        ellipsoid([-0.82, -0.3, 0.06], [0.1, 0.26, 0.14], 30),
-        ellipsoid([0.82, -0.3, 0.06], [0.1, 0.26, 0.14], -30)),
-      eyes: eyesAt(0.04),
-      eye: EYE,
-      paints: [
-        { region: front(ellipse2(0, -0.22, 0.22, 0.13), 0.3), fill: '#FFFFFF', opacity: 0.8 },
-        { region: front(ellipse2(0, -0.14, 0.07, 0.045), 0.4), fill: '#14171F', opacity: 1 },
-      ],
-    },
-    snail: {
-      sdf: smin(0.08,
-        core(-0.12, [1, 0.86, 1]),
-        sphere([-0.46, 0.2, -0.38], 0.56),
-        capsule([0.14, 0.5, 0.1], [0.2, 0.84, 0.12], 0.045),
-        capsule([0.42, 0.46, 0.08], [0.52, 0.8, 0.1], 0.045),
-        sphere([0.2, 0.86, 0.12], 0.08),
-        sphere([0.52, 0.82, 0.1], 0.08)),
-      eyes: eyesAt(-0.06),
-      eye: EYE,
-      paints: [{ region: p => Math.max(Math.abs(Math.hypot(p[1] - 0.2, p[2] + 0.38) - 0.36) - 0.05, -p[0] - 0.4), fill: '#000000', opacity: 0.18 }],
-    },
-    rocket: {
-      sdf: smin(0.08,
-        ellipsoid([0, -0.06, 0], [0.7, 0.84, 0.66]),
-        roundCone([0, 0.5, 0], [0, 0.98, 0], 0.4, 0.07),
-        ellipsoid([-0.68, -0.6, 0], [0.18, 0.3, 0.1], 26),
-        ellipsoid([0.68, -0.6, 0], [0.18, 0.3, 0.1], -26)),
-      eyes: eyesAt(-0.04, -0.02),
-      eye: EYE,
-      paints: [{ region: p => 0.62 - p[1], fill: '#FFFFFF', opacity: 0.88 }],
-    },
-    cactus: {
-      sdf: smin(0.1,
-        core(0, [0.92, 1.02, 0.96]),
-        capsule([-0.74, -0.06, 0], [-0.86, 0.3, 0], 0.15),
-        capsule([0.74, -0.18, 0], [0.88, 0.12, 0], 0.15),
-        sphere([0.1, 0.74, 0], 0.12)),
-      eyes: eyesAt(),
-      eye: EYE,
-      paints: [{ region: sphere([0.1, 0.78, 0], 0.15), fill: '#FF5EB1', opacity: 1 }],
-    },
-    duck: {
-      sdf: smin(0.08,
-        core(),
-        ellipsoid([0.02, -0.14, 0.7], [0.26, 0.08, 0.2]),
-        ellipsoid([0.04, 0.72, -0.04], [0.06, 0.14, 0.05], -12)),
-      eyes: eyesAt(0.04),
-      eye: EYE,
-      paints: [{ region: ellipsoid([0.02, -0.14, 0.7], [0.3, 0.12, 0.25]), fill: '#FF9F1C', opacity: 1 }],
-    },
-    tv: {
-      cell: 0.035,
-      sdf: smin(0.06,
-        roundBox([0, -0.08, 0], [0.84, 0.66, 0.56], 0.34),
-        capsule([-0.12, 0.5, 0], [-0.36, 0.86, 0], 0.04),
-        capsule([0.12, 0.5, 0], [0.36, 0.86, 0], 0.04),
-        sphere([-0.36, 0.88, 0], 0.08),
-        sphere([0.36, 0.88, 0], 0.08)),
-      eyes: eyesAt(-0.04),
-      eye: EYE,
-      paints: [{ region: p => Math.max(Math.abs(p[0]) - 0.6, Math.abs(p[1] + 0.06) - 0.42, 0.3 - p[2]), fill: '#000000', opacity: 0.16 }],
-    },
-    planet: {
-      cell: 0.035,
-      sdf: smin(0.04,
-        sphere([0, 0, 0], 0.72),
-        tilted(1.0, 0.05, 76, -14)),
-      eyes: eyesAt(0.08, -0.02),
-      eye: EYE,
-    },
-    dino: {
-      sdf: smin(0.08,
-        core(),
-        roundCone([-0.04, 0.58, -0.34], [-0.08, 0.76, -0.4], 0.1, 0.03),
-        roundCone([-0.4, 0.44, -0.4], [-0.5, 0.6, -0.48], 0.09, 0.03),
-        roundCone([-0.68, 0.18, -0.36], [-0.82, 0.3, -0.42], 0.08, 0.03),
-        roundCone([-0.7, -0.4, -0.1], [-1.0, -0.6, -0.14], 0.2, 0.06)),
-      eyes: eyesAt(),
-      eye: EYE,
-      paints: [{ region: front(ellipse2(0, -0.4, 0.4, 0.24)), fill: '#FFFFFF', opacity: 0.4 }],
     },
   }
   return {
