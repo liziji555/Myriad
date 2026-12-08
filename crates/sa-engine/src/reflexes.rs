@@ -506,7 +506,7 @@ fn in_scope(reflex: &Reflex, scope: &ReflexScope) -> bool {
             .is_none_or(|room| *room == scope.room_id)
 }
 
-fn build(
+pub(crate) fn build(
     id: ReflexId,
     request: SaveReflexRequest,
     created_at: i64,

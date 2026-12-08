@@ -134,9 +134,11 @@ impl Engine {
         sig: &FailureSignature,
     ) -> Result<FailureSignatureRecord> {
         let now = now_ms();
-        Ok(self
-            .store
-            .write(|tx| nodes::record_signature(tx, sig, now))?)
+        Ok(self.store.write(|tx| {
+            let record = nodes::record_signature(tx, sig, now)?;
+            crate::antigens::after_failure(tx, sig, now);
+            Ok(record)
+        })?)
     }
 
     pub fn get_node(&self, id: &NodeId) -> Result<Node> {
@@ -218,6 +220,7 @@ pub(crate) fn finish_node_in_tx(
     nodes::update(tx, &node)?;
     for sig in &node.signatures {
         nodes::record_signature(tx, sig, now)?;
+        crate::antigens::after_failure(tx, sig, now);
     }
     let seq = events::append(
         tx,

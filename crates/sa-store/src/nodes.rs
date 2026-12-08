@@ -122,6 +122,7 @@ pub fn record_signature(
              count = failure_signatures.count + 1",
         params![sig.code.as_str(), sig.detail_hash, sig.detail, now],
     )?;
+    crate::antigens::record_occurrence(conn, sig.code, &sig.detail_hash, now)?;
     conn.query_row(
         "SELECT code, detail_hash, detail, first_seen, last_seen, count
          FROM failure_signatures WHERE code = ?1 AND detail_hash = ?2",
