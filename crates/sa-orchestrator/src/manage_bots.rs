@@ -328,6 +328,12 @@ impl Tool for CreateRoomTool {
                     missing.join("、")
                 )));
             }
+            if ids.len() < sa_engine::MIN_ROOM_MEMBERS {
+                return Err(sa_engine::EngineError::Invalid(format!(
+                    "群聊至少要 {} 个 Bot：members 里再写上要拉进来的 Bot",
+                    sa_engine::MIN_ROOM_MEMBERS
+                )));
+            }
             let discussion = input.discussion.or(Some(if ids.len() >= 2 {
                 Discussion::Lead
             } else {
@@ -345,7 +351,7 @@ impl Tool for CreateRoomTool {
         .map_err(|e| ToolError(format!("组建房间失败：{e}")))?;
 
         Ok(format!(
-            "已组建协作房间「{}」（id: {}），成员：{}。用户可在左侧「协作房间」中切换进入。",
+            "已组建协作房间「{}」（id: {}），成员：{}。用户可在左侧列表里点进去。",
             room.name,
             room.id,
             member_names.join("、")

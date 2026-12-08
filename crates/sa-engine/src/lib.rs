@@ -68,7 +68,7 @@ pub use tasks::{
 };
 pub use team::{
     find_mentions, BotPatch, BotProfileOptions, MAX_BOT_NAME_CHARS, MAX_PERSONA_CHARS,
-    MAX_ROOM_MEMBERS,
+    MAX_ROOM_MEMBERS, MIN_ROOM_MEMBERS,
 };
 
 pub use templates::{
