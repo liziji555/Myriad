@@ -761,4 +761,8 @@ pub struct SaveReflexRequest {
     #[serde(default)]
     #[ts(optional)]
     pub enabled: Option<bool>,
+    /// 只用于拦截。新建时不给就先观察；改写时不给就沿用原来的（种类没变时）。
+    #[serde(default)]
+    #[ts(optional)]
+    pub mode: Option<crate::ReflexMode>,
 }

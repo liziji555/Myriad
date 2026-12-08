@@ -1945,6 +1945,23 @@ str_enum!(ReflexLifespan {
     Permanent => "permanent",
 });
 
+/// 拦截规则是真拦还是先观察。新建的拦截默认先观察：本来会拦时只提醒、记一次，不拦。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReflexMode {
+    /// 条件不满足就拦下。
+    #[default]
+    Enforce,
+    /// 观察期：本来会拦时只提醒、记一次「shadow」。连着几次没被标成误拦就自动改成真拦。
+    Observe,
+}
+
+str_enum!(ReflexMode {
+    Enforce => "enforce",
+    Observe => "observe",
+});
+
 /// 一条反射规则：把一条靠自觉记不住的做法变成自动提醒或拦截。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1974,6 +1991,9 @@ pub struct Reflex {
     pub message: String,
     pub lifespan: ReflexLifespan,
     pub enabled: bool,
+    /// 只对拦截有意义；别的种类总是 `enforce`。
+    #[serde(default)]
+    pub mode: ReflexMode,
     #[ts(type = "number")]
     pub created_at: Millis,
     #[ts(type = "number")]

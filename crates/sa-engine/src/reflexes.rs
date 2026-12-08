@@ -7,7 +7,7 @@
 use crate::{now_ms, Audit, Engine, EngineError, Result};
 use regex::{Regex, RegexBuilder};
 use sa_protocol::{
-    BotId, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexOp, RoomId,
+    BotId, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexMode, ReflexOp, RoomId,
     SaveReflexRequest,
 };
 use sa_store::reflexes::{self as store, ReflexState, PERMANENT_SCOPE};
@@ -27,6 +27,8 @@ const REGEX_SIZE_LIMIT: usize = 1 << 20;
 const MAX_DEPTH: usize = 16;
 const MAX_PROPAGATE_ROUNDS: usize = 32;
 const REGEX_CACHE_LIMIT: usize = 256;
+/// 观察期里本来会拦这么多次、一次都没被标成误拦，就自动改成真拦。
+pub const PROMOTE_AFTER: u32 = 3;
 
 /// 正则已经命中、还要问判断模型才能亮的传感器（E3）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +135,10 @@ impl Engine {
                 let Some(old) = store::get(tx, id)? else {
                     return Ok(None);
                 };
+                let mut request = request;
+                if request.mode.is_none() && request.kind == old.kind {
+                    request.mode = Some(old.mode);
+                }
                 let reflex = build(id.clone(), request, old.created_at, now_ms())?;
                 validate(tx, &reflex)?;
                 if reflex.kind == ReflexKind::Guard {
@@ -256,7 +262,7 @@ impl Engine {
                 }
                 match *outcome {
                     "fire" => report.fired.push(excerpt.clone()),
-                    "block" => report.blocked.push(excerpt.clone()),
+                    "block" | "shadow" => report.blocked.push(excerpt.clone()),
                     _ => report.passed += 1,
                 }
             }
@@ -340,10 +346,10 @@ impl Engine {
         if !self.store.read(store::any_enabled)? {
             return Ok(GuardVerdict::default());
         }
-        self.store.write(|tx| {
+        let verdict = self.store.write(|tx| {
             split((|| {
                 let Some(mut eval) = Eval::load(tx, scope)? else {
-                    return Ok(GuardVerdict::default());
+                    return Ok((GuardVerdict::default(), vec![]));
                 };
                 eval.vetoed = vetoed.clone();
                 eval.sense(ReflexEvent::ToolCall, Some(tool), input);
@@ -353,12 +359,68 @@ impl Engine {
                     eval.guard(tool, input)
                 };
                 eval.save(tx)?;
-                Ok(GuardVerdict {
-                    blocked,
-                    notes: eval.notes,
-                })
+                let mut promoted = vec![];
+                for (id, outcome) in &eval.hits {
+                    if *outcome == "shadow" {
+                        if let Some(name) = promote(tx, id)? {
+                            eval.notes.push(format!(
+                                "【规则「{name}」观察期满】{PROMOTE_AFTER} 次本来会拦都没被标成误拦，从下次起真拦。"
+                            ));
+                            promoted.push(name);
+                        }
+                    }
+                }
+                Ok((
+                    GuardVerdict {
+                        blocked,
+                        notes: eval.notes,
+                    },
+                    promoted,
+                ))
             })())
-        })?
+        })??;
+        let (verdict, promoted) = verdict;
+        for name in promoted {
+            self.audit(Audit::system(
+                "reflex.promoted",
+                format!("规则「{name}」观察期满，改成真拦"),
+            ));
+        }
+        Ok(verdict)
+    }
+
+    /// Bot 或人认定拦截规则这次（本来会）拦错了。观察中的规则因此不会自动改成真拦，要先改准。
+    pub fn reflex_misfire(
+        &self,
+        by: Option<&str>,
+        scope: &ReflexScope,
+        id: &ReflexId,
+    ) -> Result<Reflex> {
+        let reflex = self.store.write(|tx| {
+            split((|| {
+                let Some(reflex) = store::get(tx, id)? else {
+                    return Err(EngineError::NotFound("没有这条规则".into()));
+                };
+                if reflex.kind != ReflexKind::Guard {
+                    return Err(EngineError::Invalid("只有拦截规则能标误拦".into()));
+                }
+                store::record_hit(
+                    tx,
+                    id,
+                    "misfire",
+                    Some(&scope.room_id),
+                    Some(&scope.bot_id),
+                    now_ms(),
+                )?;
+                Ok(reflex)
+            })())
+        })??;
+        self.audit(actor(
+            by,
+            "reflex.misfire",
+            format!("把规则「{}」这次的拦截标成误拦", reflex.name),
+        ));
+        Ok(reflex)
     }
 
     /// 先存着，等这个会话下一轮开始时再给 Bot（回复里触发的提醒这一轮已经送不到了）。
@@ -390,6 +452,25 @@ impl Engine {
     pub fn reflex_end_turn(&self, scope: &ReflexScope) -> Result<()> {
         Ok(self.store.write(|tx| store::end_turn(tx, &scope.session))?)
     }
+}
+
+/// 观察中的拦截：从上次改写起本来会拦够了次数、没被标过误拦，就改成真拦。返回改了的规则名。
+fn promote(tx: &Transaction<'_>, id: &ReflexId) -> Result<Option<String>> {
+    let Some(mut reflex) = store::get(tx, id)? else {
+        return Ok(None);
+    };
+    if reflex.mode != ReflexMode::Observe {
+        return Ok(None);
+    }
+    let hits = store::hits_since(tx, id, reflex.updated_at)?;
+    let count = |outcome: &str| hits.get(outcome).copied().unwrap_or(0);
+    if count("shadow") < PROMOTE_AFTER || count("misfire") > 0 {
+        return Ok(None);
+    }
+    reflex.mode = ReflexMode::Enforce;
+    reflex.updated_at = now_ms();
+    store::update(tx, &reflex)?;
+    Ok(Some(reflex.name))
 }
 
 /// 把业务错误从事务里带出来：存储出错就回滚，规则写错了照常返回（出错前什么都还没写）。
@@ -481,12 +562,19 @@ fn build(
         message,
         lifespan: request.lifespan.unwrap_or_default(),
         enabled: request.enabled.unwrap_or(true),
+        mode: match request.kind {
+            ReflexKind::Guard => request.mode.unwrap_or(ReflexMode::Observe),
+            _ => ReflexMode::Enforce,
+        },
         created_at,
         updated_at,
     };
     let invalid = |m: &str| Err(EngineError::Invalid(m.into()));
     if reflex.judge.is_some() && reflex.kind != ReflexKind::Sensor {
         return invalid("只有传感器能加判断模型复核");
+    }
+    if request.mode == Some(ReflexMode::Observe) && reflex.kind != ReflexKind::Guard {
+        return invalid("只有拦截有观察期");
     }
     match reflex.kind {
         ReflexKind::Sensor => {
@@ -899,6 +987,14 @@ impl Eval {
             } else {
                 reflex.message.clone()
             };
+            if reflex.mode == ReflexMode::Observe {
+                self.notes.push(format!(
+                    "【规则「{}」观察中，这次没拦】本来会拦下：{reason}。不该拦的话用 reflex 工具 action=misfire、id={} 记一次误拦。",
+                    reflex.name, reflex.id
+                ));
+                self.hits.push((reflex.id.clone(), "shadow"));
+                continue;
+            }
             reasons.push(format!("【规则「{}」拦下了这次操作】{reason}", reflex.name));
             self.hits.push((reflex.id.clone(), "block"));
         }
@@ -949,6 +1045,7 @@ mod tests {
 
     fn request(name: &str, kind: ReflexKind) -> SaveReflexRequest {
         SaveReflexRequest {
+            mode: Some(ReflexMode::Enforce),
             judge: None,
             name: name.into(),
             kind,
@@ -1219,6 +1316,101 @@ mod tests {
             .unwrap()
             .blocked
             .is_none());
+    }
+
+    #[test]
+    fn new_guards_watch_first_and_enforce_after_clean_observations() {
+        let (engine, scope) = setup();
+        let guard = engine
+            .create_reflex(SaveReflexRequest {
+                tool: Some("shell".into()),
+                pattern: Some("git push".into()),
+                message: Some("先跑测试".into()),
+                mode: None,
+                ..request("推送前", ReflexKind::Guard)
+            })
+            .unwrap();
+        assert_eq!(guard.mode, ReflexMode::Observe);
+        for _ in 1..PROMOTE_AFTER {
+            let verdict = engine.reflex_guard(&scope, "shell", "git push").unwrap();
+            assert!(verdict.blocked.is_none());
+            assert!(verdict.notes[0].contains("观察中，这次没拦"), "{verdict:?}");
+            assert!(verdict.notes[0].contains("先跑测试"), "{verdict:?}");
+        }
+        let last = engine.reflex_guard(&scope, "shell", "git push").unwrap();
+        assert!(last.blocked.is_none());
+        assert!(
+            last.notes.iter().any(|n| n.contains("观察期满")),
+            "{last:?}"
+        );
+        assert_eq!(
+            engine.get_reflex(&guard.id).unwrap().unwrap().mode,
+            ReflexMode::Enforce
+        );
+        assert!(engine
+            .reflex_guard(&scope, "shell", "git push")
+            .unwrap()
+            .blocked
+            .is_some());
+        let hits = engine.store.read(store::hit_counts).unwrap();
+        assert_eq!(
+            hits.get(&(guard.id.clone(), "shadow".into())),
+            Some(&PROMOTE_AFTER)
+        );
+        let audit = engine
+            .list_audit(
+                &crate::AuditFilter {
+                    action: Some("reflex.promoted".into()),
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        assert_eq!(audit.entries.len(), 1);
+
+        // 改写时没说方式就沿用；改成别的种类再改回拦截要重新观察。
+        let mut keep = request("推送前", ReflexKind::Guard);
+        keep.tool = Some("shell".into());
+        keep.mode = None;
+        let kept = engine.update_reflex(&guard.id, keep.clone()).unwrap();
+        assert_eq!(kept.mode, ReflexMode::Enforce);
+        assert!(matches!(
+            engine.create_reflex(SaveReflexRequest {
+                event: Some(ReflexEvent::UserMessage),
+                pattern: Some("x".into()),
+                mode: Some(ReflexMode::Observe),
+                ..request("传感器不观察", ReflexKind::Sensor)
+            }),
+            Err(EngineError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn a_misfire_keeps_a_watching_guard_from_enforcing() {
+        let (engine, scope) = setup();
+        let guard = engine
+            .create_reflex(SaveReflexRequest {
+                tool: Some("shell".into()),
+                mode: None,
+                ..request("别跑", ReflexKind::Guard)
+            })
+            .unwrap();
+        engine.reflex_guard(&scope, "shell", "ls").unwrap();
+        engine
+            .reflex_misfire(Some("Butler"), &scope, &guard.id)
+            .unwrap();
+        for _ in 0..PROMOTE_AFTER {
+            engine.reflex_guard(&scope, "shell", "ls").unwrap();
+        }
+        assert_eq!(
+            engine.get_reflex(&guard.id).unwrap().unwrap().mode,
+            ReflexMode::Observe
+        );
+        let sensor = sensor(&engine, "听", ReflexEvent::UserMessage, "x");
+        assert!(matches!(
+            engine.reflex_misfire(None, &scope, &sensor.id),
+            Err(EngineError::Invalid(_))
+        ));
     }
 
     #[test]

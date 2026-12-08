@@ -4,6 +4,7 @@ import type { ReflexEvent } from "./ReflexEvent";
 import type { ReflexId } from "./ReflexId";
 import type { ReflexKind } from "./ReflexKind";
 import type { ReflexLifespan } from "./ReflexLifespan";
+import type { ReflexMode } from "./ReflexMode";
 import type { ReflexOp } from "./ReflexOp";
 import type { RoomId } from "./RoomId";
 
@@ -46,4 +47,8 @@ inhibitors: Array<ReflexId>,
 /**
  * 传感器和组合亮起时提醒的话；拦截拦下时说明原因。
  */
-message: string, lifespan: ReflexLifespan, enabled: boolean, created_at: number, updated_at: number, };
+message: string, lifespan: ReflexLifespan, enabled: boolean, 
+/**
+ * 只对拦截有意义；别的种类总是 `enforce`。
+ */
+mode: ReflexMode, created_at: number, updated_at: number, };
