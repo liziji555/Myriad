@@ -46,6 +46,7 @@ const SWAP_CLOSE = 0.075
 // each wait is SNEAK_DEEPER times the last, so it sleeps deeper the longer nobody comes.
 const SNEAK_FIRST = [7, 14]
 const SNEAK_DEEPER = 1.7
+const SNEAKS = false
 // While the window rests, a state's own moves come REST_GAP seconds [min, max] apart.
 const REST_GAP = [4, 7]
 // States with nothing going on: their motion is life at rest, not news.
@@ -115,7 +116,8 @@ export class Avatar {
     // Clips of the last state fade out unless they must finish (a spin).
     for (const play of this.clips) if (!play.commit && !play.blink) play.fade = -1
     if (was === 'sleeping' && next !== 'sleeping' && !this.still) this.play('wake')
-    if (next === 'sleeping') this.sneak = { wait: SNEAK_FIRST[0] + this.rng() * (SNEAK_FIRST[1] - SNEAK_FIRST[0]), at: 0 }
+    // Myriad: asleep means the Bot is turned off, so it never peeks.
+    if (next === 'sleeping' && SNEAKS) this.sneak = { wait: SNEAK_FIRST[0] + this.rng() * (SNEAK_FIRST[1] - SNEAK_FIRST[0]), at: 0 }
     if (!this.still && !instant) {
       const enter = this.lod === 'chip' && def.compactEnter ? def.compactEnter : def.enter
       if (enter) this.play(this.draw(enter))
