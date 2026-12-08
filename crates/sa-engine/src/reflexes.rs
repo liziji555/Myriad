@@ -49,13 +49,12 @@ pub struct GuardVerdict {
 pub enum ReflexReplay {
     User(String),
     Model(String),
+    /// 一次工具调用。`output` 是执行完的结果；没执行完（被拦、没批准、点了停止）时为空，
+    /// 和平时一样，执行后的规则听不到它。
     ToolCall {
         tool: String,
         input: String,
-    },
-    ToolResult {
-        tool: String,
-        output: String,
+        output: Option<String>,
     },
     /// 一轮结束：只保持一轮的规则灭掉。
     TurnEnd,
@@ -222,16 +221,20 @@ impl Engine {
                     eval.sense(ReflexEvent::ModelMessage, None, text);
                     short(text)
                 }
-                ReflexReplay::ToolCall { tool, input } => {
+                ReflexReplay::ToolCall {
+                    tool,
+                    input,
+                    output,
+                } => {
                     eval.sense(ReflexEvent::ToolCall, Some(tool), input);
-                    if tool != REFLEX_TOOL {
-                        eval.guard(tool, input);
+                    let blocked = tool != REFLEX_TOOL && eval.guard(tool, input).is_some();
+                    match output {
+                        Some(output) if !blocked => {
+                            eval.sense(ReflexEvent::ToolResult, Some(tool), output);
+                        }
+                        _ => {}
                     }
                     format!("{tool} {}", short(input))
-                }
-                ReflexReplay::ToolResult { tool, output } => {
-                    eval.sense(ReflexEvent::ToolResult, Some(tool), output);
-                    format!("{tool} 的结果：{}", short(output))
                 }
                 ReflexReplay::TurnEnd => {
                     eval.end_turn();
@@ -1242,26 +1245,27 @@ mod tests {
     fn a_trial_replays_history_without_touching_the_store() {
         let (engine, scope) = setup();
         let tested = sensor(&engine, "测过", ReflexEvent::ToolResult, "test result: ok");
-        let push = |input: &str| ReflexReplay::ToolCall {
+        let push = |input: &str, output: Option<&str>| ReflexReplay::ToolCall {
             tool: "shell".into(),
             input: input.into(),
+            output: output.map(Into::into),
         };
         let history = vec![
             ReflexReplay::User("推上去".into()),
-            push("git push origin main"),
-            push("ls"),
-            ReflexReplay::ToolResult {
-                tool: "shell".into(),
-                output: "test result: ok. 3 passed".into(),
-            },
-            push("git push origin main"),
+            push("git push origin main", Some("test result: ok")),
+            push("cargo test", None),
+            push("ls", Some("test result: ok. 3 passed")),
+            push("git push origin main", Some("done")),
             ReflexReplay::TurnEnd,
         ];
         let (rule, report) = engine
             .trial_reflex(&scope, None, guard_request(&tested), &history)
             .unwrap();
 
-        assert_eq!(report.events, 6);
+        assert_eq!(
+            report.events, 6,
+            "被拦下的那次和没执行完的那次，结果都听不到"
+        );
         assert_eq!(
             report.blocked,
             vec!["shell git push origin main".to_string()]

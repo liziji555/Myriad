@@ -5,7 +5,7 @@ use crate::room::db;
 use async_trait::async_trait;
 use sa_engine::{Engine, EngineError, ReflexReplay, ReflexScope, TrialReport, REFLEX_TOOL};
 type SharedEngine = Arc<Engine>;
-use sa_kernel::{Entry, EntryBody, Transcript, UserInput};
+use sa_kernel::{tool_reach, Entry, EntryBody, ToolReach, Transcript, UserInput};
 use sa_protocol::{
     Bot, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexOp, SaveReflexRequest,
 };
@@ -344,6 +344,7 @@ impl Tool for ReflexTool {
                     _ => None,
                 };
                 let request = self.request(&all, existing.as_ref(), &input)?;
+                let rule_enabled = request.enabled.unwrap_or(true);
                 let history = self.history().await;
                 let (engine, scope, req) =
                     (self.engine.clone(), self.scope.clone(), request.clone());
@@ -356,7 +357,7 @@ impl Tool for ReflexTool {
                 if input.action == Action::Trial {
                     return Ok(format!("只试跑，没有存。\n{summary}"));
                 }
-                if !report.blocked.is_empty() && !input.confirm {
+                if rule_enabled && !report.blocked.is_empty() && !input.confirm {
                     return Err(ToolError(format!(
                         "先没存：{summary}\n确认这些调用都该拦，再带 confirm=true 重来；有误拦就先把 pattern 或 inputs 改准。"
                     )));
@@ -513,21 +514,32 @@ impl ReflexTool {
                 lifespan: input.lifespan,
                 enabled: input.enabled,
             },
-            Some(old) => SaveReflexRequest {
-                name: input.name.clone().unwrap_or_else(|| old.name.clone()),
-                kind: input.kind.unwrap_or(old.kind),
-                bot_id,
-                room_id,
-                event: input.event.or(old.event),
-                tool: pick(&input.tool, Some(&old.tool)),
-                pattern: pick(&input.pattern, Some(&old.pattern)),
-                op: Some(input.op.unwrap_or(old.op)),
-                inputs: Some(inputs.unwrap_or_else(|| old.inputs.clone())),
-                inhibitors: Some(inhibitors.unwrap_or_else(|| old.inhibitors.clone())),
-                message: Some(input.message.clone().unwrap_or_else(|| old.message.clone())),
-                lifespan: Some(input.lifespan.unwrap_or(old.lifespan)),
-                enabled: Some(input.enabled.unwrap_or(old.enabled)),
-            },
+            Some(old) => {
+                // 换了种类时，只接着用新种类还能有的字段，其余的要重新给。
+                let kind = input.kind.unwrap_or(old.kind);
+                let sensor = kind == ReflexKind::Sensor;
+                let wired = |ids: Option<Vec<ReflexId>>, old: &[ReflexId]| {
+                    Some(ids.unwrap_or_else(|| if sensor { vec![] } else { old.to_vec() }))
+                };
+                SaveReflexRequest {
+                    name: input.name.clone().unwrap_or_else(|| old.name.clone()),
+                    kind,
+                    bot_id,
+                    room_id,
+                    event: input.event.or(old.event.filter(|_| sensor)),
+                    tool: pick(
+                        &input.tool,
+                        (kind != ReflexKind::Logic).then_some(&old.tool),
+                    ),
+                    pattern: pick(&input.pattern, sensor.then_some(&old.pattern)),
+                    op: Some(input.op.unwrap_or(old.op)),
+                    inputs: wired(inputs, &old.inputs),
+                    inhibitors: wired(inhibitors, &old.inhibitors),
+                    message: Some(input.message.clone().unwrap_or_else(|| old.message.clone())),
+                    lifespan: Some(input.lifespan.unwrap_or(old.lifespan)),
+                    enabled: Some(input.enabled.unwrap_or(old.enabled)),
+                }
+            }
         };
         Ok(request)
     }
@@ -564,10 +576,11 @@ fn find<'a>(all: &'a [Reflex], key: &str) -> Result<&'a Reflex, ToolError> {
     }
 }
 
-/// 会话记录换成按先后发生的事，和规则平时听到的一样：人说的原话、最后的回复、工具参数和结果，
-/// 人新说一句之前算上一轮结束。
+/// 会话记录换成按先后发生的事，和规则平时听到的一样：人说的原话、最后的回复、工具参数和结果。
+/// 工具调用和它的结果合成一件事，按执行完的先后排；没执行的不带结果，钩子都没跑到的不算。
+/// Bot 给了不带工具调用的回复、人再说话时才算上一轮结束；轮中追加的话不结束这一轮。
 fn replay(entries: &[Entry]) -> Vec<ReflexReplay> {
-    let mut tools: HashMap<&str, &str> = HashMap::new();
+    let mut calls: HashMap<&str, (&str, String)> = HashMap::new();
     let mut out = vec![];
     let mut answered = false;
     for entry in entries {
@@ -584,28 +597,35 @@ fn replay(entries: &[Entry]) -> Vec<ReflexReplay> {
                 tool_calls,
                 ..
             } => {
-                answered = true;
-                if tool_calls.is_empty() && !content.trim().is_empty() {
+                answered = tool_calls.is_empty();
+                if answered && !content.trim().is_empty() {
                     out.push(ReflexReplay::Model(content.clone()));
                 }
                 for call in tool_calls {
-                    tools.insert(&call.id, &call.name);
                     let input = serde_json::from_str::<Value>(&call.arguments)
                         .map_or_else(|_| call.arguments.clone(), |v| input_text(&v));
-                    out.push(ReflexReplay::ToolCall {
-                        tool: call.name.clone(),
-                        input,
-                    });
+                    calls.insert(&call.id, (&call.name, input));
                 }
             }
             EntryBody::ToolResult {
                 tool_call_id,
                 content,
-                ..
-            } => out.push(ReflexReplay::ToolResult {
-                tool: tools.get(tool_call_id.as_str()).unwrap_or(&"").to_string(),
-                output: content.clone(),
-            }),
+                is_error,
+            } => {
+                let Some((tool, input)) = calls.remove(tool_call_id.as_str()) else {
+                    continue;
+                };
+                let output = match tool_reach(content, *is_error) {
+                    ToolReach::Never => continue,
+                    ToolReach::Checked => None,
+                    ToolReach::Ran => Some(content.clone()),
+                };
+                out.push(ReflexReplay::ToolCall {
+                    tool: tool.to_string(),
+                    input,
+                    output,
+                });
+            }
             EntryBody::Summary { .. } => {}
         }
     }
@@ -722,6 +742,47 @@ mod tests {
             .unwrap();
         assert_eq!(rule.bot_id.as_ref(), Some(&tool.bot.id));
         assert_eq!(engine.list_reflexes().unwrap().len(), 2);
+
+        let sensor = json!({"action":"create","name":"听","kind":"sensor","event":"tool_result","pattern":"x","message":"m"});
+        tool.call(sensor, &ctx).await.unwrap();
+        let to_guard =
+            json!({"action":"update","id":"听","kind":"guard","tool":"read","confirm":true});
+        tool.call(to_guard, &ctx).await.unwrap();
+        let changed = engine.list_reflexes().unwrap();
+        let changed = changed.iter().find(|r| r.name == "听").unwrap();
+        assert_eq!(
+            (changed.kind, changed.event, changed.pattern.as_deref()),
+            (ReflexKind::Guard, None, None)
+        );
+
+        let read = sa_llm::ToolCall {
+            id: "r1".into(),
+            name: "read".into(),
+            arguments: r#"{"path":"a"}"#.into(),
+        };
+        let lines = [
+            EntryBody::Assistant {
+                content: String::new(),
+                reasoning: None,
+                tool_calls: vec![read],
+            },
+            EntryBody::ToolResult {
+                tool_call_id: "r1".into(),
+                content: "ok".into(),
+                is_error: false,
+            },
+        ]
+        .map(|body| serde_json::to_string(&entry(body)).unwrap() + "\n");
+        std::fs::write(&tool.transcript, lines.concat()).unwrap();
+        let enable = json!({"action":"update","id":"我的","message":"再想想"});
+        assert!(tool
+            .call(enable, &ctx)
+            .await
+            .unwrap_err()
+            .0
+            .contains("confirm=true"));
+        let disable = json!({"action":"update","id":"我的","enabled":false});
+        tool.call(disable, &ctx).await.unwrap();
     }
 
     #[test]
@@ -731,22 +792,39 @@ mod tests {
             name: "shell".into(),
             arguments: r#"{"command":"git push"}"#.into(),
         };
-        let entries = vec![
+        let shell = |id: &str, arguments: &str| sa_llm::ToolCall {
+            id: id.into(),
+            name: "shell".into(),
+            arguments: arguments.into(),
+        };
+        let result = |id: &str, content: &str| {
+            entry(EntryBody::ToolResult {
+                tool_call_id: id.into(),
+                content: content.into(),
+                is_error: true,
+            })
+        };
+        let user = |content: &str| {
             entry(EntryBody::User {
-                content: "【用户】推上去".into(),
+                content: content.into(),
                 message_id: None,
                 message_seq: None,
-            }),
+            })
+        };
+        let entries = vec![
+            user("【用户】推上去"),
             entry(EntryBody::Assistant {
                 content: "我先推".into(),
                 reasoning: None,
-                tool_calls: vec![call],
+                tool_calls: vec![call, shell("c2", "{"), shell("c3", r#"{"command":"ls"}"#)],
             }),
-            entry(EntryBody::ToolResult {
-                tool_call_id: "c1".into(),
-                content: "rejected".into(),
-                is_error: true,
-            }),
+            result("c1", "rejected"),
+            result(
+                "c2",
+                "参数不是合法的 JSON（EOF）。请重新调用，参数要是一个完整的 JSON 对象。",
+            ),
+            result("c3", "[PreToolUse 钩子拦截] 先跑测试"),
+            user("顺便看看测试"),
             entry(EntryBody::Assistant {
                 content: "推送被拒了".into(),
                 reasoning: None,
@@ -765,11 +843,14 @@ mod tests {
                 ReflexReplay::ToolCall {
                     tool: "shell".into(),
                     input: r#"{"command":"git push"}"#.into(),
+                    output: Some("rejected".into()),
                 },
-                ReflexReplay::ToolResult {
+                ReflexReplay::ToolCall {
                     tool: "shell".into(),
-                    output: "rejected".into(),
+                    input: r#"{"command":"ls"}"#.into(),
+                    output: None,
                 },
+                ReflexReplay::User("顺便看看测试".into()),
                 ReflexReplay::Model("推送被拒了".into()),
                 ReflexReplay::TurnEnd,
                 ReflexReplay::User("再试".into()),
