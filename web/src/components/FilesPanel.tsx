@@ -262,7 +262,7 @@ export function FilesPanel({ room, members, checkpoints = [], onRewindCheckpoint
       {mode === "checkpoints" && !activeDesk ? (
         checkpoints.length === 0 ? (
           <p className="sa-panel-empty">
-            这个房间还没有文件检查点。内置 Bot 每次修改或新建工作区文件时会自动快照改动前的版本，方便随时一键回滚。
+            这个房间还没有文件检查点。直接调模型 API 的 Bot 每次修改或新建工作区文件时会自动快照改动前的版本，方便随时一键回滚。
           </p>
         ) : (
           <ul className="sa-checkpoint-list" aria-label="文件检查点">

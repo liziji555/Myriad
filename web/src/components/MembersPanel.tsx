@@ -19,7 +19,7 @@ const TIERS: readonly { id: ModelTier; label: string }[] = [
 
 /** Bot 由谁来干活。除了内置的，都是在跑 Myriad 的这台机器上启动对应的命令行。 */
 const HARNESSES: readonly { id: Harness; label: string }[] = [
-  { id: "builtin", label: "内置（直接调模型）" },
+  { id: "builtin", label: "直接调模型 API" },
   { id: "claude_code", label: "Claude Code" },
   { id: "codex", label: "Codex" },
   { id: "open_code", label: "OpenCode" },
