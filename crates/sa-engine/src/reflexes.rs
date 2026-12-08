@@ -349,10 +349,9 @@ impl Engine {
         let verdict = self.store.write(|tx| {
             split((|| {
                 // 上次之前就攒够了观察的，这次才转正：每次观察 Bot 都有机会先标误拦。
-                let promoted = promote_ready(tx)?;
+                let promoted = promote_ready(tx, scope)?;
                 let mut notes: Vec<String> = promoted
                     .iter()
-                    .filter(|r| in_scope(r, scope))
                     .map(|r| {
                         format!(
                             "【规则「{}」观察期满】{PROMOTE_AFTER} 次本来会拦都没被标成误拦，从这次起真拦。",
@@ -450,11 +449,15 @@ impl Engine {
     }
 }
 
-/// 观察中的拦截：从上次改写起本来会拦够了次数、没被标过误拦，就改成真拦。返回改了的规则。
-fn promote_ready(tx: &Transaction<'_>) -> Result<Vec<Reflex>> {
+/// 管着这次调用的观察中拦截：从上次改写起本来会拦够了次数、没被标过误拦，就改成真拦。
+/// 只转管着这个 Bot 的，转正提示才能落到该听的 Bot 身上。
+fn promote_ready(tx: &Transaction<'_>, scope: &ReflexScope) -> Result<Vec<Reflex>> {
     let mut promoted = vec![];
     for mut reflex in store::list(tx)? {
-        if reflex.kind != ReflexKind::Guard || reflex.mode != ReflexMode::Observe {
+        if reflex.kind != ReflexKind::Guard
+            || reflex.mode != ReflexMode::Observe
+            || !in_scope(&reflex, scope)
+        {
             continue;
         }
         let hits = store::hits_since(tx, &reflex.id, reflex.updated_at)?;
@@ -1408,7 +1411,13 @@ mod tests {
         assert!(verdict.notes.is_empty(), "{verdict:?}");
         assert_eq!(
             engine.get_reflex(&guard.id).unwrap().unwrap().mode,
-            ReflexMode::Enforce
+            ReflexMode::Observe
+        );
+        let verdict = engine.reflex_guard(&scope, "shell", "ls").unwrap();
+        assert!(verdict.blocked.is_some(), "{verdict:?}");
+        assert!(
+            verdict.notes.iter().any(|n| n.contains("观察期满")),
+            "{verdict:?}"
         );
     }
 
