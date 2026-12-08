@@ -64,7 +64,7 @@ export function applyEvent(state: Workspace, event: Event): Workspace {
         routines: state.routines.filter((r) => r.room_id !== gone.id),
         links: state.links.filter((l) => l.room_id !== gone.id),
         handoffs: state.handoffs.filter(
-          (h) => h.from_room_id !== gone.id && h.to_room_id !== gone.id,
+          (h) => h.origin_room_id !== gone.id && h.target_room_id !== gone.id,
         ),
       };
     }
