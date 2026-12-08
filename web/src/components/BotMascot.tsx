@@ -127,7 +127,7 @@ export function BotMascot({
       ) : (
         <DsMark
           seed={id}
-          shape={isMaster ? (isDark ? "taijiNight" : "taiji") : shapeDef.id}
+          shape={isMaster ? "taiji" : shapeDef.id}
           color={colorDef}
           size={size}
           state={canonicalState}

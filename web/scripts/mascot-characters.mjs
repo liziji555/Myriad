@@ -140,7 +140,7 @@ function build(model) {
       layers.shade[k] = Math.max(d, (lit - SHADE_AT) * 0.25)
       layers.light[k] = Math.max(d, (LIGHT_AT - lit) * 0.25)
       paints.forEach((paint, index) => {
-        layers.paints[index][k] = hit.n[2] > 0.1 ? Math.max(d, paint.region(hit.p)) : off
+        layers.paints[index][k] = model.paintAll || hit.n[2] > 0.1 ? Math.max(d, paint.region(hit.p)) : off
       })
     }
   }
@@ -167,15 +167,16 @@ function build(model) {
     return `M${f(grid[0][0] / 10)} ${f(grid[0][1] / 10)}l${steps.map(([dx, dy]) => `${num(dx)}${num(dy)}`).join('').trim()}z`
   }).join('')
   const eyeSize = model.eye ?? 1
-  const eyes = model.eyes.map(([x, y]) => {
+  const [eyeW, eyeH] = model.eyeBox ?? [10, 23]
+  const eyes = model.eyes.map(([x, y], index) => {
     const { p, n } = surfaceAt(model.sdf, x, y)
     const u = norm(cross([0, 1, 0], n))
     const v = cross(n, u)
     const [wp, wu, wv] = [mul(toWorld, p), mul(toWorld, u), mul(toWorld, v)]
     const [ex, ey] = place([wp[0], wp[1]])
     const vs = [wv[0], -wv[1]]
-    const tilt = (Math.atan2(vs[0], -vs[1]) * 180) / Math.PI
-    return [ex, ey, 10 * eyeSize * Math.hypot(wu[0], wu[1]), 23 * eyeSize * Math.hypot(...vs), tilt].map(value => +value.toFixed(1))
+    const tilt = (Math.atan2(vs[0], -vs[1]) * 180) / Math.PI + (model.eyeTilt?.[index] ?? 0)
+    return [ex, ey, eyeW * eyeSize * Math.hypot(wu[0], wu[1]), eyeH * eyeSize * Math.hypot(...vs), tilt].map(value => +value.toFixed(1))
   })
   return {
     ...(model.label ? { label: model.label } : {}),
@@ -183,6 +184,7 @@ function build(model) {
     ...(paints.length ? { paints: paints.map((paint, index) => [toPath(contours(layers.paints[index])), paint.fill, paint.opacity]) } : {}),
     ...(model.keepShading ? { shade: toPath(contours(layers.shade)), light: toPath(contours(layers.light)) } : {}),
     eyes,
+    ...(model.eyeFills ? { eyeFills: model.eyeFills } : {}),
   }
 }
 
@@ -198,13 +200,13 @@ writeFileSync(target, `${file.slice(0, start)}export const CHARACTERS = {\n${blo
 const out = process.argv.indexOf('--preview')
 if (out > 0) {
   const colors = ['#A27952', '#FF3E51', '#FF781C', '#FFAF38', '#00C972', '#1CC3B0', '#2A92FE', '#A97EFE', '#FF5EB1', '#959595']
-  const INK = { taiji: '#000000', taijiNight: '#FFFFFF' }
+  const INK = { taiji: '#000000' }
   let serial = 0
   const mark = (c, color, size) => {
     serial += 1
-    const holes = c.eyes.map(([ex, ey, w, h, tilt]) => `<g transform="translate(${ex} ${ey}) rotate(${tilt})"><rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="${w / 2}" fill="#000"/></g>`).join('')
+    const holes = c.eyeFills ? '' : c.eyes.map(([ex, ey, w, h, tilt]) => `<g transform="translate(${ex} ${ey}) rotate(${tilt})"><rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="${w / 2}" fill="#000"/></g>`).join('')
     const paint = (c.paints ?? []).map(([d, fill, opacity]) => `<path d="${d}" fill="${fill}" fill-opacity="${opacity}"/>`).join('')
-    return `<svg width="${size}" height="${size}" viewBox="0 0 100 100"><defs><mask id="m${serial}" maskUnits="userSpaceOnUse" x="-100" y="-100" width="300" height="300"><rect x="-100" y="-100" width="300" height="300" fill="#fff"/>${holes}</mask></defs><g mask="url(#m${serial})" fill-rule="evenodd"><path d="${c.body}" fill="${color}"/>${paint}</g></svg>`
+    return `<svg width="${size}" height="${size}" viewBox="0 0 100 100"><defs><mask id="m${serial}" maskUnits="userSpaceOnUse" x="-100" y="-100" width="300" height="300"><rect x="-100" y="-100" width="300" height="300" fill="#fff"/>${holes}</mask></defs><g mask="url(#m${serial})" fill-rule="evenodd"><path d="${c.body}" fill="${color}"/>${paint}</g>${c.eyeFills ? c.eyes.map(([ex, ey, w, h, tilt], i) => `<g transform="translate(${ex} ${ey}) rotate(${tilt})"><rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="${w / 2}" fill="${c.eyeFills[i]}"/></g>`).join('') : ''}</svg>`
   }
   const cells = dark => Object.entries(CHARACTERS).map(([id, c], index) => {
     const color = INK[id] || colors[index % colors.length]

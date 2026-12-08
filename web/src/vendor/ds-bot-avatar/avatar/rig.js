@@ -63,12 +63,13 @@ export function* rigSteps(model, { view = VIEW, cell = model.cell ?? 0.05 } = {}
   const cx = (x0 + x1) / 2
   const cy = (y0 + y1) / 2
   yield
-  const eyes = model.eyes.map(([x, y]) => {
+  const [eyeW, eyeH] = model.eyeBox ?? [10, 23]
+  const eyes = model.eyes.map(([x, y], index) => {
     const { p, n } = surfaceAt(model.sdf, x, y)
     // The surface's own directions at the spot: the eye's width and height lie along them.
     const u = norm(cross([0, 1, 0], n))
     const v = cross(n, u)
-    return { p, u, v, size: model.eye ?? 1, w: 10, h: 23 }
+    return { p, u, v, size: model.eye ?? 1, w: eyeW, h: eyeH, tilt: ((model.eyeTilt?.[index] ?? 0) * Math.PI) / 180 }
   })
   const box = (wx, wy) => [50 + (wx - cx) * scale, 50 - (wy - cy) * scale]
   const outline = loops.map((loop) => {
@@ -96,7 +97,8 @@ export function* rigSteps(model, { view = VIEW, cell = model.cell ?? 0.05 } = {}
     }
   }
   yield
-  const free = yield* freeSteps(outline, decals)
+  // `eyesOverPaint`: the eyes may look across the decals (a body covered by them).
+  const free = yield* freeSteps(outline, model.eyesOverPaint ? [] : decals)
   yield
   const look = yield* lookSteps(free, eyes.map((eye) => {
     const n = cross(eye.u, eye.v)
@@ -104,10 +106,10 @@ export function* rigSteps(model, { view = VIEW, cell = model.cell ?? 0.05 } = {}
     const across = (d) => Math.hypot(R[0] * d[0] + R[1] * d[1] + R[2] * d[2], R[3] * d[0] + R[4] * d[1] + R[5] * d[2])
     const [x, y] = box(R[0] * eye.p[0] + R[1] * eye.p[1] + R[2] * eye.p[2], R[3] * eye.p[0] + R[4] * eye.p[1] + R[5] * eye.p[2])
     // As drawn (render.js): leaning with the surface's up direction.
-    const tilt = Math.atan2(R[0] * eye.v[0] + R[1] * eye.v[1] + R[2] * eye.v[2], R[3] * eye.v[0] + R[4] * eye.v[1] + R[5] * eye.v[2])
+    const tilt = Math.atan2(R[0] * eye.v[0] + R[1] * eye.v[1] + R[2] * eye.v[2], R[3] * eye.v[0] + R[4] * eye.v[1] + R[5] * eye.v[2]) + eye.tilt
     return { x, y, tilt, w: eye.w * eye.size * across(eye.u) * Math.min(1, facing / 0.15), h: eye.h * eye.size * across(eye.v) }
   }))
-  return { sdf: model.sdf, mesh, view, cx, cy, scale, bottom: 50 + ((cy - y0) * scale), eyes, look, paints }
+  return { sdf: model.sdf, mesh, view, cx, cy, scale, bottom: 50 + ((cy - y0) * scale), eyes, look, paints, eyeFills: model.eyeFills }
 }
 
 // Where an eye may be, at rest: a grid over the mark's box, FREE_CELL units a cell, set

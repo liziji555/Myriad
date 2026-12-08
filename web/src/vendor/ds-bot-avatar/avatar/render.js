@@ -59,6 +59,7 @@ export function shapesOf(rig, frame, scratch = {}) {
   })
 
   const eyes = []
+  const eyeOf = []
   const pupil = 1 + frame.pupil
   // A glance moves the eyes across the picture, as far as the face has room that way
   // for eyes this big (rig.look), turned with the body's lean.
@@ -90,7 +91,7 @@ export function shapesOf(rig, frame, scratch = {}) {
     // and it leans with the surface's up direction.
     const W = eye.w * eye.size * Math.hypot(ux, uy) * Math.min(1, facing / 0.15) * pupil
     const H = eye.h * eye.size * Math.hypot(vx, vy) * pupil
-    const tilt = Math.atan2(vx, vy)
+    const tilt = Math.atan2(vx, vy) + (eye.tilt ?? 0)
     const c = Math.cos(tilt), sn = Math.sin(tilt)
     const center = [0, 0]
     place(R[0] * p[0] + R[1] * p[1] + R[2] * p[2], R[3] * p[0] + R[4] * p[1] + R[5] * p[2], center, 0)
@@ -107,9 +108,10 @@ export function shapesOf(rig, frame, scratch = {}) {
         out[i + 1] = center[1] + ly * s * sy
       }
       eyes.push(out)
+      eyeOf.push(index)
     }
   })
-  return { body, paints, eyes, accent: frame.accent, offset: [frame.x, frame.y] }
+  return { body, paints, eyes, eyeOf, eyeFills: rig.eyeFills, accent: frame.accent, offset: [frame.x, frame.y] }
 }
 
 function surfaceFrame(sdf, p) {
@@ -195,7 +197,15 @@ export function drawShapes(ctx, shapes, ink, confetti = []) {
     drawConfetti(ctx, shapes.accent, [ink, ...confetti])
     ctx.globalCompositeOperation = 'source-over'
   }
-  if (shapes.eyes.length > 0) {
+  if (shapes.eyeFills) {
+    // Painted eyes (the taiji's): each in its own color, over the body.
+    shapes.eyes.forEach((eye, i) => {
+      ctx.fillStyle = shapes.eyeFills[shapes.eyeOf[i]] ?? shapes.eyeFills[0]
+      ctx.beginPath()
+      polygon(ctx, eye)
+      ctx.fill('nonzero')
+    })
+  } else if (shapes.eyes.length > 0) {
     // Only the fill's opacity counts when cutting out; the body's own ink is opaque.
     ctx.globalCompositeOperation = 'destination-out'
     ctx.fillStyle = ink
