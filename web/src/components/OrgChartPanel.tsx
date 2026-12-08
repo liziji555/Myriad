@@ -72,7 +72,7 @@ export function OrgChartPanel({ room, rooms, bots, handoffs, onOpenRoom, onCance
           {activeOnly
             ? "现在没有正在进行的派活。"
             : scope === "room"
-              ? "这个房间还没有跨房间派活。让主控把事交给别的 Bot，这里会画出谁在做什么。"
+              ? "这个房间还没有跨房间派活。让主 Bot 把事交给别的 Bot，这里会画出谁在做什么。"
               : "还没有跨房间派活。"}
         </p>
       ) : (

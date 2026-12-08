@@ -7024,3 +7024,8 @@ button.sa-row:hover {
 .sa-island:has(.sa-island-pill[data-alert="true"]) {
   border-color: color-mix(in srgb, #f59e0b 55%, var(--sa-border));
 }
+
+/* 窄条只有一列头像，不出现横向滚动条。 */
+.sa-sidebar[data-collapsed="true"] .sa-sidebar-body {
+  overflow-x: hidden;
+}

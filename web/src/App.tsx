@@ -670,7 +670,7 @@ function Shell() {
     {
       id: "action:new-room",
       group: "action",
-      title: "组建协作房间",
+      title: "新建群聊",
       run: () => setRoomModalOpen(true),
     },
     ...(room

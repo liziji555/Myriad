@@ -5,7 +5,7 @@ import { AvatarStudioModal, type AvatarDraft } from "./AvatarStudio";
 import { BotMascot } from "./BotMascot";
 
 const HARNESSES: readonly { id: Harness; label: string }[] = [
-  { id: "builtin", label: "内置模型（直接调用 API）" },
+  { id: "builtin", label: "直接调模型 API" },
   { id: "claude_code", label: "Claude Code CLI" },
   { id: "codex", label: "Codex CLI" },
   { id: "open_code", label: "OpenCode CLI" },
@@ -292,7 +292,7 @@ export function BotCreateModal({ onCreate, onClose }: Props) {
             <textarea
               rows={3}
               value={persona}
-              placeholder="写清楚它擅长什么、应该怎么配合你或主控工作…"
+              placeholder="写清楚它擅长什么、应该怎么配合你或主 Bot 工作…"
               onChange={(e) => setPersona(e.target.value)}
             />
           </label>

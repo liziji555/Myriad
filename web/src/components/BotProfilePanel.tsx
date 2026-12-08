@@ -7,7 +7,7 @@ import { AvatarStudioModal } from "./AvatarStudio";
 import { BotMascot, MasterStar } from "./BotMascot";
 
 const HARNESSES: readonly { id: Harness; label: string }[] = [
-  { id: "builtin", label: "内置模型（直接调 API）" },
+  { id: "builtin", label: "直接调模型 API" },
   { id: "claude_code", label: "Claude Code CLI" },
   { id: "codex", label: "Codex CLI" },
   { id: "open_code", label: "OpenCode CLI" },

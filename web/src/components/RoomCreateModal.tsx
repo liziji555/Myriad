@@ -14,7 +14,7 @@ interface Props {
   onClose(): void;
 }
 
-/** 组建多 Bot 协作房间弹窗：先挑选已有 Bot 与主控，再建房间。 */
+/** 组建多 Bot 群聊弹窗：先挑选已有 Bot 与主控，再建房间。 */
 export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot, onClose }: Props) {
   const enabledBots = bots.filter((b) => b.enabled);
   const initialSelected = enabledBots.slice(0, Math.min(2, enabledBots.length)).map((b) => b.id);
@@ -79,11 +79,11 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
     event.preventDefault();
     if (busy) return;
     if (!name.trim()) {
-      setError("请填写协作房间名称。");
+      setError("请填写群聊名称。");
       return;
     }
     if (selectedIds.length < MIN_ROOM_MEMBERS || selectedIds.length > MAX_ROOM_MEMBERS) {
-      setError(`协作房间需要选择 ${MIN_ROOM_MEMBERS}–${MAX_ROOM_MEMBERS} 个 Bot。`);
+      setError(`群聊需要选择 ${MIN_ROOM_MEMBERS}–${MAX_ROOM_MEMBERS} 个 Bot。`);
       return;
     }
     const effectiveHost = hostId ?? selectedIds[0];
@@ -116,9 +116,9 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
       className="sa-palette-backdrop"
       onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}
     >
-      <div className="sa-connect-panel sa-create-modal" role="dialog" aria-modal="true" aria-label="组建协作房间">
+      <div className="sa-connect-panel sa-create-modal" role="dialog" aria-modal="true" aria-label="新建群聊">
         <header className="sa-connect-head">
-          <h2>组建协作房间</h2>
+          <h2>新建群聊</h2>
           <button type="button" className="sa-link" disabled={busy} onClick={onClose}>
             关闭
           </button>
@@ -154,7 +154,7 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
             </div>
             {enabledBots.length < MIN_ROOM_MEMBERS && (
               <p className="sa-links-hint">
-                协作房间至少需要 {MIN_ROOM_MEMBERS} 位可用 Bot（当前 {enabledBots.length} 位），请先新建 Bot。
+                群聊至少需要 {MIN_ROOM_MEMBERS} 位可用 Bot（当前 {enabledBots.length} 位），请先新建 Bot。
               </p>
             )}
             {enabledBots.length > 0 && (

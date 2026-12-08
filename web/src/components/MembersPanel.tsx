@@ -75,7 +75,7 @@ const MAX_ROUNDS = 3;
 
 interface Props {
   room: Room;
-  /** 当前房间是否可删除（非 1v1 默认私聊房间，含成员被删后仅剩 1 人的协作房间）。 */
+  /** 当前房间是否可删除（非 1v1 默认私聊房间，含成员被删后仅剩 1 人的群聊）。 */
   canDeleteRoom?: boolean;
   /** 房间里的 Bot，按进房间的先后。 */
   members: readonly Bot[];
@@ -322,7 +322,7 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
                   type="button"
                   className="sa-link"
                   disabled={busy || atMinMembers}
-                  title={atMinMembers ? `协作房间至少保留 ${MIN_MEMBERS} 位 Bot` : undefined}
+                  title={atMinMembers ? `群聊至少保留 ${MIN_MEMBERS} 位 Bot` : undefined}
                   onClick={() => void run(() => team.removeMember(room.id, bot.id))}
                 >
                   请出房间
@@ -428,7 +428,7 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
         <>
           <h3 className="sa-panel-heading">管理房间</h3>
           <p className="sa-panel-note">
-            删除协作房间会停止进行中的回复并清空该房间的消息和任务，Bot 本身和审计/用量记录会保留。
+            删除群聊会停止进行中的回复并清空该房间的消息和任务，Bot 本身和审计/用量记录会保留。
           </p>
           <div className="sa-member-actions">
             <button
@@ -438,7 +438,7 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
               onClick={() => {
                 if (
                   !window.confirm(
-                    `确定删除协作房间「${room.name}」吗？房间内的消息和任务将被移除，Bot 不会受影响。`,
+                    `确定删除群聊「${room.name}」吗？房间内的消息和任务将被移除，Bot 不会受影响。`,
                   )
                 ) {
                   return;
