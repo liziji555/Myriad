@@ -968,7 +968,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             (Err(error), _) => TurnEnd::Failed(format!("任务的会话记录打不开：{error}")),
             (_, Err(reason)) => TurnEnd::Failed(reason),
             (Ok(mut transcript), Ok(model)) => {
-                let skills = shared.skills_for(&bot.name).await;
+                let skills = shared.skills_for(&bot).await;
                 let wd_fence = fence.clone();
                 let project_docs = tokio::task::spawn_blocking(move || {
                     crate::project_docs::load_project_docs(&wd_fence)

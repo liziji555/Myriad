@@ -67,8 +67,8 @@ pub use tasks::{
     state_label, NewTask, RunOutcome, MAX_ACTIVE_TASKS, MAX_TASK_TEXT_CHARS, MAX_TASK_TITLE_CHARS,
 };
 pub use team::{
-    find_mentions, BotPatch, BotProfileOptions, MAX_BOT_NAME_CHARS, MAX_PERSONA_CHARS,
-    MAX_ROOM_MEMBERS, MIN_ROOM_MEMBERS,
+    find_mentions, BotPatch, BotProfileOptions, DEFAULT_MASTER_NAME, LEGACY_MASTER_NAME,
+    MAX_BOT_NAME_CHARS, MAX_PERSONA_CHARS, MAX_ROOM_MEMBERS, MIN_ROOM_MEMBERS,
 };
 
 pub use templates::{
