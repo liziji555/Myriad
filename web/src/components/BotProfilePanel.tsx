@@ -4,10 +4,10 @@ import type { BotStopTarget, GlobalBotSignal } from "../api/presence";
 import type { Team } from "../api/useWorkspace";
 import type { Bot, BotId, Harness, HarnessProbe, ModelTier, RoomId } from "../api/types";
 import { AvatarStudioModal } from "./AvatarStudio";
-import { BotMascot } from "./BotMascot";
+import { BotMascot, MasterStar } from "./BotMascot";
 
 const HARNESSES: readonly { id: Harness; label: string }[] = [
-  { id: "builtin", label: "内置模型（直接调 API）" },
+  { id: "builtin", label: "直接调模型 API" },
   { id: "claude_code", label: "Claude Code CLI" },
   { id: "codex", label: "Codex CLI" },
   { id: "open_code", label: "OpenCode CLI" },
@@ -259,10 +259,10 @@ export function BotProfilePanel({
         <div className="sa-profile-hero-meta">
           <div className="sa-profile-hero-title">
             <h3>{bot.name}</h3>
-            {bot.is_master && <span className="sa-master-badge">中枢主控</span>}
+            {bot.is_master && <MasterStar />}
           </div>
           <p className="sa-profile-hero-sub">
-            {bot.role || (bot.is_master ? "主控中枢" : "专职 Bot")} · {signal?.text ?? (bot.enabled ? "空闲" : "休眠")}
+            {bot.role ? `${bot.role} · ` : ""}{signal?.text ?? (bot.enabled ? "空闲" : "休眠")}
           </p>
           <div className="sa-profile-hero-actions">
             <button
@@ -304,7 +304,7 @@ export function BotProfilePanel({
             <input
               maxLength={24}
               value={role}
-              placeholder="例如：主控中枢、前端专家"
+              placeholder="例如：总管、前端工程师"
               onChange={(e) => setRole(e.target.value)}
             />
           </label>
@@ -387,14 +387,14 @@ export function BotProfilePanel({
             disabled={busy || soleMaster || !canPromoteMaster}
             title={
               soleMaster
-                ? "团队至少需保留一位中枢主控"
+                ? "至少要有一个主 Bot"
                 : !canPromoteMaster
-                  ? "仅内置模型引擎（builtin）的 Bot 可设为主控中枢"
+                  ? "只有直接调模型 API 的 Bot 能设为主 Bot"
                   : undefined
             }
             onClick={() => void toggleMaster()}
           >
-            {bot.is_master ? "取消主控" : "设为主控"}
+            {bot.is_master ? "取消主 Bot" : "设为主 Bot"}
           </button>
           <button type="button" className="sa-link" onClick={onOpenMembers}>
             房间与工位 →

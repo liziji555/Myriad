@@ -77,10 +77,15 @@ impl SkillSet {
 
     /// 放进 `bot_name` 的提示词里的那一段。它没有能用的技能时是空的。
     pub fn prompt_block(&self, bot_name: &str) -> String {
+        self.prompt_block_for(&[bot_name.to_string()])
+    }
+
+    /// 同 [`Self::prompt_block`]，Bot 还有别的叫法（比如主 Bot 以前的默认名）时一起算。
+    pub fn prompt_block_for(&self, names: &[String]) -> String {
         let mine: Vec<&Skill> = self
             .skills
             .iter()
-            .filter(|skill| skill.is_for(bot_name))
+            .filter(|skill| names.iter().any(|name| skill.is_for(name)))
             .collect();
         if mine.is_empty() {
             return String::new();
@@ -278,18 +283,26 @@ pub struct SkillTool {
     pub dirs: Vec<PathBuf>,
     /// 用这个工具的 Bot 的名字：只能读给它用的技能。
     pub bot_name: String,
+    /// 这个 Bot 的别的叫法，写给这些名字的技能它也能读。
+    pub aliases: Vec<String>,
 }
 
 impl SkillTool {
     pub fn new(dir: PathBuf, bot_name: String) -> Self {
-        Self {
-            dirs: vec![dir],
-            bot_name,
-        }
+        Self::for_dirs(vec![dir], bot_name)
     }
 
     pub fn for_dirs(dirs: Vec<PathBuf>, bot_name: String) -> Self {
-        Self { dirs, bot_name }
+        Self {
+            dirs,
+            bot_name,
+            aliases: vec![],
+        }
+    }
+
+    pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
+        self.aliases = aliases;
+        self
     }
 }
 
@@ -345,19 +358,23 @@ impl Tool for SkillTool {
 
     async fn call(&self, input: Value, _ctx: &ToolCtx) -> ToolResult {
         let input: Input = parse_input(input)?;
-        let (dirs, bot_name) = (self.dirs.clone(), self.bot_name.clone());
+        let dirs = self.dirs.clone();
+        let names: Vec<String> = std::iter::once(self.bot_name.clone())
+            .chain(self.aliases.iter().cloned())
+            .collect();
         blocking(move || {
             let set = SkillSet::load_many(&dirs);
+            let mine = |skill: &&Skill| names.iter().any(|name| skill.is_for(name));
             let wanted = input.name.trim();
             let Some(skill) = set
                 .skills
                 .iter()
-                .find(|skill| skill.name == wanted && skill.is_for(&bot_name))
+                .find(|skill| skill.name == wanted && mine(skill))
             else {
                 let names: Vec<&str> = set
                     .skills
                     .iter()
-                    .filter(|skill| skill.is_for(&bot_name))
+                    .filter(mine)
                     .map(|skill| skill.name.as_str())
                     .collect();
                 return Err(ToolError(if names.is_empty() {

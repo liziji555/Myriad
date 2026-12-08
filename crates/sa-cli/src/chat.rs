@@ -755,22 +755,22 @@ mod tests {
             .unwrap();
         app.engine.add_room_member(&room.id, &coder.id).unwrap();
 
-        // 点名 Coder，它转给助手：两个人依次说话。
-        let (state, out) = say(&app, "@Coder 转给 `助手`：帮我看看").await;
+        // 点名 Coder，它转给Butler：两个人依次说话。
+        let (state, out) = say(&app, "@Coder 转给 `Butler`：帮我看看").await;
         assert_eq!(state, MessageState::Complete);
         let coder_at = out.find("\nCoder>").expect(&out);
-        let host_at = out.find("\n助手> ").expect(&out);
+        let host_at = out.find("\nButler> ").expect(&out);
         assert!(coder_at < host_at, "{out}");
-        assert!(out.contains("  ✓ 请 助手：帮我看看"), "{out}");
-        // 带给助手的那句话在步骤行里已经有了，不再单独打一遍。
+        assert!(out.contains("  ✓ 请 Butler：帮我看看"), "{out}");
+        // 带给Butler的那句话在步骤行里已经有了，不再单独打一遍。
         let coder_said = &out[coder_at..host_at];
         assert!(coder_said.contains("已经转过去了"), "{out}");
-        assert!(!coder_said.contains("@助手 帮我看看"), "{out}");
+        assert!(!coder_said.contains("@Butler 帮我看看"), "{out}");
 
         // 没点名：假路由按消息里出现的名字挑人。
         let (_, out) = say(&app, "这个问题 coder 怎么看").await;
         assert!(out.starts_with("\nCoder> "), "{out}");
-        assert!(!out.contains("助手>"), "{out}");
+        assert!(!out.contains("Butler>"), "{out}");
 
         // 被点到的 Bot 决定不说话：不会一直等下去。
         let (state, out) = say(&app, "@Coder 谢谢，不用回了").await;
@@ -785,7 +785,7 @@ mod tests {
 
         let (state, out) = say(&app, "你好").await;
         assert_eq!(state, MessageState::Complete);
-        assert!(out.starts_with("\n助手> "), "{out:?}");
+        assert!(out.starts_with("\nButler> "), "{out:?}");
         assert!(out.contains("你刚才说的是：「你好」"), "{out}");
         assert!(out.ends_with('\n') && !out.ends_with("\n\n"), "{out:?}");
 
@@ -808,7 +808,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let expected = stored[0].content.replacen("。\n\n（", "。\n（", 1);
-        assert_eq!(text, format!("\n助手> {expected}"));
+        assert_eq!(text, format!("\nButler> {expected}"));
         app.orchestrator.shutdown().await;
     }
 

@@ -120,8 +120,8 @@ export function AvatarStudioModal({
     setError(null);
     try {
       await onSave({
-        avatar_shape: shape,
-        avatar_color: color,
+        avatar_shape: isMaster ? initial.avatar_shape : shape,
+        avatar_color: isMaster ? initial.avatar_color : color,
         avatar_image: tab === "upload" ? image : "",
       });
       onClose();
@@ -205,46 +205,51 @@ export function AvatarStudioModal({
 
         {tab === "mascot" ? (
           <>
-            <p className="sa-studio-section-label">选择造型（{MASCOT_SHAPES.length} 款 · Grok Bot 原版）</p>
-            <div className="sa-shape-grid">
-              {MASCOT_SHAPES.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="sa-shape-card"
-                  aria-pressed={shape === item.id}
-                  onClick={() => setShape(item.id)}
-                >
-                  <BotMascot
-                    id={`${botId}-${item.id}`}
-                    name={item.label}
-                    shape={item.id}
-                    color={color}
-                    size={32}
-                    showBadge={false}
-                    still
-                  />
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </div>
-            <p className="sa-studio-section-label">选择颜色（{MASCOT_COLORS.length} 色）</p>
-            <div className="sa-color-grid">
-              {MASCOT_COLORS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="sa-color-swatch"
-                  title={item.label}
-                  aria-label={item.label}
-                  aria-pressed={color === item.id}
-                  style={{
-                    background: item.hex,
-                  }}
-                  onClick={() => setColor(item.id)}
-                />
-              ))}
-            </div>
+            {!isMaster && (
+              <>
+                <p className="sa-studio-section-label">选择造型（8 款）</p>
+                <div className="sa-shape-grid">
+                  {MASCOT_SHAPES.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="sa-shape-card"
+                      aria-pressed={shape === item.id}
+                      onClick={() => setShape(item.id)}
+                    >
+                      <BotMascot
+                        id={`${botId}-${item.id}`}
+                        name={item.label}
+                        shape={item.id}
+                        color={color}
+                        size={34}
+                        showBadge={false}
+                      />
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="sa-studio-section-label">选择颜色（11 色）</p>
+                <div className="sa-color-grid">
+                  {MASCOT_COLORS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="sa-color-swatch"
+                      title={item.label}
+                      aria-label={item.label}
+                      aria-pressed={color === item.id}
+                      style={{
+                        background: item.stops[1],
+                      }}
+                      onClick={() => setColor(item.id)}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+
+            {isMaster && <p className="sa-links-hint">主 Bot 固定是黑白太极，可以上传图片替换。</p>}
           </>
         ) : (
           <div className="sa-upload-drop">

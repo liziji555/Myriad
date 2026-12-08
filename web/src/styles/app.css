@@ -422,8 +422,11 @@ button.sa-stage-room:hover,
   margin-left: auto;
 }
 /* 抽屉里（窄窗口）上面已经有现场栏写着「Myriad」，不再写一遍。 */
-.sa-shell[data-rooms="open"] .sa-sidebar-head {
+.sa-shell[data-rooms="open"] .sa-sidebar-head > :not(.sa-side-head-actions) {
   display: none;
+}
+.sa-shell[data-rooms="open"] .sa-sidebar-head {
+  justify-content: flex-end;
 }
 .sa-sidebar-body {
   flex: 1;
@@ -6758,4 +6761,271 @@ button.sa-row:hover {
   background: transparent;
   padding: 0;
   cursor: pointer;
+}
+
+/* ---- 左栏 3.0：主 Bot 大卡 + 一个列表放所有 Bot 和群聊 --------------------- */
+.sa-side-head-actions {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.sa-side-head-actions + .sa-sidebar-toggle {
+  margin-left: 0;
+}
+.sa-sidebar[data-collapsed="true"] .sa-side-head-actions {
+  display: none;
+}
+.sa-add-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  width: 168px;
+  margin: 0;
+  padding: var(--sa-space-1);
+  list-style: none;
+  border: 1px solid var(--sa-border);
+  border-radius: var(--sa-radius-md);
+  background: var(--sa-bg-raised, var(--sa-bg));
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+.sa-sidebar .sa-master-wrap {
+  display: flex;
+  justify-content: center;
+  padding: var(--sa-space-2) var(--sa-space-2) var(--sa-space-3);
+}
+.sa-sidebar .sa-master-hero {
+  width: 112px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--sa-fg) 5%, transparent);
+}
+.sa-sidebar .sa-master-hero:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--sa-fg) 8%, transparent);
+}
+.sa-sidebar .sa-master-hero[data-selected="true"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--sa-fg) 10%, transparent);
+  box-shadow: none;
+}
+.sa-sidebar .sa-master-hero .sa-master-card {
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px 8px 10px;
+  text-align: center;
+}
+.sa-master-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  margin-bottom: 2px;
+}
+.sa-master-star {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 18px;
+  height: 18px;
+  fill: #f59e0b;
+  stroke: var(--sa-bg-side);
+  stroke-width: 2;
+  paint-order: stroke;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.15));
+}
+.sa-tag + .sa-master-star,
+.sa-row-label + .sa-master-star,
+.sa-profile-hero-title .sa-master-star {
+  position: static;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.sa-master-name {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--sa-fg);
+  font-size: var(--sa-text-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sa-sidebar .sa-master-role {
+  max-width: 100%;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--sa-fg) 8%, transparent);
+  color: var(--sa-fg-muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+.sa-sidebar .sa-master-edit-btn {
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sa-fg-muted);
+}
+.sa-sidebar[data-collapsed="true"] .sa-master-wrap {
+  padding: var(--sa-space-1) 0 var(--sa-space-2);
+}
+.sa-sidebar[data-collapsed="true"] .sa-master-hero {
+  width: auto;
+  background: transparent;
+}
+.sa-sidebar[data-collapsed="true"] .sa-master-hero .sa-master-card {
+  padding: 4px;
+}
+.sa-sidebar[data-collapsed="true"] .sa-master-star {
+  width: 13px;
+  height: 13px;
+}
+.sa-chat-list {
+  padding: 0 var(--sa-space-2) var(--sa-space-2);
+}
+.sa-chat-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.sa-chat-row {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 52px;
+  gap: 10px;
+  padding: 7px 26px 7px 8px;
+}
+.sa-chat-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sa-chat-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.sa-chat-top .sa-row-label {
+  font-weight: 500;
+}
+.sa-chat-time {
+  flex: none;
+  color: var(--sa-fg-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.sa-chat-item:hover .sa-chat-time {
+  visibility: hidden;
+}
+.sa-chat-sub {
+  overflow: hidden;
+  color: var(--sa-fg-muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sa-chat-sub[data-live="true"] {
+  color: var(--sa-accent);
+}
+.sa-chat-row[data-state="approval"] .sa-chat-sub,
+.sa-chat-row[data-state="asking"] .sa-chat-sub,
+.sa-chat-row[data-room-state="warn"] .sa-chat-sub {
+  color: #d97706;
+}
+.sa-chat-item .sa-row-profile-btn {
+  top: 10px;
+  transform: none;
+}
+.sa-chat-item:hover .sa-row-profile-btn,
+.sa-chat-item .sa-row-profile-btn:focus-visible {
+  opacity: 1;
+}
+.sa-chat-row .sa-room-mark {
+  width: 36px;
+  height: 36px;
+}
+.sa-sidebar[data-collapsed="true"] .sa-chat-list {
+  padding: 0 var(--sa-space-1);
+}
+.sa-sidebar[data-collapsed="true"] .sa-chat-row {
+  justify-content: center;
+  min-height: 44px;
+  padding: 4px 0;
+}
+
+/* 顶栏胶囊里的成员数 */
+.sa-island-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--sa-fg-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 顶栏居中的胶囊：名字（群聊加成员数），右半段是现场状态。
+   左边一块空白和右边按钮区各占一半剩余宽度，按钮多了胶囊自动往左让，不会压住按钮。 */
+.sa-stage:has(> .sa-island)::before {
+  content: "";
+  flex: 1 1 0;
+  min-width: 0;
+}
+.sa-stage:has(> .sa-island) > .sa-stage-actions {
+  flex: 1 1 0;
+  justify-content: flex-end;
+  margin-left: 0;
+}
+.sa-island {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  max-width: 520px;
+  min-width: 0;
+  border: 1px solid var(--sa-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sa-surface, var(--sa-bg)) 92%, transparent);
+  box-shadow: 0 1px 6px rgb(0 0 0 / 0.06);
+}
+.sa-island .sa-island-pill {
+  flex: none;
+  max-width: 260px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.sa-island .sa-island-pill:hover {
+  box-shadow: none;
+}
+.sa-island .sa-island-pill .sa-room-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.sa-island .sa-island-status {
+  max-width: 240px;
+  padding: 0 12px 0 10px;
+  border-left: 1px solid var(--sa-border);
+  line-height: 18px;
+}
+.sa-island:has(.sa-island-pill[data-alert="true"]) {
+  border-color: color-mix(in srgb, #f59e0b 55%, var(--sa-border));
+}
+
+/* 窄条只有一列头像，不出现横向滚动条。 */
+.sa-sidebar[data-collapsed="true"] .sa-sidebar-body {
+  overflow-x: hidden;
 }

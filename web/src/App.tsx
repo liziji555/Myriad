@@ -304,6 +304,11 @@ function Shell() {
     if (phase === "ready" && openTargets !== "") watchRooms(openTargets.split(","));
     // 重新连上之后别的房间的消息都清掉了（epoch 变了）：要再关注一次。
   }, [openTargets, phase, epoch, watchRooms]);
+  // 左栏每行要显示最后一句话、按最近活跃排：所有房间都拉一页消息并跟着事件更新。
+  const allRoomIds = workspace.rooms.map((r) => r.id).join(",");
+  useEffect(() => {
+    if (phase === "ready" && allRoomIds !== "") watchRooms(allRoomIds.split(","));
+  }, [allRoomIds, phase, epoch, watchRooms]);
   const handoffApprovals = useMemo(
     () => pendingApprovals(workspace.handoffs, workspace.chat.rooms),
     [workspace.handoffs, workspace.chat.rooms],
@@ -578,15 +583,6 @@ function Shell() {
     showPanel("profile");
   };
 
-  const roomBadge = !room
-    ? null
-    : masterBot && room.member_bot_ids.length === 1 && room.member_bot_ids[0] === masterBot.id
-      ? "主控"
-      : room.member_bot_ids.length === 1
-        ? "1 对 1"
-        : room.member_bot_ids.length >= 2
-          ? `${room.member_bot_ids.length} 位队员协作`
-          : null;
 
   const trajectoryOpen = trajectoryChoice ?? handoffCount > 0;
   // 右侧单槽位互斥：打开任何工具面板时自动隐藏工作树，彻底告别四栏拥挤裁剪；收起工具面板后工作树自动回来。
@@ -674,7 +670,7 @@ function Shell() {
     {
       id: "action:new-room",
       group: "action",
-      title: "组建协作房间",
+      title: "新建群聊",
       run: () => setRoomModalOpen(true),
     },
     ...(room
@@ -876,7 +872,6 @@ function Shell() {
       <StageBar
         room={room}
         members={members}
-        roomBadge={roomBadge}
         presence={presence}
         globalSignals={globalSignals}
         connected={workspace.connected}
@@ -917,6 +912,7 @@ function Shell() {
             roomStates={roomStates}
             presence={presence}
             globalSignals={globalSignals}
+            chatRooms={workspace.chat.rooms}
             connected={workspace.connected}
             version={version}
             collapsed={collapsed}
@@ -934,6 +930,7 @@ function Shell() {
             }}
             onNewBot={() => setBotModalOpen(true)}
             onNewRoom={() => setRoomModalOpen(true)}
+            onSearch={() => setPaletteOpen(true)}
             desktop={desktop}
             onConnect={openConnect}
             updateAvailable={Boolean(serverUpdate?.available || desktopUpdate?.available)}
@@ -1139,7 +1136,7 @@ function Shell() {
           ) : (
             <div className="sa-empty">
               <h2>先创建一个 Bot 开始对话</h2>
-              <p>点左侧「新建 Bot」创建你的主控或专职助手，也可以直接组建多 Bot 协作房间。</p>
+              <p>点左上角「+」新建 Bot 或群聊。</p>
               <button type="button" className="sa-button" onClick={() => setBotModalOpen(true)}>
                 新建 Bot
               </button>

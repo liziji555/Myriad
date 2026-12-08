@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
+import type { RoomChat } from "../api/chat";
 import { connectionLabel, type DesktopState } from "../api/desktop";
 import type { GlobalBotSignal, Presence, PresenceState } from "../api/presence";
-import type { Bot, BotId, Harness, Room, RoomId } from "../api/types";
-import { BotMascot, RoomMascotCollage } from "./BotMascot";
+import type { Bot, BotId, Message, Room, RoomId } from "../api/types";
+import { BotMascot, MasterStar, RoomMascotCollage } from "./BotMascot";
 import type { PanelTab } from "./ContextPanel";
 import { Icon, type IconName } from "./Icon";
 
@@ -26,52 +27,39 @@ const NAV: readonly { tab: PanelTab; label: string; icon: IconName }[] = [
   { tab: "links", label: "外部连接", icon: "link" },
 ];
 
-const SHORT_HARNESS: Record<Harness, string> = {
-  builtin: "内置",
-  claude_code: "Claude",
-  codex: "Codex",
-  open_code: "OpenCode",
-  gemini: "Gemini",
-  kimi: "Kimi",
-  acp: "ACP",
-  command: "CLI",
-};
-
 const MASCOT_LABEL: Record<string, string> = {
   waiting: "等你处理",
-  error: "出错",
+  error: "出错了",
   working: "工作中",
   searching: "检索中",
   sending: "协作中",
   thinking: "思考中",
   done: "刚完成",
-  idle: "空闲",
-  sleeping: "休眠",
 };
 
-type ListOrderMode = "default" | "activity";
-const ORDER_KEY = "myriad.sidebar.order.v1";
+/** 旧数据里主 Bot 的默认职务，显示时换成「总管」。 */
+const LEGACY_MASTER_ROLES = new Set(["主控中枢", "中枢主控", "主控"]);
 
-function loadOrderMode(): ListOrderMode {
-  try {
-    return window.localStorage.getItem(ORDER_KEY) === "activity" ? "activity" : "default";
-  } catch {
-    return "default";
-  }
+export function displayRole(bot: Bot): string {
+  const role = bot.role.trim();
+  if (bot.is_master && LEGACY_MASTER_ROLES.has(role)) return "总管";
+  return role;
 }
 
 interface Props {
-  /** 主控 Bot（后端持久化 is_master，固定置顶于中枢卡）。 */
+  /** 主 Bot：置顶大卡。 */
   masterBot: Bot | null;
-  /** 1 对 1 专属 Bot 映射（用于判断当前是否正与某个 Bot 私聊）。 */
+  /** Bot 的 1 对 1 对话房间。 */
   directRoomOf(botId: BotId): Room | undefined;
-  /** 多 Bot 协作房间（非单 Bot 1v1 私聊的房间）。 */
+  /** 不是某个 Bot 1 对 1 对话的房间：群聊。 */
   groupRooms: readonly Room[];
   bots: readonly Bot[];
   selectedRoomId: RoomId | null;
   roomStates: Readonly<Record<RoomId, RoomState>>;
   presence: readonly Presence[];
   globalSignals: Readonly<Record<BotId, GlobalBotSignal>>;
+  /** 拉到过的房间消息：用来显示最后一句话和排序。 */
+  chatRooms: Readonly<Record<RoomId, RoomChat | undefined>>;
   connected: boolean;
   version: string;
   collapsed: boolean;
@@ -84,19 +72,55 @@ interface Props {
   onSelectRoom(id: RoomId): void;
   onNewBot(): void;
   onNewRoom(): void;
+  onSearch(): void;
   desktop: DesktopState | null;
   onConnect(): void;
   updateAvailable: boolean;
   onUpdate(): void;
 }
 
+type Entry =
+  | { key: string; kind: "bot"; bot: Bot; room: Room | undefined; last: Message | undefined; at: number }
+  | { key: string; kind: "group"; room: Room; members: Bot[]; last: Message | undefined; at: number };
+
+/** 房间里最后一条有字的消息。 */
+function lastMessageOf(chat: RoomChat | undefined): Message | undefined {
+  if (!chat) return undefined;
+  for (let i = chat.messages.length - 1; i >= 0; i -= 1) {
+    const message = chat.messages[i];
+    if (message && message.content.trim() !== "") return message;
+  }
+  return undefined;
+}
+
+/** 一行预览：去掉 Markdown 记号，代码块写成「[代码]」。 */
+export function previewText(content: string): string {
+  return content
+    .replace(/```[\s\S]*?(```|$)/g, " [代码] ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "[图片]")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[#>*_`~|]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 列表右边的时间：今天写时分，昨天写「昨天」，更早写月/日。 */
+export function shortTime(ms: number, now = Date.now()): string {
+  if (!ms) return "";
+  const date = new Date(ms);
+  const today = new Date(now);
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  if (ms >= startOfToday) {
+    return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  }
+  if (ms >= startOfToday - 86_400_000) return "昨天";
+  if (date.getFullYear() === today.getFullYear()) return `${date.getMonth() + 1}/${date.getDate()}`;
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+}
+
 /**
- * 融合 Grok Bot + DS-Bot + RokBot + ProkBot Plus 的 Bot-First 左侧栏：
- * 1. 置顶「中枢主控」Living Stage 大卡（黑白立体动态中枢形象 + 在岗子 Bot 迷你阵列 + 一键定制形象）；
- * 2. 一级动作「+ 新建 Bot」「+ 组建房间」；
- * 3. 「我的 Bot」独立列表（支持默认列表 / RokBot 动态四段分组：待处理 → 进行中 → 未读 → 空闲）；
- * 4. 「协作房间」多 Bot 群聊（自动展示成员拼图头像）；
- * 5. 底栏：连接状态，和收着各个面板入口的齿轮。
+ * 左栏：主 Bot 置顶大卡，下面一个列表放所有 Bot 和群聊，按最近活跃排，
+ * 每行头像、名字和最后一句话。底栏是连接状态和齿轮菜单。
  */
 export function Sidebar({
   masterBot,
@@ -106,6 +130,7 @@ export function Sidebar({
   selectedRoomId,
   roomStates,
   globalSignals,
+  chatRooms,
   connected,
   version,
   collapsed,
@@ -118,24 +143,28 @@ export function Sidebar({
   onSelectRoom,
   onNewBot,
   onNewRoom,
+  onSearch,
   desktop,
   onConnect,
   updateAvailable,
   onUpdate,
 }: Props) {
-  const [orderMode, setOrderMode] = useState<ListOrderMode>(loadOrderMode);
   const narrow = docked && collapsed;
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<"settings" | "add" | null>(null);
+  const menuOpen = openMenu === "settings";
+  const addOpen = openMenu === "add";
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!openMenu) return;
     const onDown = (event: PointerEvent) => {
       // 底栏里别的按钮（版本号、连接）也算外面：点了它们菜单要收起。
       const target = event.target instanceof Element ? event.target : null;
-      if (!target?.closest(".sa-settings-menu, .sa-settings-button")) setMenuOpen(false);
+      if (!target?.closest(".sa-settings-menu, .sa-settings-button, .sa-add-menu, .sa-add-button")) {
+        setOpenMenu(null);
+      }
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenuOpen(false);
+      if (event.key === "Escape") setOpenMenu(null);
     };
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey);
@@ -143,47 +172,39 @@ export function Sidebar({
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [menuOpen]);
+  }, [openMenu]);
 
-  const toggleOrderMode = () => {
-    setOrderMode((prev) => {
-      const next: ListOrderMode = prev === "default" ? "activity" : "default";
-      try {
-        window.localStorage.setItem(ORDER_KEY, next);
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  };
+  const botName = useMemo(() => new Map(bots.map((bot) => [bot.id, bot.name])), [bots]);
 
-  const subBots = useMemo(
-    () => bots.filter((bot) => !masterBot || bot.id !== masterBot.id),
-    [bots, masterBot],
-  );
-
-  const groupedSubBots = useMemo(() => {
-    if (orderMode === "default") {
-      return [{ id: "all", label: null as string | null, items: subBots }];
+  const entries = useMemo(() => {
+    const list: Entry[] = [];
+    for (const bot of bots) {
+      if (masterBot && bot.id === masterBot.id) continue;
+      const room = directRoomOf(bot.id);
+      const last = room ? lastMessageOf(chatRooms[room.id]) : undefined;
+      list.push({
+        key: `bot:${bot.id}`,
+        kind: "bot",
+        bot,
+        room,
+        last,
+        at: Math.max(last?.created_at ?? 0, room?.updated_at ?? 0, bot.created_at),
+      });
     }
-    const pending: Bot[] = [];
-    const active: Bot[] = [];
-    const unread: Bot[] = [];
-    const quiet: Bot[] = [];
-    for (const bot of subBots) {
-      const st = globalSignals[bot.id]?.mascotState ?? (bot.enabled ? "idle" : "sleeping");
-      if (st === "waiting" || st === "error") pending.push(bot);
-      else if (st === "working" || st === "searching" || st === "sending" || st === "thinking") active.push(bot);
-      else if (st === "done") unread.push(bot);
-      else quiet.push(bot);
+    for (const room of groupRooms) {
+      const members = room.member_bot_ids.flatMap((id) => bots.filter((b) => b.id === id));
+      const last = lastMessageOf(chatRooms[room.id]);
+      list.push({
+        key: `room:${room.id}`,
+        kind: "group",
+        room,
+        members,
+        last,
+        at: Math.max(last?.created_at ?? 0, room.updated_at, room.created_at),
+      });
     }
-    return [
-      { id: "pending", label: "待处理", items: pending },
-      { id: "active", label: "进行中", items: active },
-      { id: "unread", label: "刚完成", items: unread },
-      { id: "quiet", label: "空闲与休眠", items: quiet },
-    ].filter((group) => group.items.length > 0);
-  }, [orderMode, subBots, globalSignals]);
+    return list.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key));
+  }, [bots, masterBot, groupRooms, chatRooms, directRoomOf]);
 
   const masterDirect = masterBot ? directRoomOf(masterBot.id) : undefined;
   const masterSelected = Boolean(masterDirect && masterDirect.id === selectedRoomId);
@@ -192,73 +213,117 @@ export function Sidebar({
     masterSignal?.mascotState ?? (masterBot?.enabled ? "idle" : "sleeping");
   const masterPresenceState: PresenceState =
     masterSignal?.presence ?? (masterBot?.enabled ? "idle" : "off");
+  const masterRole = masterBot ? displayRole(masterBot) : "";
 
-  const renderBotRow = (bot: Bot) => {
-    const dm = directRoomOf(bot.id);
-    const active = Boolean(dm && dm.id === selectedRoomId);
-    const sig = globalSignals[bot.id];
-    const dmBusy = dm && roomStates[dm.id] === "busy";
-    const mascotState =
-      sig && sig.mascotState !== "idle"
-        ? sig.mascotState
-        : dmBusy
-          ? "working"
-          : bot.enabled
-            ? "idle"
-            : "sleeping";
-    const subtitle =
-      sig && sig.mascotState !== "idle"
-        ? sig.text
-        : bot.role || SHORT_HARNESS[bot.harness];
-    return (
-      <li key={bot.id} className="sa-bot-row-item">
-        <button
-          type="button"
-          className="sa-row sa-bot-row"
-          aria-current={active ? "page" : undefined}
-          data-state={sig?.presence ?? (bot.enabled ? "idle" : "off")}
-          data-mascot-state={mascotState}
-          title={`${bot.name}（${bot.role || SHORT_HARNESS[bot.harness]}）· 点击 1 对 1 对话`}
-          onClick={() => onOpenBotChat(bot)}
-        >
-          <BotMascot
-            id={bot.id}
-            name={bot.name}
-            isMaster={bot.is_master}
-            shape={bot.avatar_shape}
-            color={bot.avatar_color}
-            image={bot.avatar_image}
-            state={mascotState}
-            activeTool={sig?.activeTool}
-            size={narrow ? 34 : 30}
-            interactive={!narrow}
-          />
-          <span className="sa-bot-row-copy sa-nav-label">
-            <span className="sa-bot-row-top">
-              <span className="sa-row-label">{bot.name}</span>
-              <span className="sa-row-meta">
-                {mascotState !== "idle" && mascotState !== "sleeping"
-                  ? MASCOT_LABEL[mascotState]
-                  : SHORT_HARNESS[bot.harness]}
-              </span>
-            </span>
-            <small className="sa-bot-row-sub">{subtitle}</small>
-          </span>
-        </button>
-        {!narrow && (
+  const senderPrefix = (message: Message) =>
+    message.sender.kind === "user" ? "你：" : `${botName.get(message.sender.bot_id) ?? "Bot"}：`;
+
+  const renderEntry = (entry: Entry) => {
+    if (entry.kind === "bot") {
+      const { bot, room, last } = entry;
+      const active = Boolean(room && room.id === selectedRoomId);
+      const sig = globalSignals[bot.id];
+      const busy = room && roomStates[room.id] === "busy";
+      const mascotState =
+        sig && sig.mascotState !== "idle"
+          ? sig.mascotState
+          : busy
+            ? "working"
+            : bot.enabled
+              ? "idle"
+              : "sleeping";
+      const live = Boolean(sig && sig.mascotState !== "idle" && MASCOT_LABEL[sig.mascotState]);
+      const subtitle = live
+        ? sig?.text || MASCOT_LABEL[mascotState]
+        : last
+          ? `${last.sender.kind === "user" ? "你：" : ""}${previewText(last.content)}`
+          : !bot.enabled
+            ? "已停用"
+            : displayRole(bot) || previewText(bot.persona.split("\n")[0] ?? "");
+      return (
+        <li key={entry.key} className="sa-chat-item">
           <button
             type="button"
-            className="sa-row-profile-btn"
-            title={`查看或定制「${bot.name}」的形象与档案`}
-            aria-label={`定制 ${bot.name} 档案`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenBotProfile(bot);
-            }}
+            className="sa-row sa-chat-row"
+            aria-current={active ? "page" : undefined}
+            data-state={sig?.presence ?? (bot.enabled ? "idle" : "off")}
+            title={displayRole(bot) ? `${bot.name}（${displayRole(bot)}）` : bot.name}
+            onClick={() => onOpenBotChat(bot)}
           >
-            ⋯
+            <BotMascot
+              id={bot.id}
+              name={bot.name}
+              isMaster={bot.is_master}
+              shape={bot.avatar_shape}
+              color={bot.avatar_color}
+              image={bot.avatar_image}
+              state={mascotState}
+              activeTool={sig?.activeTool}
+              size={narrow ? 34 : 36}
+              interactive={!narrow}
+            />
+            <span className="sa-chat-copy sa-nav-label">
+              <span className="sa-chat-top">
+                <span className="sa-row-label">{bot.name}</span>
+                {last && !live && <time className="sa-chat-time">{shortTime(last.created_at)}</time>}
+              </span>
+              {subtitle && (
+                <small className="sa-chat-sub" data-live={live || undefined}>
+                  {subtitle}
+                </small>
+              )}
+            </span>
           </button>
-        )}
+          {!narrow && (
+            <button
+              type="button"
+              className="sa-row-profile-btn"
+              title={`「${bot.name}」的档案和形象`}
+              aria-label={`${bot.name} 的档案和形象`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenBotProfile(bot);
+              }}
+            >
+              ⋯
+            </button>
+          )}
+        </li>
+      );
+    }
+    const { room, members, last } = entry;
+    const state = roomStates[room.id] ?? "idle";
+    const subtitle = last
+      ? `${senderPrefix(last)}${previewText(last.content)}`
+      : members.map((bot) => bot.name).join("、");
+    return (
+      <li key={entry.key} className="sa-chat-item">
+        <button
+          type="button"
+          className="sa-row sa-chat-row"
+          aria-current={room.id === selectedRoomId ? "page" : undefined}
+          data-room-state={state}
+          title={`${room.name}（${members.length} 个 Bot）`}
+          onClick={() => onSelectRoom(room.id)}
+        >
+          <span className="sa-room-collage-wrap">
+            {members.length >= 2 ? (
+              <RoomMascotCollage members={members} size={narrow ? 34 : 36} />
+            ) : (
+              <span className="sa-room-mark" aria-hidden="true">
+                {[...room.name.trim()][0] ?? "·"}
+              </span>
+            )}
+            {state !== "idle" && <span className="sa-dot" data-state={state} />}
+          </span>
+          <span className="sa-chat-copy sa-nav-label">
+            <span className="sa-chat-top">
+              <span className="sa-row-label">{room.name}</span>
+              {last && <time className="sa-chat-time">{shortTime(last.created_at)}</time>}
+            </span>
+            {subtitle && <small className="sa-chat-sub">{subtitle}</small>}
+          </span>
+        </button>
       </li>
     );
   };
@@ -268,6 +333,60 @@ export function Sidebar({
       <header className="sa-sidebar-head">
         <BrandMark />
         <span className="sa-brand">Myriad</span>
+        <span className="sa-side-head-actions">
+          <button
+            type="button"
+            className="sa-icon-button"
+            aria-label="搜索"
+            title="搜索 Bot、群聊和命令"
+            onClick={onSearch}
+          >
+            <Icon name="search" />
+          </button>
+          <button
+            type="button"
+            className="sa-icon-button sa-add-button"
+            aria-haspopup="menu"
+            aria-expanded={addOpen}
+            aria-label="新建"
+            title="新建 Bot 或群聊"
+            onClick={() => setOpenMenu((open) => (open === "add" ? null : "add"))}
+          >
+            <Icon name="plus" />
+          </button>
+          {addOpen && (
+            <ul className="sa-add-menu" role="menu" aria-label="新建">
+              <li role="none">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sa-row sa-nav-row"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onNewBot();
+                  }}
+                >
+                  <Icon name="bot" />
+                  <span className="sa-row-label">新建 Bot</span>
+                </button>
+              </li>
+              <li role="none">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sa-row sa-nav-row"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onNewRoom();
+                  }}
+                >
+                  <Icon name="users" />
+                  <span className="sa-row-label">新建群聊</span>
+                </button>
+              </li>
+            </ul>
+          )}
+        </span>
         {docked && (
           <button
             type="button"
@@ -282,7 +401,6 @@ export function Sidebar({
       </header>
 
       <div className="sa-sidebar-body">
-        {/* 1. 置顶中枢主控 Living Stage 卡 */}
         {masterBot && (
           <div className="sa-master-wrap">
             <div
@@ -294,160 +412,50 @@ export function Sidebar({
                 type="button"
                 className="sa-master-card"
                 aria-current={masterSelected ? "page" : undefined}
-                title={`中枢主控「${masterBot.name}」：点击进入主控对话`}
+                title={masterRole ? `${masterBot.name}（${masterRole}）` : masterBot.name}
                 onClick={() => onOpenBotChat(masterBot)}
               >
-                <BotMascot
-                  id={masterBot.id}
-                  name={masterBot.name}
-                  isMaster={masterBot.is_master}
-                  shape={masterBot.avatar_shape}
-                  color={masterBot.avatar_color}
-                  image={masterBot.avatar_image}
-                  state={masterMascotState}
-                  activeTool={masterSignal?.activeTool}
-                  size={narrow ? 36 : 52}
-                  gaze={!narrow}
-                  interactive={!narrow}
-                />
-                <span className="sa-master-info sa-nav-label">
-                  <span className="sa-master-top">
-                    <strong>{masterBot.name}</strong>
-                    <em className="sa-master-badge">主控</em>
-                  </span>
-                  <small className="sa-master-role">
-                    {masterSignal && masterMascotState !== "idle"
-                      ? masterSignal.text
-                      : masterBot.role || "中枢调度 · 创建并指挥子 Bot"}
-                  </small>
+                <span className="sa-master-avatar-wrap">
+                  <BotMascot
+                    id={masterBot.id}
+                    name={masterBot.name}
+                    isMaster={masterBot.is_master}
+                    shape={masterBot.avatar_shape}
+                    color={masterBot.avatar_color}
+                    image={masterBot.avatar_image}
+                    state={masterMascotState}
+                    activeTool={masterSignal?.activeTool}
+                    size={narrow ? 34 : 60}
+                    gaze={!narrow}
+                    interactive={!narrow}
+                  />
+                  <MasterStar />
                 </span>
+                <strong className="sa-master-name sa-nav-label">{masterBot.name}</strong>
+                {masterRole && <span className="sa-master-role sa-nav-label">{masterRole}</span>}
               </button>
               {!narrow && (
                 <button
                   type="button"
                   className="sa-master-edit-btn"
-                  title="定制主控形象与档案"
-                  aria-label="定制主控形象与档案"
+                  title={`「${masterBot.name}」的档案和形象`}
+                  aria-label={`${masterBot.name} 的档案和形象`}
                   onClick={() => onOpenBotProfile(masterBot)}
                 >
-                  形象
+                  ⋯
                 </button>
               )}
             </div>
           </div>
         )}
 
-        {/* 2. 两个明确的一级动作：先建 Bot，再按需组建多 Bot 协作房间 */}
-        <div className="sa-side-actions">
-          <button
-            type="button"
-            className="sa-side-action-btn"
-            data-primary="true"
-            title="新建独立 Bot（可定制动态角色形象）"
-            onClick={onNewBot}
-          >
-            <Icon name="plus" size={14} />
-            <span className="sa-nav-label">新建 Bot</span>
-          </button>
-          <button
-            type="button"
-            className="sa-side-action-btn"
-            title="挑选多个 Bot 组建协作房间"
-            onClick={onNewRoom}
-          >
-            <Icon name="users" size={14} />
-            <span className="sa-nav-label">组建房间</span>
-          </button>
-        </div>
-
-        {/* 3. 我的 Bot（1v1 独立列表 + 支持动态状态分组切换） */}
-        <section className="sa-section" aria-label="我的 Bot">
-          <div className="sa-section-head">
-            <h2 className="sa-section-title">我的 Bot</h2>
-            <span className="sa-section-head-right sa-nav-label">
-              {subBots.length > 1 && (
-                <button
-                  type="button"
-                  className="sa-sort-toggle"
-                  data-active={orderMode === "activity"}
-                  title={
-                    orderMode === "activity"
-                      ? "当前按动态分组（待处理/进行中/刚完成/空闲），点此切回默认顺序"
-                      : "点此按动态分组排序（待处理优先）"
-                  }
-                  onClick={toggleOrderMode}
-                >
-                  {orderMode === "activity" ? "动态分组" : "默认"}
-                </button>
-              )}
-              <span className="sa-section-count">{subBots.length}</span>
-            </span>
-          </div>
-          {subBots.length === 0 ? (
-            <p className="sa-section-empty sa-nav-label">
-              点「新建 Bot」定制专属形象，或直接让主控帮你组建专职小队。
-            </p>
-          ) : (
-            groupedSubBots.map((group) => (
-              <div key={group.id} className="sa-bot-group">
-                {group.label && !narrow && (
-                  <div className="sa-group-heading">
-                    <span>{group.label}</span>
-                    <span>{group.items.length}</span>
-                  </div>
-                )}
-                <ul className="sa-list">{group.items.map(renderBotRow)}</ul>
-              </div>
-            ))
-          )}
-        </section>
-
-        {/* 4. 协作房间（多 Bot 群聊，拼图头像） */}
-        <section className="sa-section" aria-label="协作房间">
-          <div className="sa-section-head">
-            <h2 className="sa-section-title">协作房间</h2>
-            <span className="sa-section-count sa-nav-label">{groupRooms.length}</span>
-          </div>
-          {groupRooms.length === 0 ? (
-            <p className="sa-section-empty sa-nav-label">
-              需要多位 Bot 协同干活时，点「组建房间」拉它们进群。
-            </p>
-          ) : (
-            <ul className="sa-list">
-              {groupRooms.map((room) => {
-                const roomMembers = room.member_bot_ids.flatMap((id) =>
-                  bots.filter((b) => b.id === id),
-                );
-                return (
-                  <li key={room.id}>
-                    <button
-                      type="button"
-                      className="sa-row"
-                      aria-current={room.id === selectedRoomId ? "page" : undefined}
-                      title={`${room.name}（${room.member_bot_ids.length} 位成员）`}
-                      onClick={() => onSelectRoom(room.id)}
-                    >
-                      {roomMembers.length >= 2 ? (
-                        <span className="sa-room-collage-wrap">
-                          <RoomMascotCollage members={roomMembers} size={narrow ? 32 : 30} />
-                          <span className="sa-dot" data-state={roomStates[room.id] ?? "idle"} />
-                        </span>
-                      ) : (
-                        <span className="sa-room-mark" aria-hidden="true">
-                          {[...room.name.trim()][0] ?? "·"}
-                          <span className="sa-dot" data-state={roomStates[room.id] ?? "idle"} />
-                        </span>
-                      )}
-                      <span className="sa-row-label">{room.name}</span>
-                      <span className="sa-row-meta">{room.member_bot_ids.length} 人</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-
+        {entries.length === 0 ? (
+          <p className="sa-section-empty sa-nav-label">点右上角「+」新建 Bot 或群聊。</p>
+        ) : (
+          <ul className="sa-list sa-chat-list" aria-label="Bot 和群聊">
+            {entries.map(renderEntry)}
+          </ul>
+        )}
       </div>
 
       <footer className="sa-sidebar-foot">
@@ -461,7 +469,7 @@ export function Sidebar({
                   className="sa-row sa-nav-row"
                   aria-current={activeTab === item.tab ? "page" : undefined}
                   onClick={() => {
-                    setMenuOpen(false);
+                    setOpenMenu(null);
                     onShowPanel(item.tab);
                   }}
                 >
@@ -508,7 +516,7 @@ export function Sidebar({
           aria-expanded={menuOpen}
           aria-label="设置"
           title="设置：任务、成员、文件、连接、模型、插件、技能、用量、审计"
-          onClick={() => setMenuOpen((open) => !open)}
+          onClick={() => setOpenMenu((open) => (open === "settings" ? null : "settings"))}
         >
           <Icon name="gear" />
         </button>

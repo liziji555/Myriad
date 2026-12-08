@@ -901,7 +901,7 @@ async fn turn(
             Err(recorded.err().unwrap_or(reason))
         }
         Ok(model) => {
-            let skills = shared.skills_for(&bot.name).await;
+            let skills = shared.skills_for(bot).await;
             let (engine, r) = (shared.engine.clone(), room_id.clone());
             let is_linked =
                 db(move || Ok(engine.list_links()?.iter().any(|link| link.room_id == r)))

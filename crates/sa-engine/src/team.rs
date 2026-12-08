@@ -78,7 +78,7 @@ impl Engine {
         let command = check_harness(harness, command)?;
         if profile.is_master == Some(true) && harness != Harness::Builtin {
             return Err(EngineError::Invalid(
-                "主控中枢 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具".into(),
+                "主 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具".into(),
             ));
         }
         let role = check_role(profile.role.as_deref().unwrap_or(""))?;
@@ -194,7 +194,7 @@ impl Engine {
                 bot.is_master && bot.harness != Harness::Builtin && bot.harness != original_harness;
             if (promoted_to_master && bot.harness != Harness::Builtin) || switched_to_external {
                 return Ok(Err(EngineError::Invalid(
-                    "主控中枢 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具；请先将另一位内置 Bot 设为主控再切换引擎".into(),
+                    "主 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具；请先把另一位内置 Bot 设为主 Bot 再切换引擎".into(),
                 )));
             }
             bot.tier = patch.tier.unwrap_or(bot.tier);
@@ -440,6 +440,11 @@ impl Engine {
     }
 }
 
+/// 全新数据目录里主 Bot 的默认名字。
+pub const DEFAULT_MASTER_NAME: &str = "Butler";
+/// 主 Bot 以前的默认名字：旧的 `@助手` 和旧模板里的「助手」都还认它。
+pub const LEGACY_MASTER_NAME: &str = "助手";
+
 enum RoomChange {
     Keep,
     Add(BotId),
@@ -543,14 +548,26 @@ fn check_avatar_image(image: &str) -> Result<String> {
 ///
 /// 名字不分大小写；几个名字都对得上时取最长的（有「审查」和「审查员」时，`@审查员` 是后者）。
 /// 中文里名字后面常常直接跟着别的字，所以不要求名字后面有空格。
+///
+/// 主 Bot 以前默认叫「助手」，改名后 `@助手` 也还点得到它（有 Bot 真叫「助手」时归那个 Bot）。
 pub fn find_mentions(text: &str, candidates: &[Bot]) -> Vec<BotId> {
     let mut found: Vec<BotId> = vec![];
+    let legacy_owner = candidates
+        .iter()
+        .find(|bot| bot.is_master)
+        .map(|bot| &bot.id);
     for (at, _) in text.match_indices('@') {
         let rest = text[at + 1..].to_lowercase();
         let hit = candidates
             .iter()
-            .filter(|bot| rest.starts_with(&bot.name.to_lowercase()))
-            .max_by_key(|bot| bot.name.chars().count());
+            .flat_map(|bot| {
+                let alias =
+                    (Some(&bot.id) == legacy_owner).then_some((bot, LEGACY_MASTER_NAME, false));
+                std::iter::once((bot, bot.name.as_str(), true)).chain(alias)
+            })
+            .filter(|(_, name, _)| rest.starts_with(&name.to_lowercase()))
+            .max_by_key(|(_, name, real)| (name.chars().count(), *real))
+            .map(|(bot, _, _)| bot);
         if let Some(bot) = hit {
             if !found.contains(&bot.id) {
                 found.push(bot.id.clone());
@@ -619,7 +636,7 @@ mod tests {
             "a@b",
             &"长".repeat(MAX_BOT_NAME_CHARS + 1),
             "coder",
-            "助手",
+            "butler",
         ] {
             let error = engine.create_bot(bad, ModelTier::Mid, "").unwrap_err();
             assert!(matches!(error, EngineError::Invalid(_)), "{bad}: {error}");
@@ -638,7 +655,7 @@ mod tests {
             engine.update_bot(&coder.id, patch("CODER")).unwrap().name,
             "CODER"
         );
-        assert!(engine.update_bot(&coder.id, patch("助手")).is_err());
+        assert!(engine.update_bot(&coder.id, patch("Butler")).is_err());
         let updated = engine
             .update_bot(
                 &coder.id,
@@ -773,6 +790,17 @@ mod tests {
         );
         assert!(ids("没有点名，邮箱 a@b.com，@不存在").is_empty());
         assert!(ids("Coder 你好").is_empty());
+
+        let master = |name: &str| Bot {
+            is_master: true,
+            ..bot(name)
+        };
+        let two_masters = [master("Butler"), bot("Coder"), master("Boss")];
+        let found = find_mentions("@助手 看一下", &two_masters);
+        assert_eq!(found, [BotId::from("bot_Butler".to_string())]);
+        let real = [master("Butler"), bot("助手")];
+        let found = find_mentions("@助手 看一下", &real);
+        assert_eq!(found, [BotId::from("bot_助手".to_string())]);
     }
 
     #[test]
@@ -840,7 +868,7 @@ mod tests {
         assert_eq!(bots.len(), 1);
         let master = &bots[0];
         assert!(master.is_master);
-        assert_eq!(master.role, "主控中枢");
+        assert_eq!(master.role, "总管");
         assert_eq!(master.avatar_shape, "orb");
         assert_eq!(master.avatar_color, "obsidian");
 

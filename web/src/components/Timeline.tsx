@@ -416,12 +416,12 @@ function MasterCardItem({
   onShowTask: (id: TaskId) => void;
 }) {
   const isQuestion = message.kind === "question";
-  const label = isQuestion ? "主控提问卡" : "主控说明卡";
+  const label = isQuestion ? "提问卡" : "说明卡";
   const sender = message.sender;
   const senderName =
     sender.kind === "bot"
-      ? (bots.find((b) => b.id === sender.bot_id)?.name ?? "主控")
-      : "主控";
+      ? (bots.find((b) => b.id === sender.bot_id)?.name ?? "主 Bot")
+      : "主 Bot";
   return (
     <li
       className="sa-msg-event"

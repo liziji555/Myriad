@@ -2,19 +2,21 @@ import type { GlobalBotSignal, Presence } from "../api/presence";
 import { presenceSummary } from "../api/presence";
 import { THEME_LABEL, type Theme } from "../api/theme";
 import type { Bot, BotId, Room } from "../api/types";
-import { BotAvatar } from "./BotAvatar";
 import { BotMascot, RoomMascotCollage } from "./BotMascot";
 import { Icon } from "./Icon";
 import { WindowControls } from "./WindowControls";
 import { BrandMark } from "./Sidebar";
 
-const THEME_ICON = { system: "auto", obsidian: "moon", paper: "sun", slate: "moon" } as const;
+const THEME_ICON = {
+  system: "auto",
+  obsidian: "moon",
+  paper: "sun",
+  slate: "moon",
+} as const;
 
 interface Props {
   room: Room | undefined;
   members: readonly Bot[];
-  /** 当前会话的性质标签（如「主控」「1v1」「3 位队员协作」）。 */
-  roomBadge?: string | null;
   presence: readonly Presence[];
   globalSignals: Readonly<Record<BotId, GlobalBotSignal>>;
   connected: boolean;
@@ -38,12 +40,11 @@ interface Props {
 }
 
 /**
- * 顶上的现场栏：融合 DS-Bot 居中「灵动岛」身份胶囊 + 多 Bot 实时现场胶囊 + 快捷操作。
+ * 顶栏：居中一个胶囊（头像、名字，群聊再加成员数），旁边一行现场状态，右边是快捷操作。
  */
 export function StageBar({
   room,
   members,
-  roomBadge,
   presence,
   globalSignals,
   connected,
@@ -63,10 +64,40 @@ export function StageBar({
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   const singleBot = members.length === 1 ? members[0] : null;
   const singleSignal = singleBot ? globalSignals[singleBot.id] : undefined;
-  // 单 Bot 房间里这个 Bot 已经在左边的名牌上，现场条不再重复它。
-  const singleRow = singleBot ? presence.find((row) => row.botId === singleBot.id) : undefined;
-  const chips = docked && singleBot ? presence.filter((row) => row.botId !== singleBot.id) : presence;
-  const waitingCount = presence.filter((p) => p.state === "approval" || p.state === "asking").length;
+  const live = presence.filter(
+    (row) => row.state !== "idle" && row.state !== "off",
+  );
+  const waiting = live.filter(
+    (row) => row.state === "approval" || row.state === "asking",
+  );
+  // 顶栏只放一个胶囊和一行状态：成员再多也不往外排，点胶囊看成员。
+  const statusRow = waiting[0] ?? live[0];
+  const statusText = !statusRow
+    ? null
+    : singleBot
+      ? statusRow.text
+      : live.length > 1
+        ? `${statusRow.name}：${statusRow.text}，共 ${live.length} 个在忙`
+        : `${statusRow.name}：${statusRow.text}`;
+
+  const statusButton =
+    statusRow && statusText ? (
+      <button
+        type="button"
+        className="sa-island-status"
+        data-state={statusRow.state}
+        disabled={!(statusRow.messageId || statusRow.taskId)}
+        title={
+          statusRow.messageId || statusRow.taskId
+            ? `${statusText}（点一下去看）`
+            : statusText
+        }
+        aria-label={`现场：${presenceSummary(presence)}`}
+        onClick={() => onPick(statusRow)}
+      >
+        {statusText}
+      </button>
+    ) : null;
 
   return (
     <header className="sa-stage">
@@ -83,99 +114,62 @@ export function StageBar({
           <span className="sa-stage-sep" aria-hidden="true">
             /
           </span>
-          <h1 className="sa-room-title">{room?.name ?? "主控对话"}</h1>
+          <h1 className="sa-room-title">{room?.name ?? "Myriad"}</h1>
           <span className="sa-stage-caret" aria-hidden="true" />
         </button>
+      ) : null}
+      {!docked ? (
+        statusButton
       ) : (
-        <button
-          type="button"
-          className="sa-island-pill"
-          data-alert={waitingCount > 0 || undefined}
-          title={singleBot ? `点一下打开「${singleBot.name}」的形象与档案` : "点一下查看成员与房间设置"}
-          onClick={onOpenIdentity}
-        >
-          {singleBot ? (
-            <BotMascot
-              id={singleBot.id}
-              name={singleBot.name}
-              isMaster={singleBot.is_master}
-              shape={singleBot.avatar_shape}
-              color={singleBot.avatar_color}
-              image={singleBot.avatar_image}
-              state={singleSignal?.mascotState ?? (singleBot.enabled ? "idle" : "sleeping")}
-              activeTool={singleSignal?.activeTool}
-              size={26}
-            />
-          ) : members.length >= 2 ? (
-            <RoomMascotCollage members={members} size={26} />
-          ) : null}
-          <h1 className="sa-room-title">{room?.name ?? "主控对话"}</h1>
-          {roomBadge && <span className="sa-tag">{roomBadge}</span>}
-          {waitingCount > 0 && <span className="sa-island-alert">{waitingCount} 待处理</span>}
-          <span className="sa-island-arrow" aria-hidden="true">
-            →
-          </span>
-        </button>
-      )}
-      {docked && singleRow && singleRow.state !== "idle" && singleRow.state !== "off" && (
-        <button
-          type="button"
-          className="sa-island-status"
-          data-state={singleRow.state}
-          disabled={!(singleRow.messageId || singleRow.taskId)}
-          title={
-            singleRow.messageId || singleRow.taskId
-              ? `${singleRow.text}（点一下去看）`
-              : singleRow.text
-          }
-          onClick={() => onPick(singleRow)}
-        >
-          {singleRow.text}
-        </button>
-      )}
-
-      <ul className="sa-presence" aria-label={`现场：${presenceSummary(presence)}`}>
-        {chips.map((row) => {
-          const jumps = Boolean(row.messageId || row.taskId);
-          const running =
-            row.state === "tool" || row.state === "writing" || row.state === "working";
-          return (
-            <li key={row.botId}>
-              <button
-                type="button"
-                className="sa-presence-chip"
-                data-presence-bot={row.botId}
-                data-state={row.state}
-                disabled={!jumps}
-                title={jumps ? `${row.name}：${row.text}（点一下去看）` : `${row.name}：${row.text}`}
-                aria-label={`${row.name}：${row.text}`}
-                onClick={() => onPick(row)}
+        <div className="sa-island">
+          <button
+            type="button"
+            className="sa-island-pill"
+            data-alert={waiting.length > 0 || undefined}
+            title={
+              singleBot
+                ? `「${singleBot.name}」的档案和形象`
+                : `查看 ${members.length} 个成员`
+            }
+            onClick={onOpenIdentity}
+          >
+            {singleBot ? (
+              <BotMascot
+                id={singleBot.id}
+                name={singleBot.name}
+                isMaster={singleBot.is_master}
+                shape={singleBot.avatar_shape}
+                color={singleBot.avatar_color}
+                image={singleBot.avatar_image}
+                state={
+                  singleSignal?.mascotState ??
+                  (singleBot.enabled ? "idle" : "sleeping")
+                }
+                activeTool={singleSignal?.activeTool}
+                size={24}
+              />
+            ) : members.length >= 2 ? (
+              <RoomMascotCollage members={members} size={24} />
+            ) : null}
+            <h1 className="sa-room-title">
+              {singleBot?.name ?? room?.name ?? "Myriad"}
+            </h1>
+            {members.length >= 2 && (
+              <span
+                className="sa-island-count"
+                aria-label={`${members.length} 个成员`}
               >
-                {running && (
-                  <svg className="light-running-border" aria-hidden="true">
-                    <rect
-                      x="1"
-                      y="1"
-                      width="calc(100% - 2px)"
-                      height="calc(100% - 2px)"
-                      rx="999"
-                      pathLength="100"
-                    />
-                  </svg>
-                )}
-                <BotAvatar id={row.botId} name={row.name} state={row.state} activeTool={row.activeTool} size={22} />
-                <span className="sa-presence-name">{row.name}</span>
-                <span className="sa-presence-text">{row.text}</span>
-                {(row.state === "approval" || row.state === "asking") && (
-                  <span className="sa-presence-short" aria-hidden="true">
-                    等你
-                  </span>
-                )}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+                <Icon name="users" size={12} />
+                {members.length}
+              </span>
+            )}
+            {waiting.length > 0 && (
+              <span className="sa-island-alert">{waiting.length} 待处理</span>
+            )}
+          </button>
+          {statusButton}
+        </div>
+      )}
 
       <div className="sa-stage-actions">
         {!connected && (
@@ -183,7 +177,12 @@ export function StageBar({
             连接中断，正在重连…
           </span>
         )}
-        <button type="button" className="sa-stage-search" onClick={onOpenPalette} title="搜索、跳转">
+        <button
+          type="button"
+          className="sa-stage-search"
+          onClick={onOpenPalette}
+          title="搜索、跳转"
+        >
           <Icon name="search" />
           <span className="sa-stage-search-text">搜索、跳转</span>
           <kbd className="sa-kbd">{mac ? "⌘ K" : "Ctrl K"}</kbd>
@@ -198,7 +197,9 @@ export function StageBar({
           >
             <Icon name="tasks" />
             <span>任务</span>
-            {pendingTasks > 0 && <span className="sa-count">{pendingTasks} 待处理</span>}
+            {pendingTasks > 0 && (
+              <span className="sa-count">{pendingTasks} 待处理</span>
+            )}
           </button>
         )}
         <button
@@ -214,9 +215,13 @@ export function StageBar({
           <button
             type="button"
             className="sa-icon-button"
-            aria-label={trajectoryShown ? "收起右侧工作树轨迹" : "显示右侧工作树轨迹"}
+            aria-label={
+              trajectoryShown ? "收起右侧工作树轨迹" : "显示右侧工作树轨迹"
+            }
             aria-pressed={trajectoryShown}
-            title={trajectoryShown ? "收起右侧工作树轨迹" : "显示右侧工作树轨迹"}
+            title={
+              trajectoryShown ? "收起右侧工作树轨迹" : "显示右侧工作树轨迹"
+            }
             onClick={onToggleTrajectory}
           >
             <Icon name="split" />

@@ -4,7 +4,7 @@ import { importSummary, MAX_TEMPLATE_BYTES, saveTextFile } from "../api/template
 import type { Team } from "../api/useWorkspace";
 import type { Bot, DeskDiff, Discussion, Harness, HarnessDesk, HarnessProbe, ModelTier, Room, Share } from "../api/types";
 import { AvatarStudioModal } from "./AvatarStudio";
-import { BotMascot } from "./BotMascot";
+import { BotMascot, MasterStar } from "./BotMascot";
 import { DiffView } from "./FilesPanel";
 
 /** 一个房间里最多几个 Bot。和服务端的上限一致，超过时服务端也会拒绝。 */
@@ -19,7 +19,7 @@ const TIERS: readonly { id: ModelTier; label: string }[] = [
 
 /** Bot 由谁来干活。除了内置的，都是在跑 Myriad 的这台机器上启动对应的命令行。 */
 const HARNESSES: readonly { id: Harness; label: string }[] = [
-  { id: "builtin", label: "内置（直接调模型）" },
+  { id: "builtin", label: "直接调模型 API" },
   { id: "claude_code", label: "Claude Code" },
   { id: "codex", label: "Codex" },
   { id: "open_code", label: "OpenCode" },
@@ -75,7 +75,7 @@ const MAX_ROUNDS = 3;
 
 interface Props {
   room: Room;
-  /** 当前房间是否可删除（非 1v1 默认私聊房间，含成员被删后仅剩 1 人的协作房间）。 */
+  /** 当前房间是否可删除（非 1v1 默认私聊房间，含成员被删后仅剩 1 人的群聊）。 */
   canDeleteRoom?: boolean;
   /** 房间里的 Bot，按进房间的先后。 */
   members: readonly Bot[];
@@ -284,8 +284,8 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
                   state={bot.enabled ? "idle" : "sleeping"}
                 />
                 <span className="sa-row-label">{bot.name}</span>
-                {bot.is_master && <span className="sa-tag">主控</span>}
-                {bot.role && !bot.is_master && <span className="sa-tag">{bot.role}</span>}
+                {bot.is_master && <MasterStar />}
+                {bot.role && <span className="sa-tag">{bot.role}</span>}
                 {bot.id === room.host_bot_id && <span className="sa-tag">入口</span>}
                 {bot.harness !== "builtin" && <span className="sa-tag">{harnessLabel(bot.harness)}</span>}
                 {!bot.enabled && <span className="sa-tag">已停用</span>}
@@ -322,7 +322,7 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
                   type="button"
                   className="sa-link"
                   disabled={busy || atMinMembers}
-                  title={atMinMembers ? `协作房间至少保留 ${MIN_MEMBERS} 位 Bot` : undefined}
+                  title={atMinMembers ? `群聊至少保留 ${MIN_MEMBERS} 位 Bot` : undefined}
                   onClick={() => void run(() => team.removeMember(room.id, bot.id))}
                 >
                   请出房间
@@ -351,8 +351,8 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
                     state={bot.enabled ? "idle" : "sleeping"}
                   />
                   <span className="sa-row-label">{bot.name}</span>
-                  {bot.is_master && <span className="sa-tag">主控</span>}
-                  {bot.role && !bot.is_master && <span className="sa-tag">{bot.role}</span>}
+                  {bot.is_master && <MasterStar />}
+                  {bot.role && <span className="sa-tag">{bot.role}</span>}
                 </div>
                 <div className="sa-member-actions">
                   <button
@@ -428,7 +428,7 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
         <>
           <h3 className="sa-panel-heading">管理房间</h3>
           <p className="sa-panel-note">
-            删除协作房间会停止进行中的回复并清空该房间的消息和任务，Bot 本身和审计/用量记录会保留。
+            删除群聊会停止进行中的回复并清空该房间的消息和任务，Bot 本身和审计/用量记录会保留。
           </p>
           <div className="sa-member-actions">
             <button
@@ -438,7 +438,7 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
               onClick={() => {
                 if (
                   !window.confirm(
-                    `确定删除协作房间「${room.name}」吗？房间内的消息和任务将被移除，Bot 不会受影响。`,
+                    `确定删除群聊「${room.name}」吗？房间内的消息和任务将被移除，Bot 不会受影响。`,
                   )
                 ) {
                   return;
@@ -634,7 +634,7 @@ function BotForm({ bot, busy, error, onSave, onCancel, onDelete }: FormProps) {
         />
         <div className="sa-create-hero-copy">
           <strong>{name.trim() || "未命名 Bot"}</strong>
-          <span>{role.trim() || (bot?.is_master ? "主控中枢" : "点击定制动态形象或上传头像")}</span>
+          <span>{role.trim() || (bot?.is_master ? "总管" : "点击定制动态形象或上传头像")}</span>
         </div>
         <button
           type="button"

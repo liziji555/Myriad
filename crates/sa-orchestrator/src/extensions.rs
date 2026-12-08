@@ -36,7 +36,7 @@ impl Shared {
         self.plugins.mcp_specs()
     }
 
-    pub(crate) async fn skills_for(&self, bot_name: &str) -> BotSkills {
+    pub(crate) async fn skills_for(&self, bot: &sa_protocol::Bot) -> BotSkills {
         let none = BotSkills {
             prompt: String::new(),
             tool: None,
@@ -45,15 +45,27 @@ impl Shared {
         if dirs.is_empty() {
             return none;
         }
-        let (name, load_dirs) = (bot_name.to_string(), dirs.clone());
-        let read = move || SkillSet::load_many(&load_dirs).prompt_block(&name);
+        // 主 Bot 以前默认叫「助手」，从「助手」改成默认名 Butler 后，写给「助手」的技能照样给它。
+        let legacy = sa_engine::LEGACY_MASTER_NAME;
+        let aliases: Vec<String> = (bot.is_master
+            && bot
+                .name
+                .eq_ignore_ascii_case(sa_engine::DEFAULT_MASTER_NAME))
+        .then(|| legacy.to_string())
+        .into_iter()
+        .collect();
+        let names: Vec<String> = std::iter::once(bot.name.clone())
+            .chain(aliases.iter().cloned())
+            .collect();
+        let load_dirs = dirs.clone();
+        let read = move || SkillSet::load_many(&load_dirs).prompt_block_for(&names);
         let prompt = tokio::task::spawn_blocking(read).await.unwrap_or_default();
         if prompt.is_empty() {
             return none;
         }
         BotSkills {
             prompt,
-            tool: Some(SkillTool::for_dirs(dirs, bot_name.to_string())),
+            tool: Some(SkillTool::for_dirs(dirs, bot.name.clone()).with_aliases(aliases)),
         }
     }
 }
