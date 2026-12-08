@@ -6976,24 +6976,28 @@ button.sa-row:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* 顶栏居中的胶囊：名字（群聊加成员数），右半段是现场状态 */
-.sa-stage {
-  position: relative;
+/* 顶栏居中的胶囊：名字（群聊加成员数），右半段是现场状态。
+   左边一块空白和右边按钮区各占一半剩余宽度，按钮多了胶囊自动往左让，不会压住按钮。 */
+.sa-stage:has(> .sa-island)::before {
+  content: "";
+  flex: 1 1 0;
+  min-width: 0;
+}
+.sa-stage:has(> .sa-island) > .sa-stage-actions {
+  flex: 1 1 0;
+  justify-content: flex-end;
+  margin-left: 0;
 }
 .sa-island {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  z-index: 1;
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
-  max-width: min(520px, calc(100% - 560px));
+  max-width: 520px;
   min-width: 0;
   border: 1px solid var(--sa-border);
   border-radius: 999px;
   background: color-mix(in srgb, var(--sa-surface, var(--sa-bg)) 92%, transparent);
   box-shadow: 0 1px 6px rgb(0 0 0 / 0.06);
-  transform: translate(-50%, -50%);
 }
 .sa-island .sa-island-pill {
   flex: none;
@@ -7019,11 +7023,4 @@ button.sa-row:hover {
 }
 .sa-island:has(.sa-island-pill[data-alert="true"]) {
   border-color: color-mix(in srgb, #f59e0b 55%, var(--sa-border));
-}
-@media (max-width: 1100px) {
-  .sa-island {
-    position: static;
-    max-width: none;
-    transform: none;
-  }
 }
