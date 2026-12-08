@@ -1019,7 +1019,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     .plugins
                     .hook_runner(fence.root().to_path_buf(), hook_context.clone());
                 let hooks = Some(crate::reflex::hooks(
-                    shared.engine.clone(),
+                    shared.clone(),
                     reflex_scope.clone(),
                     plugin_hooks,
                     fence.root().to_path_buf(),
@@ -2521,7 +2521,7 @@ impl Inbox for WorkInbox {
         let mut inputs = self.collect().await;
         if let Some(scope) = &self.reflex {
             if !inputs.is_empty() {
-                crate::reflex::remind(&self.shared.engine, scope, &mut inputs).await;
+                crate::reflex::remind(&self.shared, scope, &mut inputs).await;
             }
         }
         inputs

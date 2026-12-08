@@ -1,7 +1,9 @@
 //! 把反射规则接到 Bot 的一轮上：工具执行前后、回复写完时听事件，拦截走工具执行前的钩子。
 //! 规则库读写出错时只记日志、照常放行，不让规则拖垮这一轮。
 
+use crate::reflex_judge::vetoes;
 use crate::room::db;
+use crate::Shared;
 use async_trait::async_trait;
 use sa_engine::{Engine, EngineError, ReflexReplay, ReflexScope, TrialReport, REFLEX_TOOL};
 type SharedEngine = Arc<Engine>;
@@ -22,14 +24,14 @@ use tokio_util::sync::CancellationToken;
 
 /// 这一轮的钩子：先过反射规则，再交给插件的钩子（有的话）。
 pub(crate) fn hooks(
-    engine: SharedEngine,
+    shared: Arc<Shared>,
     scope: ReflexScope,
     plugins: Option<HookRunner>,
     workdir: PathBuf,
     context: HookInvocationContext,
 ) -> Arc<HookRunner> {
     let backend = ReflexHooks {
-        engine,
+        shared,
         scope,
         plugins,
         early: Mutex::new(vec![]),
@@ -38,28 +40,36 @@ pub(crate) fn hooks(
 }
 
 /// 取这一轮新来的输入时：先听一遍人说的话，再把攒着的提醒和刚触发的提醒附在后面。
-pub(crate) async fn remind(
-    engine: &SharedEngine,
-    scope: &ReflexScope,
-    inputs: &mut Vec<UserInput>,
-) {
-    let (engine, scope) = (engine.clone(), scope.clone());
-    let texts: Vec<String> = inputs
-        .iter()
-        .map(|i| spoken(&i.content).to_string())
-        .collect();
-    let notes = db(move || {
-        let mut notes = engine.reflex_take_pending(&scope)?;
-        for text in &texts {
-            notes.extend(engine.reflex_sense(&scope, ReflexEvent::UserMessage, None, text)?);
+pub(crate) async fn remind(shared: &Arc<Shared>, scope: &ReflexScope, inputs: &mut Vec<UserInput>) {
+    let cancel = shared.shutdown.child_token();
+    let (engine, s) = (shared.engine.clone(), scope.clone());
+    let mut notes = db(move || engine.reflex_take_pending(&s))
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!("反射规则出错，攒着的提醒这次不给：{error}");
+            vec![]
+        });
+    for input in inputs.iter() {
+        let text = spoken(&input.content).to_string();
+        let vetoed = vetoes(
+            shared,
+            scope,
+            ReflexEvent::UserMessage,
+            None,
+            &text,
+            &cancel,
+        )
+        .await;
+        let (engine, s) = (shared.engine.clone(), scope.clone());
+        match db(move || {
+            engine.reflex_sense_judged(&s, ReflexEvent::UserMessage, None, &text, &vetoed)
+        })
+        .await
+        {
+            Ok(more) => notes.extend(more),
+            Err(error) => tracing::warn!("反射规则出错，这次不提醒：{error}"),
         }
-        Ok(notes)
-    })
-    .await
-    .unwrap_or_else(|error| {
-        tracing::warn!("反射规则出错，这次不提醒：{error}");
-        vec![]
-    });
+    }
     if !notes.is_empty() {
         inputs.push(UserInput {
             content: format!("[Myriad 规则提醒]\n{}", notes.join("\n")),
@@ -95,7 +105,7 @@ pub(crate) async fn end_turn(engine: &SharedEngine, scope: &ReflexScope) {
 }
 
 struct ReflexHooks {
-    engine: SharedEngine,
+    shared: Arc<Shared>,
     scope: ReflexScope,
     plugins: Option<HookRunner>,
     /// 工具执行前触发的提醒，跟着这次工具结果一起给 Bot。
@@ -129,10 +139,19 @@ impl HookBackend for ReflexHooks {
         ctx: &HookInvocationContext,
         cancel: &CancellationToken,
     ) -> HookOutcome {
-        let (engine, scope) = (self.engine.clone(), self.scope.clone());
         let (name, text) = (tool.to_string(), input_text(input));
+        let vetoed = vetoes(
+            &self.shared,
+            &self.scope,
+            ReflexEvent::ToolCall,
+            Some(tool),
+            &text,
+            cancel,
+        )
+        .await;
+        let (engine, scope) = (self.shared.engine.clone(), self.scope.clone());
         let mut notes = vec![];
-        match db(move || engine.reflex_guard(&scope, &name, &text)).await {
+        match db(move || engine.reflex_guard_judged(&scope, &name, &text, &vetoed)).await {
             Ok(verdict) => {
                 if let Some(reason) = verdict.blocked {
                     return HookOutcome::Block(with_notes(reason, &verdict.notes));
@@ -165,9 +184,11 @@ impl HookBackend for ReflexHooks {
         cancel: &CancellationToken,
     ) -> Option<String> {
         let mut notes = std::mem::take(&mut *self.early.lock().unwrap());
-        let (engine, scope) = (self.engine.clone(), self.scope.clone());
+        let event = ReflexEvent::ToolResult;
+        let vetoed = vetoes(&self.shared, &self.scope, event, Some(tool), output, cancel).await;
+        let (engine, scope) = (self.shared.engine.clone(), self.scope.clone());
         let (name, text) = (tool.to_string(), output.to_string());
-        match db(move || engine.reflex_sense(&scope, ReflexEvent::ToolResult, Some(&name), &text))
+        match db(move || engine.reflex_sense_judged(&scope, event, Some(&name), &text, &vetoed))
             .await
         {
             Ok(more) => notes.extend(more),
@@ -186,10 +207,12 @@ impl HookBackend for ReflexHooks {
         ctx: &HookInvocationContext,
         cancel: &CancellationToken,
     ) -> HookOutcome {
-        let (engine, scope) = (self.engine.clone(), self.scope.clone());
+        let event = ReflexEvent::ModelMessage;
+        let vetoed = vetoes(&self.shared, &self.scope, event, None, reply_text, cancel).await;
+        let (engine, scope) = (self.shared.engine.clone(), self.scope.clone());
         let text = reply_text.to_string();
         let sensed = db(move || {
-            let notes = engine.reflex_sense(&scope, ReflexEvent::ModelMessage, None, &text)?;
+            let notes = engine.reflex_sense_judged(&scope, event, None, &text, &vetoed)?;
             engine.reflex_defer(&scope, &notes)
         })
         .await;
@@ -247,6 +270,7 @@ struct ReflexInput {
     event: Option<ReflexEvent>,
     tool: Option<String>,
     pattern: Option<String>,
+    judge: Option<String>,
     op: Option<ReflexOp>,
     inputs: Option<Vec<String>>,
     inhibitors: Option<Vec<String>>,
@@ -267,7 +291,8 @@ impl Tool for ReflexTool {
     fn description(&self) -> String {
         "管你自己的反射规则：把一条靠自觉记不住的做法变成自动提醒或拦截。同一个错犯了第二次，就该建一条。\n\
          - sensor（传感器）：在某个时刻（user_message 收到的话 / model_message 你的回复 / tool_call 工具执行前的参数 / \
-         tool_result 工具结果）用正则 pattern 听，亮起时提醒你 message。听工具的可以用 tool 限定工具名，末尾 * 匹配前缀。\n\
+         tool_result 工具结果）用正则 pattern 听，亮起时提醒你 message。听工具的可以用 tool 限定工具名，末尾 * 匹配前缀。\
+         正则只能粗筛时再给 judge：命中后问便宜模型这道是非题，答否就不算亮；模型出错时按正则算。\n\
          - logic（组合）：把几条规则按 op（and 全都亮 / or 任一亮 / chain 按顺序依次亮）拼起来，满足时提醒。\n\
          - guard（拦截）：tool 指定的工具（pattern 可再限定参数）执行前，inputs 不满足就拦下，message 说明还差什么。\n\
          inputs、inhibitors（亮着时让这条不算数）填规则的 id 或名字；lifespan 是亮多久（turn / session / permanent）。\n\
@@ -289,6 +314,7 @@ impl Tool for ReflexTool {
                 "event": { "type": "string", "enum": ["user_message", "model_message", "tool_call", "tool_result"] },
                 "tool": { "type": "string", "description": "工具名，末尾 * 匹配前缀" },
                 "pattern": { "type": "string", "description": "正则（Rust regex 语法），(?i) 不分大小写" },
+                "judge": { "type": "string", "description": "只用于 sensor：正则命中后问便宜模型的是非题，比如「这段话是在要求部署到生产环境吗」" },
                 "op": { "type": "string", "enum": ["and", "or", "chain"] },
                 "inputs": { "type": "array", "items": { "type": "string" } },
                 "inhibitors": { "type": "array", "items": { "type": "string" } },
@@ -433,6 +459,9 @@ impl ReflexTool {
             if let Some(pattern) = &r.pattern {
                 what.push(format!("正则 {pattern}"));
             }
+            if let Some(judge) = &r.judge {
+                what.push(format!("复核 {judge}"));
+            }
             if !r.inputs.is_empty() {
                 let inputs: Vec<String> = r.inputs.iter().map(name).collect();
                 what.push(format!("{} {}", r.op.as_str(), inputs.join("、")));
@@ -498,6 +527,7 @@ impl ReflexTool {
         };
         let request = match existing {
             None => SaveReflexRequest {
+                judge: input.judge.clone(),
                 name: input.name.clone().unwrap_or_default(),
                 kind: input
                     .kind
@@ -522,6 +552,7 @@ impl ReflexTool {
                     Some(ids.unwrap_or_else(|| if sensor { vec![] } else { old.to_vec() }))
                 };
                 SaveReflexRequest {
+                    judge: pick(&input.judge, sensor.then_some(&old.judge)),
                     name: input.name.clone().unwrap_or_else(|| old.name.clone()),
                     kind,
                     bot_id,
@@ -651,6 +682,9 @@ fn describe_trial(rule: &Reflex, report: &TrialReport) -> String {
             .collect::<String>()
     };
     let mut out = format!("试跑：拿你在这里最近的 {} 件事重放了一遍。", report.events);
+    if rule.judge.is_some() {
+        out.push_str("试跑只看正则，没问判断模型；实际会少一些。");
+    }
     match rule.kind {
         ReflexKind::Guard => {
             out.push_str(&format!(
@@ -693,6 +727,7 @@ mod tests {
         bot.is_master = false;
         let master_rule = engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 name: "全队".into(),
                 kind: ReflexKind::Guard,
                 bot_id: None,

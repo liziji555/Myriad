@@ -30,7 +30,11 @@ tool: string | null,
 /**
  * 正则。传感器拿它匹配消息原文、工具参数或结果；拦截拿它匹配工具参数，`None` 不看参数。
  */
-pattern: string | null, op: ReflexOp, 
+pattern: string | null, 
+/**
+ * 只用于传感器：正则命中后再问轻量模型的是非题，答「否」就不算亮。`None` 只看正则；模型出错时按正则算。
+ */
+judge: string | null, op: ReflexOp, 
 /**
  * 组合与拦截的输入，只能是传感器或组合。
  */

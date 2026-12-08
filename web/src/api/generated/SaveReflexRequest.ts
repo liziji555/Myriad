@@ -10,4 +10,4 @@ import type { RoomId } from "./RoomId";
 /**
  * 新建或整条改写一条反射规则。没给的按默认：组合方式 `and`、保持到会话结束、启用。
  */
-export type SaveReflexRequest = { name: string, kind: ReflexKind, bot_id?: BotId, room_id?: RoomId, event?: ReflexEvent, tool?: string, pattern?: string, op?: ReflexOp, inputs?: Array<ReflexId>, inhibitors?: Array<ReflexId>, message?: string, lifespan?: ReflexLifespan, enabled?: boolean, };
+export type SaveReflexRequest = { name: string, kind: ReflexKind, bot_id?: BotId, room_id?: RoomId, event?: ReflexEvent, tool?: string, pattern?: string, judge?: string, op?: ReflexOp, inputs?: Array<ReflexId>, inhibitors?: Array<ReflexId>, message?: string, lifespan?: ReflexLifespan, enabled?: boolean, };

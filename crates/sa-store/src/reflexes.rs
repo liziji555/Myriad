@@ -8,7 +8,7 @@ use sa_protocol::{
 use std::collections::HashMap;
 
 const COLUMNS: &str = "id, name, kind, bot_id, room_id, event, tool, pattern, op, inputs_json, \
-                       inhibitors_json, message, lifespan, enabled, created_at, updated_at";
+                       inhibitors_json, message, lifespan, enabled, created_at, updated_at, judge";
 
 /// 永久保持的规则的状态放在这个范围里，所有会话共用。
 pub const PERMANENT_SCOPE: &str = "*";
@@ -26,7 +26,7 @@ pub fn insert(conn: &Connection, reflex: &Reflex) -> Result<()> {
     conn.execute(
         &format!(
             "INSERT INTO reflexes ({COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
         ),
         params![
             reflex.id.as_str(),
@@ -45,6 +45,7 @@ pub fn insert(conn: &Connection, reflex: &Reflex) -> Result<()> {
             reflex.enabled,
             reflex.created_at,
             reflex.updated_at,
+            reflex.judge,
         ],
     )?;
     Ok(())
@@ -55,7 +56,7 @@ pub fn update(conn: &Connection, reflex: &Reflex) -> Result<bool> {
     let changed = conn.execute(
         "UPDATE reflexes SET name = ?2, kind = ?3, bot_id = ?4, room_id = ?5, event = ?6, tool = ?7,
                 pattern = ?8, op = ?9, inputs_json = ?10, inhibitors_json = ?11, message = ?12,
-                lifespan = ?13, enabled = ?14, updated_at = ?15
+                lifespan = ?13, enabled = ?14, updated_at = ?15, judge = ?16
          WHERE id = ?1",
         params![
             reflex.id.as_str(),
@@ -73,6 +74,7 @@ pub fn update(conn: &Connection, reflex: &Reflex) -> Result<bool> {
             reflex.lifespan.as_str(),
             reflex.enabled,
             reflex.updated_at,
+            reflex.judge,
         ],
     )?;
     Ok(changed > 0)
@@ -305,6 +307,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Reflex>> {
         Err(e) => return Ok(Err(e)),
     };
     Ok(Ok(Reflex {
+        judge: row.get(16)?,
         id: ReflexId::from(id.clone()),
         name: row.get(1)?,
         kind,
@@ -331,6 +334,7 @@ mod tests {
 
     fn reflex(name: &str, lifespan: ReflexLifespan) -> Reflex {
         Reflex {
+            judge: None,
             id: ReflexId::new(),
             name: name.into(),
             kind: ReflexKind::Sensor,

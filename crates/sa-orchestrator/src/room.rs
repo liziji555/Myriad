@@ -988,7 +988,7 @@ async fn turn(
                 None
             };
             let hooks = Some(crate::reflex::hooks(
-                shared.engine.clone(),
+                shared.clone(),
                 reflex_scope.clone(),
                 plugin_hooks,
                 hook_root,
@@ -2493,7 +2493,7 @@ impl Inbox for Primed {
         };
         if let Some(scope) = &self.reflex {
             if !inputs.is_empty() {
-                crate::reflex::remind(&self.rest.shared.engine, scope, &mut inputs).await;
+                crate::reflex::remind(&self.rest.shared, scope, &mut inputs).await;
             }
         }
         inputs
