@@ -552,12 +552,17 @@ fn check_avatar_image(image: &str) -> Result<String> {
 /// 主 Bot 以前默认叫「助手」，改名后 `@助手` 也还点得到它（有 Bot 真叫「助手」时归那个 Bot）。
 pub fn find_mentions(text: &str, candidates: &[Bot]) -> Vec<BotId> {
     let mut found: Vec<BotId> = vec![];
+    let legacy_owner = candidates
+        .iter()
+        .find(|bot| bot.is_master)
+        .map(|bot| &bot.id);
     for (at, _) in text.match_indices('@') {
         let rest = text[at + 1..].to_lowercase();
         let hit = candidates
             .iter()
             .flat_map(|bot| {
-                let alias = bot.is_master.then_some((bot, LEGACY_MASTER_NAME, false));
+                let alias =
+                    (Some(&bot.id) == legacy_owner).then_some((bot, LEGACY_MASTER_NAME, false));
                 std::iter::once((bot, bot.name.as_str(), true)).chain(alias)
             })
             .filter(|(_, name, _)| rest.starts_with(&name.to_lowercase()))
@@ -785,6 +790,17 @@ mod tests {
         );
         assert!(ids("没有点名，邮箱 a@b.com，@不存在").is_empty());
         assert!(ids("Coder 你好").is_empty());
+
+        let master = |name: &str| Bot {
+            is_master: true,
+            ..bot(name)
+        };
+        let two_masters = [master("Butler"), bot("Coder"), master("Boss")];
+        let found = find_mentions("@助手 看一下", &two_masters);
+        assert_eq!(found, [BotId::from("bot_Butler".to_string())]);
+        let real = [master("Butler"), bot("助手")];
+        let found = find_mentions("@助手 看一下", &real);
+        assert_eq!(found, [BotId::from("bot_助手".to_string())]);
     }
 
     #[test]
