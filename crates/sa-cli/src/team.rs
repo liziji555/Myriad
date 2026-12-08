@@ -512,10 +512,10 @@ mod tests {
         sa(&engine, &format!("room invite {room_name} @reviewer")).unwrap();
         sa(&engine, &format!("room host {room_name} coder")).unwrap();
         let rooms = sa(&engine, "room list").unwrap();
-        assert!(rooms.contains("助手、Coder（入口）、Reviewer"), "{rooms}");
+        assert!(rooms.contains("Butler、Coder（入口）、Reviewer"), "{rooms}");
 
         let out = sa(&engine, &format!("room kick {room_name} Coder")).unwrap();
-        assert!(out.contains("现在入口 Bot 换成了 助手"), "{out}");
+        assert!(out.contains("现在入口 Bot 换成了 Butler"), "{out}");
 
         let out = sa(&engine, "bot set Reviewer --name Critic --disable").unwrap();
         assert!(out.contains("已更新 Critic（strong，已停用）"), "{out}");
@@ -533,12 +533,12 @@ mod tests {
     fn mistakes_are_explained() {
         let engine = engine();
         let error = |line: &str| format!("{:#}", sa(&engine, line).unwrap_err());
-        assert!(error("bot set 助手").contains("没有要改的内容"));
-        assert!(error("bot rm Nobody").contains("现有的 Bot：助手"));
+        assert!(error("bot set Butler").contains("没有要改的内容"));
+        assert!(error("bot rm Nobody").contains("现有的 Bot：Butler"));
         assert!(error("bot add X --tier huge").contains("档位只能是"));
         assert!(error("bot add X --room 不存在").contains("没有叫「不存在」的房间"));
         // 房间名写错时不会留下一个建了一半的 Bot。
         assert_eq!(engine.list_bots().unwrap().len(), 1);
-        assert!(error("bot set 助手 --enable --disable").contains("cannot be used with"));
+        assert!(error("bot set Butler --enable --disable").contains("cannot be used with"));
     }
 }

@@ -42,7 +42,7 @@ const PRESETS: readonly {
     role: "架构与服务",
     persona: "负责服务端架构、API 设计、并发安全与单元测试，修改后主动运行验证。",
     tier: "strong",
-    shape: "hexagon",
+    shape: "hex",
     color: "blue",
   },
   {
@@ -50,7 +50,7 @@ const PRESETS: readonly {
     role: "质量把关",
     persona: "负责审查代码改动、边界条件、安全隐患与性能问题，给出直接可落地的改进建议。",
     tier: "mid",
-    shape: "gear",
+    shape: "hex",
     color: "green",
   },
   {
@@ -58,8 +58,8 @@ const PRESETS: readonly {
     role: "情报检索",
     persona: "负责快速检索代码库与公开资料，提炼结构化结论与来源，不凭印象猜测。",
     tier: "mid",
-    shape: "drop",
-    color: "teal",
+    shape: "teardrop",
+    color: "cyan",
   },
 ];
 

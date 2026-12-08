@@ -1,9 +1,0 @@
-Grok Bot Characters
-https://github.com/ThePeeps191/grok-bot-characters
-Copyright (c) 2026 Danny Wang
-Licensed under the MIT License (see LICENSE in this directory).
-
-Local change: wrapped the UMD export in `grokbot.js` as a standard ES module
-(`export { GrokBot }; export default GrokBot;`) and added `grokbot.d.ts` for
-TypeScript integration with Vite. All SDF shapes, spring physics, and rendering
-logic remain unchanged from upstream.

@@ -19,7 +19,7 @@ const FRONT_EYES: Partial<Record<MascotState, readonly [string, string]>> = {
 };
 
 /**
- * 主控的太极形象：平时是转向右上的太极球（阴鱼包住右眼），
+ * 主 Bot 的太极形象：平时是转向右上的太极球（阴鱼包住右眼），
  * 完成、出错、休眠时转回正面的标准太极并换表情。
  */
 export function TaijiMascot({

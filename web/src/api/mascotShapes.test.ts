@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  grokStateFromMascotState,
   MASCOT_COLORS,
   MASCOT_SHAPES,
   mascotStateFromPresence,
@@ -32,10 +31,10 @@ function fakeBot(overrides: Partial<Bot> = {}): Bot {
 }
 
 describe("mascotShapes", () => {
-  it("resolves master defaults to circle + black and sub-bots deterministically", () => {
+  it("resolves master defaults to blob + black and sub-bots deterministically", () => {
     const masterShape = resolveMascotShape("b-master", "", true);
     const masterColor = resolveMascotColor("b-master", "", true);
-    expect(masterShape.id).toBe("circle");
+    expect(masterShape.id).toBe("blob");
     expect(masterColor.id).toBe("black");
 
     const subColor1 = resolveMascotColor("b-sub-1", "", false);
@@ -43,26 +42,14 @@ describe("mascotShapes", () => {
     expect(subColor1.id).toBe(subColor2.id);
     expect(subColor1.id).not.toBe("black");
 
-    // 兼容历史版本保存的造型与颜色名称
-    expect(resolveMascotShape("b-sub-1", "blob", false).id).toBe("circle");
-    expect(resolveMascotShape("b-sub-1", "hex", false).id).toBe("hexagon");
-    expect(resolveMascotShape("b-sub-1", "teardrop", false).id).toBe("drop");
     expect(resolveMascotShape("b-sub-1", "cat", false).id).toBe("cloud");
-    expect(resolveMascotColor("b-sub-1", "cyan", false).id).toBe("teal");
+    expect(resolveMascotShape("b-sub-1", "circle", false).id).toBe("blob");
+    expect(resolveMascotShape("b-sub-1", "gear", false).id).toBe("hex");
+    expect(resolveMascotColor("b-sub-1", "teal", false).id).toBe("cyan");
+    expect(resolveMascotColor("b-sub-1", "pink", false).id).toBe("magenta");
     expect(resolveMascotColor("b-sub-1", "aurora", false).id).toBe("blue");
-
-    // 原版 Grok Bot 13 造型 × 11 配色
-    expect(MASCOT_SHAPES.length).toBe(13);
+    expect(MASCOT_SHAPES.length).toBe(8);
     expect(MASCOT_COLORS.length).toBe(11);
-
-    expect(grokStateFromMascotState("idle")).toBe("idle");
-    expect(grokStateFromMascotState("thinking")).toBe("typing");
-    expect(grokStateFromMascotState("working")).toBe("working");
-    expect(grokStateFromMascotState("searching")).toBe("working");
-    expect(grokStateFromMascotState("waiting")).toBe("alert");
-    expect(grokStateFromMascotState("done")).toBe("done");
-    expect(grokStateFromMascotState("error")).toBe("sad");
-    expect(grokStateFromMascotState("sleeping")).toBe("sleeping");
   });
 
   it("maps tool names and presence states into granular mascot animations", () => {

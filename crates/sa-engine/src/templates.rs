@@ -126,12 +126,56 @@ impl Engine {
         })
     }
 
+    /// 旧模板里主 Bot 叫「助手」：这里已经没有叫「助手」的 Bot、主 Bot 改了名时，
+    /// 模板里的「助手」指的就是现在的主 Bot。
+    fn legacy_master_renamed(&self, team: &TeamTemplate) -> Result<Option<TeamTemplate>> {
+        let legacy = crate::team::LEGACY_MASTER_NAME;
+        let mentions_legacy = team.bots.iter().any(|bot| same(&bot.name, legacy))
+            || team.room.as_ref().is_some_and(|room| {
+                room.members.iter().any(|m| same(m, legacy))
+                    || room.host.as_deref().is_some_and(|h| same(h, legacy))
+            });
+        if !mentions_legacy {
+            return Ok(None);
+        }
+        let bots = self.list_bots()?;
+        if bots.iter().any(|bot| same(&bot.name, legacy)) {
+            return Ok(None);
+        }
+        let Some(master) = bots.iter().find(|bot| bot.is_master) else {
+            return Ok(None);
+        };
+        if team.bots.iter().any(|bot| same(&bot.name, &master.name)) {
+            return Ok(None);
+        }
+        let rename = |name: &str| {
+            if same(name, legacy) {
+                master.name.clone()
+            } else {
+                name.to_string()
+            }
+        };
+        let mut team = team.clone();
+        for bot in &mut team.bots {
+            bot.name = rename(&bot.name);
+        }
+        if let Some(room) = &mut team.room {
+            for member in &mut room.members {
+                *member = rename(member);
+            }
+            room.host = room.host.as_deref().map(rename);
+        }
+        Ok(Some(team))
+    }
+
     /// 导入一份模板。模板里带了房间就新建一个房间，把成员拉进去。
     ///
     /// 已经有同名的 Bot：默认跳过；`update_existing` 为真时照模板改它的档位、分工、是否启用
     /// （换一台机器时，全新数据目录里自带的「助手」就靠这个换成原来那个）。
     pub fn import_team(&self, team: &TeamTemplate, update_existing: bool) -> Result<ImportReport> {
         let invalid = |text: String| Err(EngineError::Invalid(text));
+        let renamed = self.legacy_master_renamed(team)?;
+        let team = renamed.as_ref().unwrap_or(team);
         if team.version != TEMPLATE_VERSION {
             return invalid(format!(
                 "模板的版本是 {}，这个程序只认版本 {TEMPLATE_VERSION}",
@@ -591,13 +635,13 @@ mod tests {
                 members: vec!["助手".into(), "Coder".into()],
             }),
         };
-        // 全新的数据目录里自带一个「助手」。不说要改，它原样留着。
+        // 全新的数据目录里自带一个主 Bot「Butler」，旧模板里的「助手」就是它。不说要改，它原样留着。
         let engine = engine();
         engine.ensure_defaults().unwrap();
         let stock = engine.list_bots().unwrap().remove(0);
         let report = engine.import_team(&team, false).unwrap();
         assert!(report.updated.is_empty());
-        assert_eq!(report.skipped, ["助手"]);
+        assert_eq!(report.skipped, ["Butler"]);
         assert_eq!(engine.get_bot(&stock.id).unwrap(), stock);
 
         // 说了要改：照模板改它的档位和分工，名字和 ID 不变；一样的那个算跳过。
@@ -622,7 +666,7 @@ mod tests {
         // 再来一次：都和模板一样了，没有可改的。
         let again = engine.import_team(&team, true).unwrap();
         assert!(again.updated.is_empty());
-        assert_eq!(again.skipped, ["助手", "Coder"]);
+        assert_eq!(again.skipped, ["Butler", "Coder"]);
 
         // 要改的那个人设不合规矩：什么都不改、什么都不建。
         let bad = TeamTemplate {

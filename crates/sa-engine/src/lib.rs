@@ -136,7 +136,7 @@ impl Engine {
             }
             let bot = Bot {
                 id: BotId::new(),
-                name: "助手".into(),
+                name: team::DEFAULT_MASTER_NAME.into(),
                 kind: BotKind::Assistant,
                 tier: ModelTier::Mid,
                 persona: String::new(),

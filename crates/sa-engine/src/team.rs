@@ -440,6 +440,11 @@ impl Engine {
     }
 }
 
+/// 全新数据目录里主 Bot 的默认名字。
+pub const DEFAULT_MASTER_NAME: &str = "Butler";
+/// 主 Bot 以前的默认名字：旧的 `@助手` 和旧模板里的「助手」都还认它。
+pub const LEGACY_MASTER_NAME: &str = "助手";
+
 enum RoomChange {
     Keep,
     Add(BotId),
@@ -543,14 +548,21 @@ fn check_avatar_image(image: &str) -> Result<String> {
 ///
 /// 名字不分大小写；几个名字都对得上时取最长的（有「审查」和「审查员」时，`@审查员` 是后者）。
 /// 中文里名字后面常常直接跟着别的字，所以不要求名字后面有空格。
+///
+/// 主 Bot 以前默认叫「助手」，改名后 `@助手` 也还点得到它（有 Bot 真叫「助手」时归那个 Bot）。
 pub fn find_mentions(text: &str, candidates: &[Bot]) -> Vec<BotId> {
     let mut found: Vec<BotId> = vec![];
     for (at, _) in text.match_indices('@') {
         let rest = text[at + 1..].to_lowercase();
         let hit = candidates
             .iter()
-            .filter(|bot| rest.starts_with(&bot.name.to_lowercase()))
-            .max_by_key(|bot| bot.name.chars().count());
+            .flat_map(|bot| {
+                let alias = bot.is_master.then_some((bot, LEGACY_MASTER_NAME, false));
+                std::iter::once((bot, bot.name.as_str(), true)).chain(alias)
+            })
+            .filter(|(_, name, _)| rest.starts_with(&name.to_lowercase()))
+            .max_by_key(|(_, name, real)| (name.chars().count(), *real))
+            .map(|(bot, _, _)| bot);
         if let Some(bot) = hit {
             if !found.contains(&bot.id) {
                 found.push(bot.id.clone());
@@ -619,7 +631,7 @@ mod tests {
             "a@b",
             &"长".repeat(MAX_BOT_NAME_CHARS + 1),
             "coder",
-            "助手",
+            "butler",
         ] {
             let error = engine.create_bot(bad, ModelTier::Mid, "").unwrap_err();
             assert!(matches!(error, EngineError::Invalid(_)), "{bad}: {error}");
@@ -638,7 +650,7 @@ mod tests {
             engine.update_bot(&coder.id, patch("CODER")).unwrap().name,
             "CODER"
         );
-        assert!(engine.update_bot(&coder.id, patch("助手")).is_err());
+        assert!(engine.update_bot(&coder.id, patch("Butler")).is_err());
         let updated = engine
             .update_bot(
                 &coder.id,

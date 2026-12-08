@@ -275,7 +275,7 @@ async fn hello_gets_a_streamed_reply_from_the_host_bot() {
     assert!(last_rev > 1);
 
     let request = &rig.provider.requests()[0];
-    assert!(request.messages[0].content.contains("助手"));
+    assert!(request.messages[0].content.contains("Butler"));
     assert!(!request.messages[0].content.contains("{workspace}"));
     assert_eq!(request.messages[1].content, "你好");
     assert!(request.session_id.as_deref().unwrap().starts_with("ses_"));
@@ -1151,7 +1151,7 @@ struct Team {
     reviewer: BotId,
 }
 
-/// 一个房间，三个 Bot：助手（入口）、Coder、Reviewer。同一个目录再开一次就是重启。
+/// 一个房间，三个 Bot：Butler（入口）、Coder、Reviewer。同一个目录再开一次就是重启。
 fn team(dir: &Path, router: Vec<MockReply>, bots: Vec<MockReply>) -> Team {
     team_with(dir, router, bots, 3)
 }
@@ -1283,7 +1283,7 @@ async fn a_mention_goes_straight_to_that_bot() {
         "{system}"
     );
     assert!(
-        system.contains("- Reviewer：审查代码") && system.contains("- 助手："),
+        system.contains("- Reviewer：审查代码") && system.contains("- Butler："),
         "{system}"
     );
     assert!(!system.contains("- Coder："), "成员列表里不该有它自己");
@@ -1822,7 +1822,7 @@ async fn a_queued_event_another_bot_read_past_is_answered_after_restart() {
     }
 
     let t = team_with(dir.path(), vec![], vec![], 1);
-    let host = t.script("助手", vec![MockReply::text("看到 issue 了")]);
+    let host = t.script("Butler", vec![MockReply::text("看到 issue 了")]);
     assert_eq!(t.rig.orchestrator.resume_rooms().unwrap(), 1);
     t.rig
         .until("入口 Bot 答了", |m| {
@@ -1912,7 +1912,7 @@ async fn stopped_event_is_not_answered_after_restart(settle: bool) {
     }
 
     let t = team_with(dir.path(), vec![], vec![], 1);
-    let host = t.script("助手", vec![MockReply::text("看到 issue 了")]);
+    let host = t.script("Butler", vec![MockReply::text("看到 issue 了")]);
     t.rig.orchestrator.resume_rooms().unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(host.requests().is_empty());
@@ -1928,7 +1928,7 @@ async fn a_mentioned_bot_still_queued_answers_after_restart_when_another_was_sto
         t.script("Coder", vec![shell("c1", "echo coder")]);
         t.rig.say("@Coder 跑一条命令").await;
         t.rig.waiting_approvals(1).await;
-        t.rig.say("@Reviewer @助手 看看").await;
+        t.rig.say("@Reviewer @Butler 看看").await;
         for _ in 0..500 {
             if t.rig.orchestrator.stop_bot(&t.rig.room, &t.reviewer) {
                 break;
@@ -1940,7 +1940,7 @@ async fn a_mentioned_bot_still_queued_answers_after_restart_when_another_was_sto
     }
 
     let t = team_with(dir.path(), vec![], vec![], 1);
-    let host = t.script("助手", vec![MockReply::text("看过了")]);
+    let host = t.script("Butler", vec![MockReply::text("看过了")]);
     let reviewer = t.script("Reviewer", vec![MockReply::text("我也看过了")]);
     assert_eq!(t.rig.orchestrator.resume_rooms().unwrap(), 1);
     t.rig
@@ -1964,7 +1964,7 @@ async fn a_mention_superseded_before_shutdown_is_not_answered_after_restart() {
         t.script("Coder", vec![shell("c1", "echo coder")]);
         t.rig.say("@Coder 跑一条命令").await;
         t.rig.waiting_approvals(1).await;
-        t.rig.say("@Reviewer @助手 看看").await;
+        t.rig.say("@Reviewer @Butler 看看").await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         t.rig.say("@Reviewer 换个事").await;
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1974,7 +1974,7 @@ async fn a_mention_superseded_before_shutdown_is_not_answered_after_restart() {
     }
 
     let t = team_with(dir.path(), vec![], vec![], 1);
-    let host = t.script("助手", vec![MockReply::text("看过了")]);
+    let host = t.script("Butler", vec![MockReply::text("看过了")]);
     let reviewer = t.script("Reviewer", vec![MockReply::text("我也看过了")]);
     t.rig.orchestrator.resume_rooms().unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2009,7 +2009,7 @@ async fn an_unfinished_routine_is_left_to_the_scheduler_after_restart() {
 
     tokio::time::sleep(Duration::from_millis(5)).await;
     let t = team(dir.path(), vec![], vec![]);
-    let host = t.script("助手", vec![MockReply::text("在")]);
+    let host = t.script("Butler", vec![MockReply::text("在")]);
     let coder = t.script("Coder", vec![MockReply::text("你好")]);
     t.rig.say("@Coder 你好").await;
     t.rig
@@ -2022,7 +2022,7 @@ async fn an_unfinished_routine_is_left_to_the_scheduler_after_restart() {
     assert_eq!(coder.requests().len(), 1);
     assert!(host.requests().is_empty());
     // 叫到负责它的 Bot 时，它也看不到那条旧的。
-    t.rig.say("@助手 在吗").await;
+    t.rig.say("@Butler 在吗").await;
     t.rig
         .until("入口 Bot 答了", |m| {
             m.content == "在" && m.state == MessageState::Complete
@@ -2231,11 +2231,11 @@ async fn one_human_message_gets_at_most_six_bot_turns() {
         MockReply::text("分下去了"),
         fan("k2", "E", "F"),
         MockReply::text("我也分下去了"),
-        fan("k3", "助手", "E"),
+        fan("k3", "Butler", "E"),
         MockReply::text("D 说完"),
         MockReply::text("E 说完"),
         MockReply::text("F 说完"),
-        MockReply::text("助手说完"),
+        MockReply::text("Butler说完"),
         MockReply::text("不会用到"),
     ];
     // 一次只让一个 Bot 说，次序固定，只看总次数。
@@ -2243,7 +2243,7 @@ async fn one_human_message_gets_at_most_six_bot_turns() {
     t.rig.say("@Coder 把活分一下").await;
     t.rig.until_idle().await;
 
-    // Coder、Reviewer、D 说过、E、F 排着是 5 次；D 找助手是第 6 次，再找 E 时没有名额了。
+    // Coder、Reviewer、D 说过、E、F 排着是 5 次；D 找Butler是第 6 次，再找 E 时没有名额了。
     let spoken: Vec<_> = t
         .rig
         .messages()
@@ -2286,7 +2286,7 @@ async fn the_watchdog_stops_bots_that_keep_saying_the_same_thing() {
         vec![
             ask("a1", "Reviewer", "你来看看"),
             MockReply::text("收到，我转给别人。"),
-            ask("a2", "助手", "登录页的事交给你"),
+            ask("a2", "Butler", "登录页的事交给你"),
             MockReply::text("收到，我转给别人。"),
             ask("a3", "Coder", "还是得你来改"),
             MockReply::text("收到， 我转给别人。"),
@@ -2396,7 +2396,7 @@ async fn in_parallel_mode_every_bot_answers_an_unaddressed_message() {
     let dir = tempfile::tempdir().unwrap();
     let t = team(dir.path(), vec![], vec![]);
     t.discuss(sa_protocol::Discussion::Parallel, 2);
-    t.script("助手", vec![MockReply::text("助手的看法")]);
+    t.script("Butler", vec![MockReply::text("Butler的看法")]);
     t.script(
         "Coder",
         vec![MockReply::text("Coder 的看法"), MockReply::text("只有我")],
@@ -2406,7 +2406,7 @@ async fn in_parallel_mode_every_bot_answers_an_unaddressed_message() {
     let all = t.rig.settled(4).await;
     let mut said: Vec<&str> = all[1..].iter().map(|m| m.content.as_str()).collect();
     said.sort();
-    assert_eq!(said, ["Coder 的看法", "Reviewer 的看法", "助手的看法"]);
+    assert_eq!(said, ["Butler的看法", "Coder 的看法", "Reviewer 的看法"]);
     assert!(t.router.requests().is_empty());
 
     t.rig.say("@Coder 你再说说").await;
@@ -2423,8 +2423,8 @@ async fn in_rounds_mode_bots_speak_one_after_another_for_each_round() {
     let t = team(dir.path(), vec![], vec![]);
     t.discuss(sa_protocol::Discussion::Rounds, 2);
     t.script(
-        "助手",
-        vec![MockReply::text("助手一"), MockReply::text("助手二")],
+        "Butler",
+        vec![MockReply::text("Butler一"), MockReply::text("Butler二")],
     );
     t.script(
         "Coder",
@@ -2443,10 +2443,10 @@ async fn in_rounds_mode_bots_speak_one_after_another_for_each_round() {
     assert_eq!(
         said,
         [
-            "助手一",
+            "Butler一",
             "Coder 一",
             "Reviewer 一",
-            "助手二",
+            "Butler二",
             "Coder 二",
             "Reviewer 二"
         ]
@@ -2464,7 +2464,7 @@ async fn in_blind_mode_bots_do_not_see_each_others_answers_until_the_next_messag
     let dir = tempfile::tempdir().unwrap();
     let t = team_with(dir.path(), vec![], vec![], 1);
     t.discuss(sa_protocol::Discussion::Blind, 2);
-    t.script("助手", vec![MockReply::text("助手打 7 分")]);
+    t.script("Butler", vec![MockReply::text("Butler打 7 分")]);
     t.script("Coder", vec![MockReply::text("Coder 打 8 分")]);
     let reviewer = t.script(
         "Reviewer",
@@ -2504,16 +2504,16 @@ async fn in_blind_mode_a_handoff_is_seen_but_the_answers_stay_hidden() {
     let t = team_with(dir.path(), vec![], vec![], 1);
     t.discuss(sa_protocol::Discussion::Blind, 2);
     let host = t.script(
-        "助手",
+        "Butler",
         vec![
-            MockReply::text("助手打 7 分"),
+            MockReply::text("Butler打 7 分"),
             MockReply::text("看到了交接"),
         ],
     );
     let coder = t.script(
         "Coder",
         vec![
-            ask("c1", "助手", "请再看一眼性能"),
+            ask("c1", "Butler", "请再看一眼性能"),
             MockReply::text("Coder 打 8 分"),
         ],
     );
@@ -2522,7 +2522,7 @@ async fn in_blind_mode_a_handoff_is_seen_but_the_answers_stay_hidden() {
     t.rig.settled(5).await;
     t.rig.until_idle().await;
 
-    // 轮到 Coder 时助手已经答完了：它看不到。
+    // 轮到 Coder 时Butler已经答完了：它看不到。
     let coder_heard: Vec<String> = coder.requests()[0]
         .messages
         .iter()
@@ -2532,7 +2532,7 @@ async fn in_blind_mode_a_handoff_is_seen_but_the_answers_stay_hidden() {
         coder_heard.iter().all(|m| !m.contains("打 7 分")),
         "{coder_heard:#?}"
     );
-    // 助手已经评过了，被 Coder 找回来：看得到这句交接，看不到别人的分数。
+    // Butler已经评过了，被 Coder 找回来：看得到这句交接，看不到别人的分数。
     let requests = host.requests();
     assert_eq!(requests.len(), 2);
     let heard: Vec<&str> = requests[1]
@@ -2584,7 +2584,7 @@ async fn the_lead_hands_out_work_and_is_woken_once_every_member_has_reported() {
     let t = team(dir.path(), vec![], vec![]);
     t.discuss(sa_protocol::Discussion::Lead, 2);
     let host = t.script(
-        "助手",
+        "Butler",
         vec![
             asks(&[
                 ("h1", "Coder", "写登录页"),
@@ -2649,7 +2649,7 @@ async fn the_lead_waits_for_work_a_member_passed_on() {
     let t = team(dir.path(), vec![], vec![]);
     t.discuss(sa_protocol::Discussion::Lead, 2);
     let host = t.script(
-        "助手",
+        "Butler",
         vec![
             ask("h1", "Coder", "写登录页"),
             MockReply::text("派给 Coder 了"),
@@ -2685,7 +2685,7 @@ async fn the_lead_hears_back_when_a_member_fails() {
     let t = team(dir.path(), vec![], vec![]);
     t.discuss(sa_protocol::Discussion::Lead, 2);
     let host = t.script(
-        "助手",
+        "Butler",
         vec![
             ask("h1", "Coder", "写登录页"),
             MockReply::text("派给 Coder 了"),
@@ -2713,14 +2713,14 @@ async fn without_a_lead_a_handoff_answer_does_not_wake_the_asker() {
     let dir = tempfile::tempdir().unwrap();
     let t = team(dir.path(), vec![], vec![]);
     let host = t.script(
-        "助手",
+        "Butler",
         vec![
             ask("h1", "Coder", "写登录页"),
             MockReply::text("交给 Coder"),
         ],
     );
     t.script("Coder", vec![MockReply::text("写好了")]);
-    let question = t.rig.say("@助手 做一个登录页").await;
+    let question = t.rig.say("@Butler 做一个登录页").await;
     let all = t.rig.settled(4).await;
     t.rig.until_idle().await;
     assert_eq!(said(&all, "交给 Coder").reply_to, vec![question.id.clone()]);
