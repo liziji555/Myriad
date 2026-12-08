@@ -320,12 +320,18 @@ impl Tool for MemoryReadTool {
         let input: ReadInput = parse_input(input)?;
         let store = self.store.clone();
         let bot_id = self.bot_id.clone();
+        let max = self.max_result_chars();
         blocking(move || {
             let (path, rel) = store.resolve_key(&input.scope, &bot_id, &input.key)?;
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     let more = store.note_read(&input.scope, &bot_id, &rel, now_ms());
-                    Ok(format!("[{}/{rel}]\n{text}{more}", input.scope))
+                    let note = format!("[{}/{rel}]\n{text}", input.scope);
+                    // 推荐放不下就不附，免得超长截断时切掉记忆正文。
+                    if note.chars().count() + more.chars().count() > max {
+                        return Ok(note);
+                    }
+                    Ok(format!("{note}{more}"))
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ToolError(format!(
                     "记忆文件 [{}/{rel}] 还不存在。可以先用 memory_list 查看已有记忆。",
@@ -562,5 +568,13 @@ mod tests {
         assert!(text.contains("key=\"b.md\"：一起读过 2 次"), "{text}");
         assert_eq!(store.links().len(), 1);
         assert!(store.links()[0].recommended);
+
+        let long = "x".repeat(reader.max_result_chars() - 20);
+        std::fs::write(dir.path().join("memory/shared/a.md"), &long).unwrap();
+        let text = reader
+            .call(json!({"key": "a", "scope": "shared"}), &ctx)
+            .await
+            .unwrap();
+        assert!(text.ends_with(&long), "推荐挤掉了正文");
     }
 }
