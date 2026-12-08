@@ -142,7 +142,10 @@ impl Engine {
         if bots.iter().any(|bot| same(&bot.name, legacy)) {
             return Ok(None);
         }
-        let Some(master) = bots.iter().find(|bot| bot.is_master) else {
+        let Some(master) = bots
+            .iter()
+            .find(|bot| bot.is_master && same(&bot.name, crate::team::DEFAULT_MASTER_NAME))
+        else {
             return Ok(None);
         };
         if team.bots.iter().any(|bot| same(&bot.name, &master.name)) {
