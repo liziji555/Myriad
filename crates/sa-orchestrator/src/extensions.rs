@@ -45,9 +45,9 @@ impl Shared {
         if dirs.is_empty() {
             return none;
         }
-        // 主 Bot 以前默认叫「助手」，写给「助手」的技能改名后照样给它。
+        // 主 Bot 以前默认叫「助手」，从「助手」改成默认名 Butler 后，写给「助手」的技能照样给它。
         let legacy = sa_engine::LEGACY_MASTER_NAME;
-        let aliases: Vec<String> = (bot.is_master && bot.name != legacy)
+        let aliases: Vec<String> = (bot.is_master && bot.name == sa_engine::DEFAULT_MASTER_NAME)
             .then(|| legacy.to_string())
             .into_iter()
             .collect();
