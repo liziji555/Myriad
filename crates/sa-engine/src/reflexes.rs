@@ -463,7 +463,8 @@ fn promote_ready(tx: &Transaction<'_>, scope: &ReflexScope) -> Result<Vec<Reflex
         }
         let hits = store::hits_since(tx, &reflex.id, reflex.updated_at)?;
         let count = |outcome: &str| hits.get(outcome).copied().unwrap_or(0);
-        if count("shadow") < PROMOTE_AFTER || count("misfire") > 0 {
+        // 用户说拦错了（override）和 Bot 标误拦一样，观察期里有过就不转正。
+        if count("shadow") < PROMOTE_AFTER || count("misfire") > 0 || count("override") > 0 {
             continue;
         }
         reflex.mode = ReflexMode::Enforce;
@@ -1450,6 +1451,28 @@ mod tests {
             engine.reflex_misfire(None, &scope, &sensor.id),
             Err(EngineError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_user_override_keeps_a_watching_guard_from_enforcing() {
+        let (engine, scope) = setup();
+        let guard = engine
+            .create_reflex(SaveReflexRequest {
+                tool: Some("shell".into()),
+                mode: None,
+                ..request("别跑", ReflexKind::Guard)
+            })
+            .unwrap();
+        for _ in 0..PROMOTE_AFTER {
+            engine.reflex_guard(&scope, "shell", "ls").unwrap();
+        }
+        engine.reflex_override(&guard.id).unwrap();
+        let next = engine.reflex_guard(&scope, "shell", "ls").unwrap();
+        assert!(next.blocked.is_none(), "{next:?}");
+        assert_eq!(
+            engine.get_reflex(&guard.id).unwrap().unwrap().mode,
+            ReflexMode::Observe
+        );
     }
 
     #[test]
