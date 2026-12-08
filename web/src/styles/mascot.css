@@ -520,7 +520,7 @@
 
 .sa-shape-grid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
   margin-bottom: 14px;
 }
@@ -590,4 +590,29 @@
   background: var(--sa-surface-2, rgba(15, 23, 42, 0.02));
   text-align: center;
   margin-bottom: 14px;
+}
+
+/* DS Bot 立体角色：静止时是 SVG，动起来由 3D 画布接手 */
+.sa-dsmark {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  line-height: 0;
+}
+.sa-dsmark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.sa-dsmark .bt-mark-live {
+  position: absolute;
+  pointer-events: none;
+}
+.sa-dsmark[data-live3d] > svg {
+  visibility: hidden;
+}
+.sa-dsmark[data-poke] {
+  cursor: pointer;
 }

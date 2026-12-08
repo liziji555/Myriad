@@ -165,7 +165,7 @@ export function AvatarStudioModal({
               gaze
               interactive
             />
-            <span className="sa-studio-hint">把鼠标放上来试试</span>
+            <span className="sa-studio-hint">鼠标放上来摸摸头，点一下戳一戳</span>
           </div>
           <div className="sa-studio-states" aria-label="预览角色状态动效">
             {PREVIEW_STATES.map((item) => (

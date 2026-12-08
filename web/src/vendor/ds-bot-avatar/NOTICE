@@ -1,0 +1,7 @@
+DS Bot avatar engine
+Copyright DS Bot contributors
+Source: https://github.com/Fei-Craft/DS-Bot (ds-bot/src/client, commit 75ad7f7bd45573c1ed2c9b58dcd41f790c9eb104)
+Licensed under the Apache License, Version 2.0 (see LICENSE in this directory).
+
+Copied unchanged: characters.js, inks.js, effects.js, lru.js, motion-rest.js, avatar/*.js.
+Added for Myriad: characters.d.ts, avatar/live.d.ts (TypeScript declarations).

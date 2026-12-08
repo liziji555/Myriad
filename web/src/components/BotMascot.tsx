@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   mascotStateFromPresence,
   mascotTimingFor,
@@ -8,6 +8,7 @@ import {
 } from "../api/mascotShapes";
 import type { PresenceState } from "../api/presence";
 import type { Bot } from "../api/types";
+import { DsMark } from "./DsMark";
 import { TaijiMascot } from "./TaijiMascot";
 import "../styles/mascot.css";
 
@@ -51,7 +52,6 @@ export function BotMascot({
 }: BotMascotProps) {
   const rootRef = useRef<HTMLSpanElement>(null);
   const [hovered, setHovered] = useState(false);
-  const cutId = `sa-cut-${useId().replace(/:/g, "")}`;
   const detectDark = () => {
     if (typeof document === "undefined") return false;
     const t = document.documentElement.dataset.theme;
@@ -83,18 +83,12 @@ export function BotMascot({
 
   const tracking = (gaze ?? size >= 22) && canonicalState !== "sleeping" && !image;
   useEffect(() => {
-    if (!tracking) return;
+    if (!tracking || !isMaster || image) return;
     return followPointer(rootRef);
-  }, [tracking]);
+  }, [tracking, isMaster, image]);
 
   const happy = interactive && hovered && canonicalState !== "sleeping";
 
-  const stops = isDark && colorDef.darkStops ? colorDef.darkStops : colorDef.stops;
-  const eyeFill = isDark ? colorDef.eyeDark : colorDef.eyeLight;
-  const eyeY = 104 + (shapeDef.eyeOffsetY ?? 0);
-  const eyeScale = shapeDef.eyeScale ?? 1;
-  const eyeFrame = `translate(${shapeDef.eyeOffsetX ?? 0} 0) translate(112 ${eyeY}) scale(${eyeScale}) translate(-112 ${-eyeY})`;
-  const parts = shapeDef.path ? [{ d: shapeDef.path }, ...(shapeDef.parts ?? [])] : (shapeDef.parts ?? []);
 
   const style: CSSProperties = {
     "--sa-mascot-size": `${size}px`,
@@ -125,12 +119,12 @@ export function BotMascot({
       className={className ? `sa-mascot ${className}` : "sa-mascot"}
       style={style}
       data-state={canonicalState}
-      data-motion={shapeDef.motion}
       data-shape={isMaster && !image ? "taiji" : shapeDef.id}
       data-color={colorDef.id}
       data-happy={happy ? "true" : undefined}
       onPointerEnter={interactive ? () => setHovered(true) : undefined}
       onPointerLeave={interactive ? () => setHovered(false) : undefined}
+      onClick={interactive && (isMaster || image) ? () => hop(rootRef.current) : undefined}
       aria-hidden="true"
     >
       {image ? (
@@ -142,121 +136,16 @@ export function BotMascot({
           small={size < 40}
         />
       ) : (
-        <svg
-          className="sa-mascot-svg"
-          viewBox="-18 -18 260 260"
-          role="presentation"
-          focusable="false"
-        >
-          {shapeDef.cuts && (
-            <mask id={cutId} maskUnits="userSpaceOnUse" x="-18" y="-18" width="260" height="260">
-              <rect x="-18" y="-18" width="260" height="260" fill="#fff" />
-              {shapeDef.cuts.map((d) => (
-                <path key={d} d={d} fill="#000" />
-              ))}
-            </mask>
-          )}
-          <g className="sa-mascot-body">
-            <g mask={shapeDef.cuts ? `url(#${cutId})` : undefined} fill={stops[1]}>
-              {parts.map((part) =>
-                part.round ? (
-                  <path
-                    key={part.d}
-                    d={part.d}
-                    stroke={stops[1]}
-                    strokeWidth={part.round}
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                  />
-                ) : (
-                  <path key={part.d} d={part.d} />
-                ),
-              )}
-            </g>
-
-            {/* 完成态星光微粒 */}
-            <g className="sa-mascot-sparkles" fill={stops[0]}>
-              <circle cx="34" cy="24" r="6" />
-              <circle cx="196" cy="30" r="5" />
-              <circle cx="186" cy="12" r="3.5" />
-            </g>
-
-            {/* 眼睛与表情层 */}
-            <g transform={eyeFrame}>
-            <g className="sa-mascot-gaze">
-              <g className="sa-mascot-eyes">
-                {/* 常规活力双眸（带斜角灵动感） */}
-                <rect
-                  className="sa-mascot-eye sa-mascot-eye--left"
-                  x={78}
-                  y={eyeY - 19}
-                  width={18}
-                  height={38}
-                  rx={9}
-                  fill={eyeFill}
-                />
-                <rect
-                  className="sa-mascot-eye sa-mascot-eye--right"
-                  x={128}
-                  y={eyeY - 16}
-                  width={18}
-                  height={32}
-                  rx={9}
-                  fill={eyeFill}
-                />
-
-                {/* 开心/抚摸/完成态 ^ ^ 弯月笑眼 */}
-                <g
-                  className="sa-mascot-eye-happy"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d={`M 73 ${eyeY + 5} Q 87 ${eyeY - 14} 101 ${eyeY + 5}`} />
-                  <path d={`M 123 ${eyeY + 5} Q 137 ${eyeY - 14} 151 ${eyeY + 5}`} />
-                </g>
-
-                {/* 停止/休眠态平静闭眼弧线 */}
-                <g
-                  className="sa-mascot-eye-sleep"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                >
-                  <path d={`M 74 ${eyeY + 2} Q 87 ${eyeY + 12} 100 ${eyeY + 2}`} />
-                  <path d={`M 124 ${eyeY + 2} Q 137 ${eyeY + 12} 150 ${eyeY + 2}`} />
-                </g>
-
-                {/* 报错态 > < 眼睛 */}
-                <g
-                  className="sa-mascot-eye-error"
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d={`M 76 ${eyeY - 10} L 96 ${eyeY} L 76 ${eyeY + 10}`} />
-                  <path d={`M 148 ${eyeY - 10} L 128 ${eyeY} L 148 ${eyeY + 10}`} />
-                </g>
-
-                {/* 开心微笑弧线 */}
-                <path
-                  className="sa-mascot-smile"
-                  d={`M 98 ${eyeY + 26} Q 112 ${eyeY + 40} 126 ${eyeY + 26}`}
-                  fill="none"
-                  stroke={eyeFill}
-                  strokeWidth="7"
-                  strokeLinecap="round"
-                />
-              </g>
-            </g>
-            </g>
-          </g>
-        </svg>
+        <DsMark
+          seed={id}
+          shape={shapeDef.id}
+          color={colorDef}
+          size={size}
+          state={canonicalState}
+          dark={isDark}
+          follow={tracking}
+          interactive={interactive}
+        />
       )}
 
       {showBadge && isMaster && image && size >= 28 && (
@@ -317,6 +206,22 @@ export function MasterStar({ className }: { className?: string }) {
     >
       <path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.4l-5.8 3.1 1.1-6.5L2.6 9.4l6.5-.9L12 2.6z" />
     </svg>
+  );
+}
+
+/** 太极和图片头像被点一下：跳起、压扁再弹回，不转圈。 */
+function hop(el: HTMLElement | null) {
+  const body = el?.firstElementChild as HTMLElement | SVGElement | null;
+  if (!body?.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  body.animate(
+    [
+      { transform: "translateY(0) scale(1, 1)" },
+      { transform: "translateY(4%) scale(1.12, 0.86)", offset: 0.18 },
+      { transform: "translateY(-22%) scale(0.92, 1.1) rotate(-6deg)", offset: 0.48 },
+      { transform: "translateY(2%) scale(1.08, 0.92) rotate(3deg)", offset: 0.78 },
+      { transform: "translateY(0) scale(1, 1)" },
+    ],
+    { duration: 560, easing: "cubic-bezier(0.3, 0, 0.3, 1)" },
   );
 }
 
