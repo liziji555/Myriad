@@ -253,3 +253,17 @@ export function RoomMascotCollage({
     </span>
   );
 }
+
+/** 主 Bot 头像右下角的星标。 */
+export function MasterStar({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className ? `sa-master-star ${className}` : "sa-master-star"}
+      viewBox="0 0 24 24"
+      role="img"
+      aria-label="主 Bot"
+    >
+      <path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.4l-5.8 3.1 1.1-6.5L2.6 9.4l6.5-.9L12 2.6z" />
+    </svg>
+  );
+}

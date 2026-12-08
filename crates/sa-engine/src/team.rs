@@ -78,7 +78,7 @@ impl Engine {
         let command = check_harness(harness, command)?;
         if profile.is_master == Some(true) && harness != Harness::Builtin {
             return Err(EngineError::Invalid(
-                "主控中枢 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具".into(),
+                "主 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具".into(),
             ));
         }
         let role = check_role(profile.role.as_deref().unwrap_or(""))?;
@@ -194,7 +194,7 @@ impl Engine {
                 bot.is_master && bot.harness != Harness::Builtin && bot.harness != original_harness;
             if (promoted_to_master && bot.harness != Harness::Builtin) || switched_to_external {
                 return Ok(Err(EngineError::Invalid(
-                    "主控中枢 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具；请先将另一位内置 Bot 设为主控再切换引擎".into(),
+                    "主 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具；请先把另一位内置 Bot 设为主 Bot 再切换引擎".into(),
                 )));
             }
             bot.tier = patch.tier.unwrap_or(bot.tier);
@@ -840,7 +840,7 @@ mod tests {
         assert_eq!(bots.len(), 1);
         let master = &bots[0];
         assert!(master.is_master);
-        assert_eq!(master.role, "主控中枢");
+        assert_eq!(master.role, "总管");
         assert_eq!(master.avatar_shape, "orb");
         assert_eq!(master.avatar_color, "obsidian");
 

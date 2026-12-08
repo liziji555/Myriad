@@ -4,7 +4,7 @@ import { importSummary, MAX_TEMPLATE_BYTES, saveTextFile } from "../api/template
 import type { Team } from "../api/useWorkspace";
 import type { Bot, DeskDiff, Discussion, Harness, HarnessDesk, HarnessProbe, ModelTier, Room, Share } from "../api/types";
 import { AvatarStudioModal } from "./AvatarStudio";
-import { BotMascot } from "./BotMascot";
+import { BotMascot, MasterStar } from "./BotMascot";
 import { DiffView } from "./FilesPanel";
 
 /** 一个房间里最多几个 Bot。和服务端的上限一致，超过时服务端也会拒绝。 */
@@ -284,8 +284,8 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
                   state={bot.enabled ? "idle" : "sleeping"}
                 />
                 <span className="sa-row-label">{bot.name}</span>
-                {bot.is_master && <span className="sa-tag">主控</span>}
-                {bot.role && !bot.is_master && <span className="sa-tag">{bot.role}</span>}
+                {bot.is_master && <MasterStar />}
+                {bot.role && <span className="sa-tag">{bot.role}</span>}
                 {bot.id === room.host_bot_id && <span className="sa-tag">入口</span>}
                 {bot.harness !== "builtin" && <span className="sa-tag">{harnessLabel(bot.harness)}</span>}
                 {!bot.enabled && <span className="sa-tag">已停用</span>}
@@ -351,8 +351,8 @@ export function MembersPanel({ room, canDeleteRoom, members, bots, team }: Props
                     state={bot.enabled ? "idle" : "sleeping"}
                   />
                   <span className="sa-row-label">{bot.name}</span>
-                  {bot.is_master && <span className="sa-tag">主控</span>}
-                  {bot.role && !bot.is_master && <span className="sa-tag">{bot.role}</span>}
+                  {bot.is_master && <MasterStar />}
+                  {bot.role && <span className="sa-tag">{bot.role}</span>}
                 </div>
                 <div className="sa-member-actions">
                   <button
@@ -634,7 +634,7 @@ function BotForm({ bot, busy, error, onSave, onCancel, onDelete }: FormProps) {
         />
         <div className="sa-create-hero-copy">
           <strong>{name.trim() || "未命名 Bot"}</strong>
-          <span>{role.trim() || (bot?.is_master ? "主控中枢" : "点击定制动态形象或上传头像")}</span>
+          <span>{role.trim() || (bot?.is_master ? "总管" : "点击定制动态形象或上传头像")}</span>
         </div>
         <button
           type="button"

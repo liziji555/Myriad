@@ -90,7 +90,7 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
     const hostBot = enabledBots.find((b) => b.id === effectiveHost);
     if (selectedIds.length >= 2 && discussion === "lead" && hostBot && hostBot.harness !== "builtin") {
       setError(
-        "「主 Agent 派活」模式需要内置模型 Bot 担任主控（外部 CLI Bot 暂不支持派活），请改选内置 Bot 为主控或切换协作模式。",
+        "「派活」模式需要直接调模型 API 的 Bot 来接话（外部 CLI Bot 暂不支持派活），请换一个接话的 Bot 或切换协作模式。",
       );
       return;
     }
@@ -172,9 +172,9 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
                         <BotAvatar id={bot.id} name={bot.name} className="sa-row-avatar" />
                         <span className="sa-bot-check-info">
                           <strong>{bot.name}</strong>
-                          <small>{bot.persona.split("\n")[0] || "通用助手"}</small>
+                          <small>{bot.role || bot.persona.split("\n")[0]}</small>
                         </span>
-                        <span className="sa-tag">{bot.harness === "builtin" ? "内置" : bot.harness}</span>
+                        {bot.harness !== "builtin" && <span className="sa-tag">{bot.harness}</span>}
                       </label>
                     </li>
                   );
@@ -186,7 +186,7 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
           {selectedIds.length >= 2 && (
             <div className="sa-create-row">
               <label className="sa-field">
-                房间主控（负责统筹派活）
+                谁来接话（负责派活）
                 <select
                   value={hostId ?? selectedIds[0] ?? ""}
                   onChange={(e) => setHostId(e.target.value)}

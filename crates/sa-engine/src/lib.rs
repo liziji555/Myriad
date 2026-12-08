@@ -145,7 +145,7 @@ impl Engine {
                 harness: Default::default(),
                 harness_command: String::new(),
                 is_master: true,
-                role: "主控中枢".into(),
+                role: "总管".into(),
                 avatar_shape: "orb".into(),
                 avatar_color: "obsidian".into(),
                 avatar_image: String::new(),
