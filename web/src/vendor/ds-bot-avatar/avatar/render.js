@@ -162,6 +162,11 @@ function polygon(ctx, pts, from = 0, to = pts.length) {
   for (let i = from + 2; i < to; i += 2) ctx.lineTo(pts[i], pts[i + 1])
   ctx.closePath()
 }
+// Fill closes every subpath itself; closePath on a path of thousands of facets is slow.
+function facet(ctx, pts, from, to) {
+  ctx.moveTo(pts[from], pts[from + 1])
+  for (let i = from + 2; i < to; i += 2) ctx.lineTo(pts[i], pts[i + 1])
+}
 // The polygons of a decal: [from, to) ranges of its points.
 function* decalPolys(paint) {
   for (let k = 0, from = 0; k < paint.count; k += 1) {
@@ -185,7 +190,7 @@ export function drawShapes(ctx, shapes, ink, confetti = []) {
     ctx.globalAlpha = paint.opacity
     ctx.fillStyle = paint.fill
     ctx.beginPath()
-    for (let k = 0, from = 0; k < paint.count; from = paint.ends[k], k += 1) polygon(ctx, paint.points, from, paint.ends[k])
+    for (let k = 0, from = 0; k < paint.count; from = paint.ends[k], k += 1) facet(ctx, paint.points, from, paint.ends[k])
     ctx.fill('nonzero')
     ctx.globalAlpha = 1
   }
