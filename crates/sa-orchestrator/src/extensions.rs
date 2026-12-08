@@ -47,10 +47,13 @@ impl Shared {
         }
         // 主 Bot 以前默认叫「助手」，从「助手」改成默认名 Butler 后，写给「助手」的技能照样给它。
         let legacy = sa_engine::LEGACY_MASTER_NAME;
-        let aliases: Vec<String> = (bot.is_master && bot.name == sa_engine::DEFAULT_MASTER_NAME)
-            .then(|| legacy.to_string())
-            .into_iter()
-            .collect();
+        let aliases: Vec<String> = (bot.is_master
+            && bot
+                .name
+                .eq_ignore_ascii_case(sa_engine::DEFAULT_MASTER_NAME))
+        .then(|| legacy.to_string())
+        .into_iter()
+        .collect();
         let names: Vec<String> = std::iter::once(bot.name.clone())
             .chain(aliases.iter().cloned())
             .collect();
