@@ -3856,7 +3856,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sa-adapters"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "hex",
  "hmac",
@@ -3872,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "sa-cli"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3907,7 +3907,7 @@ dependencies = [
 
 [[package]]
 name = "sa-desktop"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3923,7 +3923,7 @@ dependencies = [
 
 [[package]]
 name = "sa-engine"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "chrono",
  "hex",
@@ -3942,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "sa-kernel"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -3959,7 +3959,7 @@ dependencies = [
 
 [[package]]
 name = "sa-llm"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "eventsource-stream",
@@ -3976,7 +3976,7 @@ dependencies = [
 
 [[package]]
 name = "sa-orchestrator"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4003,7 +4003,7 @@ dependencies = [
 
 [[package]]
 name = "sa-plugin"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "hex",
@@ -4023,7 +4023,7 @@ dependencies = [
 
 [[package]]
 name = "sa-protocol"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -4034,7 +4034,7 @@ dependencies = [
 
 [[package]]
 name = "sa-server"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -4053,7 +4053,7 @@ dependencies = [
 
 [[package]]
 name = "sa-store"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "rusqlite",
  "sa-protocol",
@@ -4064,7 +4064,7 @@ dependencies = [
 
 [[package]]
 name = "sa-tools"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "eventsource-stream",

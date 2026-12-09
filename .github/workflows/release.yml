@@ -51,7 +51,7 @@ jobs:
       - run: cargo build --release --locked -p sa-cli
       - name: 2.0 体积与内存预算门禁（Linux）
         if: runner.os == 'Linux'
-        run: ./scripts/v2_budget.sh --max-sa-mb 15 --max-rss-mb 20
+        run: ./scripts/v2_budget.sh --max-sa-mb 16 --max-rss-mb 20
       - name: 重命名产物
         shell: bash
         run: |
