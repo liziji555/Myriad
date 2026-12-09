@@ -107,6 +107,9 @@ class ArtifactHandle(_ArtifactHandleRequired, total=False):
     mime: Optional[str]
     size: Optional[int]
 
+class ArtifactPermission(TypedDict, total=False):
+    read: bool
+
 class CancelNotification(TypedDict):
     id: JsonRpcId
 
@@ -193,6 +196,9 @@ class _HookRunResultRequired(TypedDict):
 class HookRunResult(_HookRunResultRequired, total=False):
     message: Optional[str]
 
+class HostArtifactCapability(TypedDict, total=False):
+    read: bool
+
 class _HostArtifactGetParamsRequired(TypedDict):
     artifact: str
 
@@ -223,7 +229,7 @@ class _HostArtifactPutResultRequired(TypedDict):
 class HostArtifactPutResult(_HostArtifactPutResultRequired, total=False):
     mime: Optional[str]
 
-HostCapabilities = TypedDict("HostCapabilities", {"card": "Optional[HostCardCapability]", "host/artifact": "Optional[EmptyCapability]", "host/notify": "Optional[EmptyCapability]", "host/trace": "Optional[HostTraceCapability]"}, total=False)
+HostCapabilities = TypedDict("HostCapabilities", {"card": "Optional[HostCardCapability]", "host/artifact": "Optional[HostArtifactCapability]", "host/notify": "Optional[EmptyCapability]", "host/trace": "Optional[HostTraceCapability]"}, total=False)
 
 class HostCardCapability(TypedDict, total=False):
     kinds: list[CardKind]
@@ -496,6 +502,7 @@ class PluginMeta(_PluginMetaRequired, total=False):
     origin: PluginOrigin
 
 class PluginPermissions(TypedDict, total=False):
+    artifact: ArtifactPermission
     exec: bool
     network: NetworkPermission
     read: list[str]
