@@ -1,6 +1,7 @@
 //! 跨会话持久记忆（Memory）：支持 Bot 私有记忆与团队共享记忆，
 //! 自动把 `MEMORY.md` 索引注入系统提示词，并通过 `memory_list` / `memory_read` / `memory_write` 读写。
 
+use crate::memory_links::{self, LinkGraph, MemoryLinkInfo};
 use crate::write::write_atomically;
 use crate::{arg, blocking, parse_input, Tool, ToolCtx, ToolError, ToolResult};
 use async_trait::async_trait;
@@ -17,6 +18,7 @@ const INDEX_CHAR_BUDGET: usize = 4_000;
 pub struct MemoryStore {
     root: PathBuf,
     write_lock: Mutex<()>,
+    links: Mutex<Option<LinkGraph>>,
 }
 
 impl MemoryStore {
@@ -24,7 +26,30 @@ impl MemoryStore {
         Self {
             root,
             write_lock: Mutex::new(()),
+            links: Mutex::new(None),
         }
+    }
+
+    fn with_links<T>(&self, f: impl FnOnce(&mut LinkGraph) -> T) -> T {
+        let mut guard = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        f(guard.get_or_insert_with(|| LinkGraph::load(&self.root)))
+    }
+
+    /// 记下这个 Bot 读了这篇，返回附在结果后面的「常一起读」推荐。存关联失败只是少了推荐，不影响读。
+    fn note_read(&self, scope: &str, bot_id: &str, rel: &str, now: u64) -> String {
+        let node = memory_links::node(scope, bot_id, rel);
+        self.with_links(|graph| {
+            if graph.note_read(bot_id, &node, now) {
+                let _ = graph.save(&self.root);
+            }
+            memory_links::render(&graph.suggest(&self.root, bot_id, &node, now), now)
+        })
+    }
+
+    /// 现在记着的所有记忆关联，分量大的在前。
+    pub fn links(&self) -> Vec<MemoryLinkInfo> {
+        let now = now_ms();
+        self.with_links(|graph| graph.list(now))
     }
 
     fn scope_dir(&self, scope: &str, bot_id: &str) -> Result<PathBuf, ToolError> {
@@ -138,6 +163,13 @@ impl MemoryStore {
             sections.join("\n")
         )
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn list_md_files(dir: &Path) -> Vec<String> {
@@ -288,10 +320,19 @@ impl Tool for MemoryReadTool {
         let input: ReadInput = parse_input(input)?;
         let store = self.store.clone();
         let bot_id = self.bot_id.clone();
+        let max = self.max_result_chars();
         blocking(move || {
             let (path, rel) = store.resolve_key(&input.scope, &bot_id, &input.key)?;
             match std::fs::read_to_string(&path) {
-                Ok(text) => Ok(format!("[{}/{rel}]\n{text}", input.scope)),
+                Ok(text) => {
+                    let more = store.note_read(&input.scope, &bot_id, &rel, now_ms());
+                    let note = format!("[{}/{rel}]\n{text}", input.scope);
+                    // 推荐放不下就不附，免得超长截断时切掉记忆正文。
+                    if note.chars().count() + more.chars().count() > max {
+                        return Ok(note);
+                    }
+                    Ok(format!("{note}{more}"))
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ToolError(format!(
                     "记忆文件 [{}/{rel}] 还不存在。可以先用 memory_list 查看已有记忆。",
                     input.scope
@@ -491,5 +532,49 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.0.contains("不合法"));
+    }
+
+    #[tokio::test]
+    async fn reading_suggests_notes_often_read_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new(dir.path().join("memory")));
+        let ctx = ToolCtx::new(Fence::new(dir.path(), &[]).unwrap());
+        let writer = MemoryWriteTool {
+            store: store.clone(),
+            bot_id: "bot_1".into(),
+            require_approval: false,
+        };
+        for key in ["a", "b"] {
+            writer
+                .call(json!({"key": key, "content": key, "scope": "shared"}), &ctx)
+                .await
+                .unwrap();
+        }
+        let now = now_ms();
+        assert!(store
+            .note_read("shared", "bot_1", "a.md", now - 3 * 86_400_000)
+            .is_empty());
+        store.note_read("shared", "bot_1", "b.md", now - 3 * 86_400_000 + 1);
+        store.note_read("shared", "bot_1", "a.md", now - 2 * 86_400_000);
+        store.note_read("shared", "bot_1", "b.md", now - 2 * 86_400_000 + 1);
+        let reader = MemoryReadTool {
+            store: store.clone(),
+            bot_id: "bot_2".into(),
+        };
+        let text = reader
+            .call(json!({"key": "a", "scope": "shared"}), &ctx)
+            .await
+            .unwrap();
+        assert!(text.contains("key=\"b.md\"：一起读过 2 次"), "{text}");
+        assert_eq!(store.links().len(), 1);
+        assert!(store.links()[0].recommended);
+
+        let long = "x".repeat(reader.max_result_chars() - 20);
+        std::fs::write(dir.path().join("memory/shared/a.md"), &long).unwrap();
+        let text = reader
+            .call(json!({"key": "a", "scope": "shared"}), &ctx)
+            .await
+            .unwrap();
+        assert!(text.ends_with(&long), "推荐挤掉了正文");
     }
 }

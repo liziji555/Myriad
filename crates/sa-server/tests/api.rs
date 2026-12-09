@@ -1966,6 +1966,9 @@ async fn reflexes_guard_tools_and_remind_on_results() {
             .unwrap(),
     )
     .await;
+    let links: Vec<sa_protocol::MemoryLink> =
+        json(app.clone().oneshot(get("/api/memory/links")).await.unwrap()).await;
+    assert!(links.is_empty(), "没开记忆目录时没有关联");
     let of_guard = stats.iter().find(|s| s.reflex_id == guard.id).unwrap();
     assert_eq!(of_guard.blocked, 1, "{stats:?}");
     assert!(of_guard.last_hit_at.is_some());

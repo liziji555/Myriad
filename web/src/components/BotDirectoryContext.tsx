@@ -9,3 +9,7 @@ export function useBotById(id: BotId | string): Bot | undefined {
   const bots = useContext(BotDirectoryContext);
   return bots.find((bot) => bot.id === id);
 }
+
+export function useBots(): readonly Bot[] {
+  return useContext(BotDirectoryContext);
+}

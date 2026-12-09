@@ -893,6 +893,17 @@ pub async fn create_pairing(
 }
 
 /// 现在有哪些技能、哪些外部 MCP 服务。技能每次都从磁盘上重新读。
+/// 持久记忆之间常一起读的关联（E7），分量大的在前。
+pub async fn memory_links(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<sa_protocol::MemoryLink>>, AppError> {
+    let orchestrator = state.orchestrator.clone();
+    let links = tokio::task::spawn_blocking(move || orchestrator.memory_links())
+        .await
+        .map_err(AppError::internal)?;
+    Ok(Json(links))
+}
+
 pub async fn extensions(State(state): State<AppState>) -> Result<Json<Extensions>, AppError> {
     let orchestrator = state.orchestrator.clone();
     let found = tokio::task::spawn_blocking(move || orchestrator.extensions())

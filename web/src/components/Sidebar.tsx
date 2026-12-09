@@ -23,6 +23,7 @@ const NAV: readonly { tab: PanelTab; label: string; icon: IconName }[] = [
   { tab: "usage", label: "用量与预算", icon: "chart" },
   { tab: "audit", label: "审计日志", icon: "shield" },
   { tab: "rules", label: "规则命中", icon: "chart" },
+  { tab: "memory", label: "记忆关联", icon: "link" },
   { tab: "tasks", label: "任务", icon: "tasks" },
   { tab: "routines", label: "定时任务", icon: "clock" },
   { tab: "links", label: "外部连接", icon: "link" },

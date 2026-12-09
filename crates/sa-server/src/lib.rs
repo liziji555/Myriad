@@ -258,6 +258,7 @@ pub fn router(state: AppState) -> Router {
         .route("/links/{link_id}", delete(routes::delete_link))
         .route("/rooms/{room_id}/pairing", post(routes::create_pairing))
         .route("/extensions", get(routes::extensions))
+        .route("/memory/links", get(routes::memory_links))
         .route("/extensions/reload", post(routes::reload_extensions))
         .route(
             "/plugins",

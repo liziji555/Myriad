@@ -10,6 +10,7 @@ import type {
   CheckpointInfo,
   Share,
   AuditPage,
+  MemoryLink,
   Reflex,
   ReflexId,
   ReflexStats,
@@ -243,6 +244,8 @@ export const api = {
   /** 告诉程序这条拦截这次拦错了；攒够 3 次自动停用。 */
   overrideReflex: (id: ReflexId) =>
     postJson<Reflex>(`/api/reflexes/${encodeURIComponent(id)}/override`, {}),
+  /** 持久记忆之间常一起读的关联，分量大的在前。 */
+  memoryLinks: () => request<MemoryLink[]>("/api/memory/links"),
   /** 审计日志的一页，新的在前。 */
   audit: (query: AuditQuery) => request<AuditPage>(`/api/audit${auditSearch(query)}`),
   /** 现在有哪些技能、哪些外部 MCP 服务。 */
