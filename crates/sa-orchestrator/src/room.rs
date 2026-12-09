@@ -1189,6 +1189,9 @@ async fn turn(
                     None => ToolRegistry::read_only(),
                 };
                 plan_tools.register(sa_tools::TodoTool);
+                if let Some(store) = artifact_store.clone() {
+                    plan_tools.register(sa_tools::ArtifactReadTool { store });
+                }
                 // 规划模式下允许调用显式声明 readOnlyHint=true 的外部 MCP 只读工具（如查文档/Wiki）。
                 for tool in shared.tools().iter() {
                     if tool.name().starts_with("mcp__")
