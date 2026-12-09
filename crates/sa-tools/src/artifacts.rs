@@ -121,6 +121,12 @@ pub fn pack(text: &str, artifact: &Artifact, max_chars: usize) -> String {
     let edge = (max_chars / 2).max(200);
     let head_end = total.min(PACK_EDGE_LINES);
     let tail_start = total.saturating_sub(PACK_EDGE_LINES).max(head_end);
+    if tail_start == head_end && tail_start == total {
+        // 行数少但每行很长：开头结尾各留一截，免得结尾整段丢掉。
+        let mut out = clip_middle(text, edge);
+        out.push_str(&footer(artifact, total));
+        return out;
+    }
     let mut out = clip_chars(&lines[..head_end].join("\n"), edge, false);
     if tail_start > head_end {
         out.push_str(&format!("\n…（中间省略了 {} 行）…", tail_start - head_end));
@@ -129,11 +135,25 @@ pub fn pack(text: &str, artifact: &Artifact, max_chars: usize) -> String {
         out.push('\n');
         out.push_str(&clip_chars(&lines[tail_start..].join("\n"), edge, true));
     }
-    out.push_str(&format!(
+    out.push_str(&footer(artifact, total));
+    out
+}
+
+fn footer(artifact: &Artifact, total: usize) -> String {
+    format!(
         "\n\n[产物 {}：完整结果共 {total} 行、{} 字节，没有放进上下文。要看别的部分，用 artifact_read 按行号或关键字取。]",
         artifact.id, artifact.size
-    ));
-    out
+    )
+}
+
+fn clip_middle(text: &str, edge: usize) -> String {
+    let count = text.chars().count();
+    if count <= edge * 2 {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(edge).collect();
+    let tail: String = text.chars().skip(count - edge).collect();
+    format!("{head}\n…（中间省略了 {} 字）…\n{tail}", count - edge * 2)
 }
 
 fn clip_chars(text: &str, max: usize, keep_end: bool) -> String {
@@ -167,6 +187,7 @@ struct ReadInput {
     start_line: Option<usize>,
     lines: Option<usize>,
     pattern: Option<String>,
+    column: Option<usize>,
 }
 
 #[async_trait]
@@ -188,7 +209,8 @@ impl Tool for ArtifactReadTool {
                 "artifact": { "type": "string", "description": "产物句柄" },
                 "start_line": { "type": "integer", "minimum": 1, "description": "从第几行开始，默认 1" },
                 "lines": { "type": "integer", "minimum": 1, "maximum": MAX_LINES, "description": "最多读几行，默认 200" },
-                "pattern": { "type": "string", "description": "只要包含这段文字的行（区分大小写）" }
+                "pattern": { "type": "string", "description": "只要包含这段文字的行（区分大小写）" },
+                "column": { "type": "integer", "minimum": 1, "description": "超长的行从第几个字开始看（从 1 开始）" }
             },
             "required": ["artifact"]
         })
@@ -219,6 +241,35 @@ impl Tool for ArtifactReadTool {
     }
 }
 
+/// 超长的行只交回一截：给了 column 从那一字起；否则有关键字时以第一次出现的位置为中心。
+fn line_view(line: &str, pattern: Option<&str>, column: Option<usize>) -> String {
+    let count = line.chars().count();
+    if count <= MAX_LINE_CHARS && column.is_none_or(|c| c <= 1) {
+        return line.to_string();
+    }
+    let start = match (column, pattern.and_then(|p| line.find(p))) {
+        (Some(c), _) => c.max(1) - 1,
+        (None, Some(byte)) => line[..byte]
+            .chars()
+            .count()
+            .saturating_sub(MAX_LINE_CHARS / 2),
+        (None, None) => 0,
+    }
+    .min(count);
+    let end = (start + MAX_LINE_CHARS).min(count);
+    let part: String = line.chars().skip(start).take(end - start).collect();
+    let before = if start > 0 { "…" } else { "" };
+    let after = if end < count {
+        format!(
+            "…（本行共 {count} 字，这里是第 {}–{end} 字；用 column 接着读）",
+            start + 1
+        )
+    } else {
+        String::new()
+    };
+    format!("{before}{part}{after}")
+}
+
 fn read_lines(store: &ArtifactStore, input: &ReadInput) -> ToolResult {
     let file = store.open(&input.artifact).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => ToolError(format!("没有产物 {}。", input.artifact)),
@@ -243,7 +294,7 @@ fn read_lines(store: &ArtifactStore, input: &ReadInput) -> ToolResult {
         if pattern.is_some_and(|p| !line.contains(p)) {
             continue;
         }
-        let entry = format!("{number}: {}\n", clip_chars(line, MAX_LINE_CHARS, false));
+        let entry = format!("{number}: {}\n", line_view(line, pattern, input.column));
         if out.len() + entry.len() > READ_OUTPUT_BYTES {
             out.push_str(&format!("…（到这里放不下了，下次从第 {number} 行开始）\n"));
             return Ok(out);
@@ -325,6 +376,13 @@ mod tests {
             "{packed}"
         );
         assert!(!packed.contains("line 500\n"));
+        let few = format!("{}\n{}END", "a".repeat(50_000), "b".repeat(50_000));
+        let packed = pack(&few, &artifact, 8000);
+        assert!(
+            packed.starts_with("aaa") && packed.contains("bbbEND\n\n[产物 a_x"),
+            "{packed}"
+        );
+        assert!(packed.chars().count() < 9000, "{}", packed.chars().count());
         let one_line = "x".repeat(100_000);
         assert!(pack(&one_line, &artifact, 8000).chars().count() < 9_000);
     }
@@ -352,6 +410,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, "4999: line 4999\n（已到末尾）\n");
+
+        let long = format!("{}NEEDLE{}", "x".repeat(2000), "y".repeat(2000));
+        let wide = tool.store.put(long.as_bytes()).unwrap();
+        let out = tool
+            .call(json!({ "artifact": wide.id, "pattern": "NEEDLE" }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.starts_with("1: …x") && out.contains("NEEDLEy"), "{out}");
+        assert!(out.contains("本行共 4006 字"), "{out}");
+        let out = tool
+            .call(json!({ "artifact": wide.id, "column": 3800 }), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            out.starts_with("1: …yyy") && out.contains("（已到末尾）"),
+            "{out}"
+        );
+        assert!(!out.contains("本行共"), "{out}");
         let out = tool
             .call(json!({ "artifact": a.id, "lines": 1000 }), &ctx)
             .await
