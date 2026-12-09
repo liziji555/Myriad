@@ -84,7 +84,32 @@ pub fn redact_secrets(text: &str) -> String {
         .into_owned()
 }
 
-/// 把 JSON 里所有字符串（包括键名）都过一遍 [`redact_secrets`]。
+/// 键名像凭据（`password`、`api_key`、`authorization`……）的字段，值整个隐去。
+fn credential_key(key: &str) -> bool {
+    let key: String = key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    [
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "authorization",
+        "cookie",
+        "credential",
+        "credentials",
+    ]
+    .iter()
+    .any(|k| key.ends_with(k))
+}
+
+/// 把 JSON 里所有字符串（包括键名）都过一遍 [`redact_secrets`]；凭据字段的值整个隐去。
 pub fn redact_value(value: &mut Value) {
     match value {
         Value::String(s) => *s = redact_secrets(s),
@@ -92,6 +117,9 @@ pub fn redact_value(value: &mut Value) {
         Value::Object(map) => {
             let old = std::mem::take(map);
             for (k, mut v) in old {
+                if credential_key(&k) && matches!(v, Value::String(_) | Value::Number(_)) {
+                    v = Value::String(REDACTED.into());
+                }
                 redact_value(&mut v);
                 map.insert(redact_secrets(&k), v);
             }
@@ -347,6 +375,22 @@ mod tests {
             assert!(!out.contains(secret), "{secret} 没隐去：{out}");
         }
         assert!(out.contains("Bearer [已隐去]"), "{out}");
+    }
+
+    #[test]
+    fn credential_fields_are_hidden_but_token_counts_kept() {
+        let mut value = json!({
+            "user": "me",
+            "password": "pw",
+            "db": { "API-Key": 1234, "authToken": "x" },
+            "input_tokens": 50,
+        });
+        redact_value(&mut value);
+        assert_eq!(value["user"], "me");
+        assert_eq!(value["password"], REDACTED);
+        assert_eq!(value["db"]["API-Key"], REDACTED);
+        assert_eq!(value["db"]["authToken"], REDACTED);
+        assert_eq!(value["input_tokens"], 50);
     }
 
     #[test]
