@@ -1304,6 +1304,9 @@ pub struct Node {
     /// 所用的配置版本编号（P3-3 接入前为空串）。
     #[serde(default)]
     pub version_id: String,
+    /// 实际跑这个节点用的模型档位；不是内置任务运行的节点为空。
+    #[serde(default)]
+    pub model_tier: Option<ModelTier>,
     pub state: NodeState,
     pub verdict: Option<NodeVerdict>,
     #[serde(default)]

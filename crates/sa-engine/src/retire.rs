@@ -216,6 +216,7 @@ mod tests {
                 step_id: None,
                 bot_id: scope.bot_id.clone(),
                 version_id: String::new(),
+                model_tier: None,
                 retry_of: None,
                 state: NodeState::Running,
             })
@@ -258,6 +259,7 @@ mod tests {
                     step_id: None,
                     bot_id: scope.bot_id.clone(),
                     version_id: String::new(),
+                    model_tier: None,
                     retry_of: None,
                     state: NodeState::Running,
                 })

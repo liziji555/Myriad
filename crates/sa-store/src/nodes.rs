@@ -3,13 +3,13 @@
 use crate::{Result, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use sa_protocol::{
-    BotId, FailureCode, FailureSignature, FailureSignatureRecord, Node, NodeId, NodeSourceKind,
-    NodeState, NodeVerdict, RoomId, TaskId,
+    BotId, FailureCode, FailureSignature, FailureSignatureRecord, ModelTier, Node, NodeId,
+    NodeSourceKind, NodeState, NodeVerdict, RoomId, TaskId,
 };
 
 const COLUMNS: &str = "id, source_kind, source_id, room_id, task_id, step_id, bot_id, version_id, \
                        state, verdict, verdict_note, signatures_json, retry_of, cost, started_at, \
-                       ended_at, trajectory_path";
+                       ended_at, trajectory_path, model_tier";
 
 pub fn insert(conn: &Connection, node: &Node) -> Result<()> {
     let signatures_json = serde_json::to_string(&node.signatures)
@@ -17,8 +17,8 @@ pub fn insert(conn: &Connection, node: &Node) -> Result<()> {
     conn.execute(
         "INSERT INTO nodes (id, source_kind, source_id, room_id, task_id, step_id, bot_id,
                             version_id, state, verdict, verdict_note, signatures_json, retry_of,
-                            cost, started_at, ended_at, trajectory_path)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                            cost, started_at, ended_at, trajectory_path, model_tier)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             node.id.as_str(),
             node.source_kind.as_str(),
@@ -37,6 +37,7 @@ pub fn insert(conn: &Connection, node: &Node) -> Result<()> {
             node.started_at,
             node.ended_at,
             node.trajectory_path,
+            node.model_tier.map(ModelTier::as_str),
         ],
     )?;
     Ok(())
@@ -323,6 +324,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Node>> {
     let started_at: i64 = row.get(14)?;
     let ended_at: Option<i64> = row.get(15)?;
     let trajectory_path: String = row.get(16)?;
+    let model_tier: Option<String> = row.get(17)?;
 
     Ok((|| {
         let source_kind = NodeSourceKind::parse(&source_kind)
@@ -333,6 +335,13 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Node>> {
             Some(v) => Some(
                 NodeVerdict::parse(&v)
                     .ok_or_else(|| StoreError::Corrupt(format!("未知节点结论：{v}")))?,
+            ),
+            None => None,
+        };
+        let model_tier = match model_tier {
+            Some(t) => Some(
+                ModelTier::parse(&t)
+                    .ok_or_else(|| StoreError::Corrupt(format!("未知模型档位：{t}")))?,
             ),
             None => None,
         };
@@ -347,6 +356,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Node>> {
             step_id,
             bot_id: BotId::from(bot_id),
             version_id,
+            model_tier,
             state,
             verdict,
             verdict_note,
@@ -441,6 +451,7 @@ mod tests {
                     step_id: Some("s1".into()),
                     bot_id: BotId::from("bot_1".to_string()),
                     version_id: String::new(),
+                    model_tier: None,
                     state: NodeState::Running,
                     verdict: None,
                     verdict_note: String::new(),

@@ -1597,6 +1597,7 @@ mod tests {
                         step_id: Some("s1".into()),
                         bot_id: bot.id.clone(),
                         version_id: String::new(),
+                        model_tier: None,
                         retry_of: None,
                         state: NodeState::Running,
                     })
@@ -1674,6 +1675,7 @@ mod tests {
             step_id: Some("s1".into()),
             bot_id: BotId::from(bot_id.to_string()),
             version_id: String::new(),
+            model_tier: None,
             state: NodeState::Failed,
             verdict: Some(NodeVerdict::Failure),
             verdict_note: "客观验收失败".into(),

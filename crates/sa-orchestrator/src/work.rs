@@ -757,7 +757,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     })
                     .and_then(|d| d.model_tier)
             })
-            .unwrap_or(ModelTier::Strong);
+            .unwrap_or(sa_engine::TASK_RUN_TIER);
         let node = engine.create_node(sa_engine::NewNode {
             source_kind: sa_protocol::NodeSourceKind::TaskRun,
             source_id: run_id_str,
@@ -766,6 +766,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             step_id: step_id.clone(),
             bot_id,
             version_id: String::new(),
+            model_tier: Some(used_tier),
             retry_of,
             state: sa_protocol::NodeState::Running,
         })?;
@@ -783,7 +784,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     let run_model_tier = node_meta
         .as_ref()
         .map(|(_, _, _, _, _, tier)| *tier)
-        .unwrap_or(ModelTier::Strong);
+        .unwrap_or(sa_engine::TASK_RUN_TIER);
 
     let traces_dir = shared.traces.lock().unwrap().clone();
     let trace = match (node_meta.as_ref(), traces_dir) {
