@@ -244,7 +244,7 @@ impl Tool for ArtifactReadTool {
 /// 超长的行只交回一截：给了 column 从那一字起；否则有关键字时以第一次出现的位置为中心。
 fn line_view(line: &str, pattern: Option<&str>, column: Option<usize>) -> String {
     let count = line.chars().count();
-    if count <= MAX_LINE_CHARS && column.is_none_or(|c| c <= 1) {
+    if count <= MAX_LINE_CHARS {
         return line.to_string();
     }
     let start = match (column, pattern.and_then(|p| line.find(p))) {
@@ -411,20 +411,20 @@ mod tests {
             .unwrap();
         assert_eq!(out, "4999: line 4999\n（已到末尾）\n");
 
-        let long = format!("{}NEEDLE{}", "x".repeat(2000), "y".repeat(2000));
+        let long = format!("short\n{}NEEDLE{}", "x".repeat(2000), "y".repeat(2000));
         let wide = tool.store.put(long.as_bytes()).unwrap();
         let out = tool
             .call(json!({ "artifact": wide.id, "pattern": "NEEDLE" }), &ctx)
             .await
             .unwrap();
-        assert!(out.starts_with("1: …x") && out.contains("NEEDLEy"), "{out}");
+        assert!(out.starts_with("2: …x") && out.contains("NEEDLEy"), "{out}");
         assert!(out.contains("本行共 4006 字"), "{out}");
         let out = tool
             .call(json!({ "artifact": wide.id, "column": 3800 }), &ctx)
             .await
             .unwrap();
         assert!(
-            out.starts_with("1: …yyy") && out.contains("（已到末尾）"),
+            out.starts_with("1: short\n2: …yyy") && out.contains("（已到末尾）"),
             "{out}"
         );
         assert!(!out.contains("本行共"), "{out}");
