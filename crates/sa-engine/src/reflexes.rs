@@ -108,6 +108,11 @@ impl Engine {
             split((|| {
                 validate(tx, &reflex)?;
                 store::insert(tx, &reflex)?;
+                crate::versions::record_in_tx(
+                    tx,
+                    by.unwrap_or("you"),
+                    &format!("新建了规则「{}」", reflex.name),
+                )?;
                 Ok(())
             })())
         })??;
@@ -152,6 +157,11 @@ impl Engine {
                 }
                 store::update(tx, &reflex)?;
                 store::reset_state(tx, id)?;
+                crate::versions::record_in_tx(
+                    tx,
+                    by.unwrap_or("you"),
+                    &format!("改了规则「{}」", reflex.name),
+                )?;
                 Ok(Some(reflex))
             })())
         })??;
@@ -185,6 +195,11 @@ impl Engine {
                 }
                 sa_store::antigens::close_draft(tx, id, now_ms())?;
                 store::delete(tx, id)?;
+                crate::versions::record_in_tx(
+                    tx,
+                    by.unwrap_or("you"),
+                    &format!("删除了规则「{}」", reflex.name),
+                )?;
                 Ok(Some(reflex))
             })())
         })??;

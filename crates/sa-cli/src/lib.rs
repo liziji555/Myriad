@@ -21,6 +21,7 @@ mod team;
 mod trace;
 mod update;
 mod usage;
+mod version;
 
 pub use app::{init_logging, RunArgs};
 pub use paths::DataDir;
@@ -106,6 +107,11 @@ enum Command {
         #[command(subcommand)]
         command: trace::TraceCommand,
     },
+    /// 配置版本：列出、查看、比较、切换（回滚也用它）（不能和 sa serve 同时运行）
+    Version {
+        #[command(subcommand)]
+        command: version::VersionCommand,
+    },
     /// 检查配置、密钥、数据库、端口是否正常（加 --json 导出脱敏诊断报告）
     Doctor {
         /// 以脱敏 JSON 格式导出诊断报告（不含密钥或聊天内容）
@@ -146,6 +152,7 @@ pub fn run() -> ExitCode {
         Command::Usage => usage::run(&data_dir),
         Command::Audit(args) => audit::run(&data_dir, args),
         Command::Trace { command } => trace::run(&data_dir, command),
+        Command::Version { command } => version::run(&data_dir, command),
         Command::Doctor { json } => Ok(doctor::run_with_options(&data_dir, json)),
         Command::Update(args) => update::run(args).map(|()| ExitCode::SUCCESS),
     });

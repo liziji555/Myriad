@@ -7,15 +7,16 @@ use axum::http::StatusCode;
 use axum::Json;
 use sa_engine::{AuditFilter, BotPatch, BotProfileOptions, Engine, EngineError, RoutinePatch};
 use sa_protocol::{
-    ApprovalId, AuditPage, Bot, BotId, CheckpointInfo, CreateBotRequest, CreateLinkRequest,
-    CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest, DecideApprovalRequest,
-    EditQueuedRequest, Extensions, HarnessDesk, Health, ImportReport, ImportTemplateRequest, Link,
-    LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice, NoticeId, Pairing,
-    PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, ReflexStats, RewindReport,
-    RewindRequest, Room, RoomId, RoomQueue, Routine, RoutineId, RuleId, SaveModelsRequest,
-    SaveReflexRequest, Share, ShareCall, SharePoll, ShareReply, StopResponse, Task,
-    TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile, TestModelRequest,
+    ApprovalId, AuditPage, Bot, BotId, CheckpointInfo, ConfigVersion, CreateBotRequest,
+    CreateLinkRequest, CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest,
+    DecideApprovalRequest, EditQueuedRequest, Extensions, HarnessDesk, Health, ImportReport,
+    ImportTemplateRequest, Link, LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice,
+    NoticeId, Pairing, PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, ReflexStats,
+    RewindReport, RewindRequest, Room, RoomId, RoomQueue, Routine, RoutineId, RuleId,
+    SaveModelsRequest, SaveReflexRequest, Share, ShareCall, SharePoll, ShareReply, StopResponse,
+    Task, TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile, TestModelRequest,
     TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest, UsageSummary,
+    VersionDiff,
 };
 use serde::Deserialize;
 
@@ -309,20 +310,25 @@ pub async fn create_bot(
 ) -> Result<(StatusCode, Json<Bot>), AppError> {
     let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
     let bot = blocking(&state, move |engine| {
-        engine.create_bot_with_profile(
-            &body.name,
-            body.tier.unwrap_or(ModelTier::Mid),
-            body.persona.as_deref().unwrap_or(""),
-            body.harness.unwrap_or_default(),
-            body.harness_command.as_deref().unwrap_or(""),
-            BotProfileOptions {
-                is_master: body.is_master,
-                role: body.role,
-                avatar_shape: body.avatar_shape,
-                avatar_color: body.avatar_color,
-                avatar_image: body.avatar_image,
-            },
-        )
+        engine
+            .create_bot_with_profile(
+                &body.name,
+                body.tier.unwrap_or(ModelTier::Mid),
+                body.persona.as_deref().unwrap_or(""),
+                body.harness.unwrap_or_default(),
+                body.harness_command.as_deref().unwrap_or(""),
+                BotProfileOptions {
+                    is_master: body.is_master,
+                    role: body.role,
+                    avatar_shape: body.avatar_shape,
+                    avatar_color: body.avatar_color,
+                    avatar_image: body.avatar_image,
+                },
+            )
+            .and_then(|bot| {
+                engine.record_version("you", &format!("新建了 Bot「{}」", bot.name))?;
+                Ok(bot)
+            })
     })
     .await?;
     Ok((StatusCode::CREATED, Json(bot)))
@@ -349,7 +355,12 @@ pub async fn update_bot(
         avatar_image: body.avatar_image,
     };
     Ok(Json(
-        blocking(&state, move |engine| engine.update_bot(&bot_id, patch)).await?,
+        blocking(&state, move |engine| {
+            let bot = engine.update_bot(&bot_id, patch)?;
+            engine.record_version("you", &format!("改了 Bot「{}」", bot.name))?;
+            Ok(bot)
+        })
+        .await?,
     ))
 }
 
@@ -358,7 +369,14 @@ pub async fn delete_bot(
     State(state): State<AppState>,
     Path(bot_id): Path<BotId>,
 ) -> Result<StatusCode, AppError> {
-    blocking(&state, move |engine| engine.delete_bot(&bot_id)).await?;
+    blocking(&state, move |engine| {
+        let name = engine.get_bot(&bot_id).map(|bot| bot.name).ok();
+        engine.delete_bot(&bot_id)?;
+        let name = name.unwrap_or_else(|| bot_id.to_string());
+        engine.record_version("you", &format!("删除了 Bot「{name}」"))?;
+        Ok(())
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -666,6 +684,45 @@ pub async fn search_traces(
     };
     let items = blocking(&state, move |engine| engine.search_traces(&filter)).await?;
     Ok(Json(TraceItems { items }))
+}
+
+#[derive(serde::Serialize)]
+pub struct VersionList {
+    items: Vec<ConfigVersion>,
+}
+
+/// 全部配置版本，新的在前。
+pub async fn list_versions(State(state): State<AppState>) -> Result<Json<VersionList>, AppError> {
+    let items = blocking(&state, |engine| engine.list_versions()).await?;
+    Ok(Json(VersionList { items }))
+}
+
+pub async fn get_version(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ConfigVersion>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.get_version(&id)).await?,
+    ))
+}
+
+pub async fn diff_versions(
+    State(state): State<AppState>,
+    Path((from, to)): Path<(String, String)>,
+) -> Result<Json<VersionDiff>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.diff_versions(&from, &to)).await?,
+    ))
+}
+
+/// 切到一个版本（回滚也用它）。
+pub async fn activate_version(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ConfigVersion>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.activate_version(&id)).await?,
+    ))
 }
 
 /// 任务操作的请求体可以不带；带了就必须是合法的 JSON。

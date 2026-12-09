@@ -2155,3 +2155,50 @@ async fn node_trace_and_trace_search_endpoints_work_over_http() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn editing_a_prompt_creates_a_version_that_can_be_rolled_back() {
+    let (app, engine) = app();
+    let call = |request: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap() }
+    };
+    let master = engine.list_bots().unwrap().remove(0);
+    let response = call(send(
+        "PATCH",
+        &format!("/api/bots/{}", master.id),
+        r#"{"persona":"先跑测试"}"#,
+    ))
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let list: serde_json::Value = json(call(get("/api/versions")).await).await;
+    let ids: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["v2", "v1"]);
+    assert_eq!(list["items"][0]["created_by"], "you");
+    assert_eq!(list["items"][0]["active"], true);
+
+    let diff: serde_json::Value = json(call(get("/api/versions/v1/diff/v2")).await).await;
+    assert_eq!(diff["items"][0]["item"], "prompts");
+    assert_eq!(
+        diff["items"][0]["entries"][0]["after"]["persona"],
+        "先跑测试"
+    );
+
+    let response = call(post("/api/versions/v1/activate", "")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let active: serde_json::Value = json(response).await;
+    assert_eq!(
+        (active["id"].as_str(), active["active"].as_bool()),
+        (Some("v1"), Some(true))
+    );
+    assert_eq!(engine.get_bot(&master.id).unwrap().persona, "");
+
+    let missing = call(get("/api/versions/v9")).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}

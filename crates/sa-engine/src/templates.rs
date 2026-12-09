@@ -392,6 +392,7 @@ impl Engine {
             entry = entry.room(&room.id);
         }
         self.audit(entry);
+        self.record_version("import", "导入了团队")?;
         Ok(report)
     }
 }

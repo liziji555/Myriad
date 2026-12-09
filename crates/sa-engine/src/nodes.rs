@@ -45,7 +45,7 @@ impl Engine {
             ));
         }
         let now = now_ms();
-        let node = Node {
+        let mut node = Node {
             id: NodeId::new(),
             source_kind: new.source_kind,
             source_id: new.source_id,
@@ -64,15 +64,20 @@ impl Engine {
             ended_at: None,
             trajectory_path: String::new(),
         };
-        let seq = self.store.write(|tx| {
+        let (node, seq) = self.store.write(|tx| {
+            if node.version_id.is_empty() {
+                crate::versions::record_in_tx(tx, "auto", "开始节点前发现配置变了")?;
+                node.version_id = sa_store::versions::head(tx)?.unwrap_or_default();
+            }
             nodes::insert(tx, &node)?;
-            events::append(
+            let seq = events::append(
                 tx,
                 Some(&node.room_id),
                 EventKind::NodeUpdated,
                 &to_json(&node),
                 now,
-            )
+            )?;
+            Ok((node, seq))
         })?;
         self.publish(seq);
         Ok(node)

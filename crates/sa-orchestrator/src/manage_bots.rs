@@ -108,6 +108,7 @@ impl Tool for CreateBotTool {
         let harness = input.harness.unwrap_or(Harness::Builtin);
         let add_to_room = input.add_to_room;
         let by = self.from.name.clone();
+        let author = by.clone();
 
         let (bot, added, add_note) = db(move || {
             let bot = engine.create_bot_with_profile(
@@ -126,6 +127,7 @@ impl Tool for CreateBotTool {
                     avatar_image: None,
                 },
             )?;
+            engine.record_version(&author, &format!("新建了 Bot「{}」", bot.name))?;
             let mut added = false;
             let mut add_note = String::new();
             if add_to_room {
@@ -218,7 +220,7 @@ impl Tool for UpdateBotTool {
                         input.bot.trim()
                     ))
                 })?;
-            engine.update_bot(
+            let updated = engine.update_bot(
                 &target.id,
                 BotPatch {
                     name: input.new_name,
@@ -226,7 +228,9 @@ impl Tool for UpdateBotTool {
                     tier: input.tier,
                     ..BotPatch::default()
                 },
-            )
+            )?;
+            engine.record_version("主控 Bot", &format!("改了 Bot「{}」", updated.name))?;
+            Ok(updated)
         })
         .await
         .map_err(|e| ToolError(format!("修改 Bot 失败：{e}")))?;
