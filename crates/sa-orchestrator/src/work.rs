@@ -15,8 +15,8 @@ use sa_kernel::{
 };
 use sa_llm::RetryPolicy;
 use sa_protocol::{
-    ArtifactKind, Bot, CreateTaskRequest, Harness, MessageKind, MessageState, ModelTier,
-    PermissionMode, Report, ReportStatus, RoomId, RunState, Sender, Task, TaskId, TaskState,
+    ArtifactKind, Bot, CreateTaskRequest, Harness, MessageKind, MessageState, PermissionMode,
+    Report, ReportStatus, RoomId, RunState, Sender, Task, TaskId, TaskState,
 };
 use sa_tools::{Tool, ToolCtx, ToolError, ToolResult};
 use serde::Deserialize;
