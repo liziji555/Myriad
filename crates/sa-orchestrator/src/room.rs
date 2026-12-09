@@ -884,6 +884,7 @@ async fn turn(
         saving: tokio::sync::Mutex::new(()),
         held: Mutex::new(Some(String::new())),
         pulse: None,
+        trace: None,
     };
     let outcome = match shared.models.resolve(bot.tier) {
         _ if bot.harness != Harness::Builtin => {
@@ -2529,9 +2530,20 @@ pub(crate) struct RoomObserver {
     pub held: Mutex<Option<String>>,
     /// 任务的运行每有一点动静就在这里记下时间，看门狗靠它判断是不是卡住了。对话里没有。
     pub pulse: Option<Arc<AtomicI64>>,
+    /// 任务节点的轨迹；对话里没有。
+    pub trace: Option<Arc<sa_engine::TraceRecorder>>,
 }
 
 impl RoomObserver {
+    fn trace_approval(&self, tool: &str, decision: &str, by: &str) {
+        if let Some(trace) = &self.trace {
+            trace.push(
+                "approval",
+                serde_json::json!({ "tool": tool, "decision": decision, "by": by }),
+            );
+        }
+    }
+
     /// 记一条审计，带上是哪个房间、哪个任务。
     async fn audit(&self, entry: Audit) {
         let task = self.rule_scope.clone().map(sa_protocol::TaskId::from);
@@ -2649,6 +2661,9 @@ impl Observer for RoomObserver {
 
     async fn tool_started(&self, call_id: &str, tool: &str, title: &str, arguments: &str) {
         self.beat();
+        if let Some(trace) = &self.trace {
+            trace.tool_started(call_id, tool, arguments);
+        }
         if leaves_a_mark(tool) {
             // 标题是给人扫一眼的，会截短；留底要留完整的参数——不用批准就做了的那些，只有这里有记录。
             let entry = Audit::bot(&self.bot.name, &format!("tool.{tool}"), title)
@@ -2678,6 +2693,14 @@ impl Observer for RoomObserver {
 
     async fn tool_finished(&self, call_id: &str, end: StepEnd, output: &str) {
         self.beat();
+        if let Some(trace) = &self.trace {
+            let state = match end {
+                StepEnd::Ok => "ok",
+                StepEnd::Failed => "error",
+                StepEnd::Stopped => "cancelled",
+            };
+            trace.tool_finished(call_id, state, output);
+        }
         {
             let mut steps = self.steps.lock().unwrap();
             // 从后往前找：同一个 id 出现两次时（模型偶尔会这样）改最近的那个。
@@ -2709,7 +2732,10 @@ impl Observer for RoomObserver {
                     && !engine.list_links()?.iter().any(|link| link.room_id == room))
             });
             match full.await {
-                Ok(true) => return true,
+                Ok(true) => {
+                    self.trace_approval(request.tool, "auto", "room");
+                    return true;
+                }
                 Ok(false) => {}
                 Err(error) => {
                     tracing::error!(room = %self.room_id, "查不了房间的权限设置：{error}")
@@ -2728,7 +2754,10 @@ impl Observer for RoomObserver {
         if let Some(key) = key.clone() {
             let (engine, room, tool) = (engine.clone(), self.room_id.clone(), rule_tool.clone());
             match db(move || engine.is_always_allowed(&room, &tool, &key)).await {
-                Ok(true) => return true,
+                Ok(true) => {
+                    self.trace_approval(request.tool, "always", "rule");
+                    return true;
+                }
                 Ok(false) => {}
                 Err(error) => tracing::error!(room = %self.room_id, "查不了已保存的许可：{error}"),
             }
@@ -2743,7 +2772,10 @@ impl Observer for RoomObserver {
             let (engine, room) = (engine.clone(), self.room_id.clone());
             match db(move || engine.is_always_allowed(&room, &tool, ALL_COMMANDS)).await {
                 // 往外发东西的命令不在「都允许」里面：照样问。
-                Ok(true) if !publishes(command) => return true,
+                Ok(true) if !publishes(command) => {
+                    self.trace_approval(request.tool, "task", "rule");
+                    return true;
+                }
                 Ok(true) => can_allow_task = false,
                 Ok(false) => {}
                 Err(error) => tracing::error!(room = %self.room_id, "查不了已保存的许可：{error}"),
@@ -2824,6 +2856,15 @@ impl Observer for RoomObserver {
             Audit::system(action, summary)
         };
         self.audit(entry.detail(request.reason)).await;
+        let (traced, by) = match action {
+            "approval.allowed" => ("once", "you"),
+            "approval.allowed_always" => ("always", "you"),
+            "approval.allowed_task" => ("task", "you"),
+            "approval.denied" => ("deny", "you"),
+            "approval.expired" => ("deny", "timeout"),
+            _ => ("deny", "stopped"),
+        };
+        self.trace_approval(request.tool, traced, by);
         let allowed = decision != ApprovalDecision::Deny;
         if let (ApprovalDecision::Always, Some(key)) = (decision, key) {
             let (engine, room, tool) = (engine.clone(), self.room_id.clone(), rule_tool.clone());
@@ -2853,6 +2894,17 @@ impl Observer for RoomObserver {
 
     async fn usage(&self, model: &str, usage: Usage) {
         self.beat();
+        if let Some(trace) = &self.trace {
+            trace.push(
+                "model_call",
+                serde_json::json!({
+                    "model": model,
+                    "input_tokens": usage.input_tokens,
+                    "cached": usage.cached_tokens,
+                    "output_tokens": usage.output_tokens,
+                }),
+            );
+        }
         crate::budget::record(
             &self.shared,
             &self.room_id,

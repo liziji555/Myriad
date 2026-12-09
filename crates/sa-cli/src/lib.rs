@@ -18,6 +18,7 @@ mod service;
 mod share;
 mod task;
 mod team;
+mod trace;
 mod update;
 mod usage;
 
@@ -100,6 +101,11 @@ enum Command {
     Usage,
     /// 审计日志：谁在什么时候批准了什么、执行了什么、改了什么（不能和 sa serve 同时运行）
     Audit(audit::AuditArgs),
+    /// 节点轨迹：看一个节点做了什么，或跨节点按失败签名、时间、文字查（不能和 sa serve 同时运行）
+    Trace {
+        #[command(subcommand)]
+        command: trace::TraceCommand,
+    },
     /// 检查配置、密钥、数据库、端口是否正常（加 --json 导出脱敏诊断报告）
     Doctor {
         /// 以脱敏 JSON 格式导出诊断报告（不含密钥或聊天内容）
@@ -139,6 +145,7 @@ pub fn run() -> ExitCode {
         Command::Task(args) => task::run(&data_dir, args),
         Command::Usage => usage::run(&data_dir),
         Command::Audit(args) => audit::run(&data_dir, args),
+        Command::Trace { command } => trace::run(&data_dir, command),
         Command::Doctor { json } => Ok(doctor::run_with_options(&data_dir, json)),
         Command::Update(args) => update::run(args).map(|()| ExitCode::SUCCESS),
     });

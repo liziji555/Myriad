@@ -88,6 +88,32 @@ impl Orchestrator {
             Some(Arc::new(sa_tools::CheckpointStore::new(dir)));
     }
 
+    /// 启用节点轨迹（04 第 5 节）：任务节点结束时写进 `dir`，插件的 `host/trace/query` 也从这里查。
+    pub fn use_traces(&self, dir: PathBuf) {
+        *self.shared.traces.lock().unwrap() = Some(dir);
+        let engine = self.shared.engine.clone();
+        self.shared.plugins.set_trace_source(Arc::new(
+            move |p: sa_protocol::plugin::HostTraceQueryParams| {
+                let code = match p.failure_code.as_deref() {
+                    Some(raw) => match sa_protocol::FailureCode::parse(raw) {
+                        Some(code) => Some(code),
+                        None => return vec![],
+                    },
+                    None => None,
+                };
+                let query = sa_engine::TraceQuery {
+                    node: p.node.map(sa_protocol::NodeId::from),
+                    task: p.task.map(sa_protocol::TaskId::from),
+                    code,
+                    since_ms: p.since_ms,
+                    text: None,
+                    limit: p.limit,
+                };
+                engine.search_traces(&query).unwrap_or_default()
+            },
+        ));
+    }
+
     /// 启用生命周期钩子（`PreToolUse` / `PostToolUse` / `Stop`）：
     /// 按 P2-4 归位规则自动作为兼容内置插件 `legacy-config-hooks` 登记到 `PluginHost`。
     pub fn use_hooks(&self, rules: Vec<sa_tools::HookRule>) {

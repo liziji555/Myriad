@@ -415,6 +415,31 @@ async fn host_services_enforce_trace_permission_and_unknown_method() {
         "expected trace query items, got: {allowed_msg}"
     );
 
+    // 主控接上轨迹来源后，查询走到那里，参数原样传过去
+    host.set_trace_source(std::sync::Arc::new(|params| {
+        vec![json!({ "type": "header", "limit": params.limit })]
+    }));
+    let sourced_val = host
+        .call_plugin(
+            "with-trace",
+            "hook",
+            methods::HOOK_RUN,
+            json!({
+                "event": "pre_tool_use",
+                "room": "r1",
+                "input": { "action": "query_trace" }
+            }),
+            Duration::from_secs(3),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let sourced_msg = sourced_val["message"].as_str().unwrap();
+    assert!(
+        sourced_msg.contains(r#""items":[{"limit":5,"type":"header"}]"#),
+        "expected sourced trace items, got: {sourced_msg}"
+    );
+
     host.shutdown_all().await;
 }
 
