@@ -10,7 +10,7 @@ body,
 }
 body {
   margin: 0;
-  background: var(--sa-backdrop) fixed;
+  background: var(--sa-backdrop);
   color: var(--sa-fg);
   font: var(--sa-text-base) / 1.5 var(--sa-font);
   -webkit-font-smoothing: antialiased;
@@ -3846,7 +3846,7 @@ button.sa-row:hover {
 .sa-workspace > .sa-main {
   grid-row: 1;
   grid-column: 1;
-  background: color-mix(in srgb, var(--sa-bg) 42%, transparent);
+  background: var(--sa-bg);
 }
 .sa-workspace > .sa-panel {
   grid-row: 1;
@@ -7028,4 +7028,63 @@ button.sa-row:hover {
 /* 窄条只有一列头像，不出现横向滚动条。 */
 .sa-sidebar[data-collapsed="true"] .sa-sidebar-body {
   overflow-x: hidden;
+}
+
+/* ---- 视觉收口：主 Bot 卡铺满左栏、主线淡入、自己说话的节点更轻 ---------------- */
+.sa-sidebar .sa-master-hero {
+  width: 100%;
+  border-color: var(--sa-border);
+  background: var(--sa-bg-raised);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+.sa-sidebar .sa-master-hero:hover {
+  border-color: var(--sa-border-strong);
+  background: var(--sa-bg-raised);
+}
+.sa-sidebar .sa-master-hero[data-selected="true"] {
+  border-color: color-mix(in srgb, var(--sa-accent) 40%, var(--sa-border));
+  background: color-mix(in srgb, var(--sa-accent) 6%, var(--sa-bg-raised));
+}
+.sa-sidebar .sa-master-hero .sa-master-card {
+  padding: 16px 8px 12px;
+}
+.sa-sidebar[data-collapsed="true"] .sa-master-hero,
+.sa-sidebar[data-collapsed="true"] .sa-master-hero:hover {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.sa-sidebar-body > .sa-section-empty {
+  margin: var(--sa-space-1) var(--sa-space-2) 0;
+  padding: var(--sa-space-3);
+  border: 1px dashed var(--sa-border-strong);
+  border-radius: var(--sa-radius-lg);
+  color: var(--sa-fg-muted);
+  font-size: var(--sa-text-sm);
+  text-align: center;
+}
+.sa-sidebar[data-collapsed="true"] .sa-sidebar-body > .sa-section-empty {
+  display: none;
+}
+.sa-messages::before {
+  background: linear-gradient(to bottom, transparent, var(--sa-border) 48px);
+}
+.sa-msg[data-mine="true"][data-kind="chat"] > .sa-line-node {
+  top: 10px;
+  left: calc(-1 * var(--sa-gutter) + 9px);
+  width: 10px;
+  height: 10px;
+  border: 2px solid color-mix(in srgb, var(--sa-accent) 55%, var(--sa-border));
+  background: var(--sa-bg);
+  box-shadow: 0 0 0 4px var(--sa-bg);
+}
+.sa-empty {
+  gap: var(--sa-space-4);
+}
+.sa-empty h2 {
+  font-size: var(--sa-text-xl);
+}
+.sa-empty p {
+  max-width: 520px;
+  line-height: 1.6;
 }
