@@ -219,9 +219,10 @@ static RANDOM_ID: LazyLock<Regex> =
 /// 一次请求的规范化：真实值 ↔ 占位符。
 struct Normalizer {
     /// 真实值 → 占位符，按真实值从长到短排，替换时长的先换，免得一个目录是另一个的前缀时换坏。
+    /// 工具参数是 JSON，里面的 Windows 路径反斜杠是转义过的：转义后的写法也换成同一个占位符。
     pairs: Vec<(String, String)>,
-    /// 占位符 → 放的时候用的真实值。
-    back: Vec<(String, String)>,
+    /// 占位符 → 放的时候用的真实值，和它在 JSON 里的写法。
+    back: Vec<(String, String, String)>,
 }
 
 impl Normalizer {
@@ -233,8 +234,12 @@ impl Normalizer {
             let mark = format!("⟦root{i}⟧");
             for form in forms {
                 pairs.push((form.clone(), mark.clone()));
+                let escaped = json_escape(form);
+                if escaped != *form {
+                    pairs.push((escaped, mark.clone()));
+                }
             }
-            back.push((mark, forms[0].clone()));
+            back.push((mark, forms[0].clone(), json_escape(&forms[0])));
         }
         let mut ids = Vec::new();
         visit_strings(request, &mut |text| {
@@ -246,7 +251,7 @@ impl Normalizer {
         });
         for (i, id) in ids.into_iter().enumerate() {
             let mark = format!("⟦id{i}⟧");
-            back.push((mark.clone(), id.clone()));
+            back.push((mark.clone(), id.clone(), id.clone()));
             pairs.push((id, mark));
         }
         pairs.sort_by_key(|(real, _)| std::cmp::Reverse(real.len()));
@@ -261,13 +266,19 @@ impl Normalizer {
             })
     }
 
-    fn unmask(&self, text: &str) -> String {
+    /// `json`：`text` 是 JSON 片段（工具参数），换回去的值要转义。
+    fn unmask(&self, text: &str, json: bool) -> String {
         self.back
             .iter()
-            .fold(text.to_string(), |text, (mark, real)| {
-                text.replace(mark, real)
+            .fold(text.to_string(), |text, (mark, real, escaped)| {
+                text.replace(mark, if json { escaped } else { real })
             })
     }
+}
+
+fn json_escape(text: &str) -> String {
+    let quoted = serde_json::to_string(text).expect("字符串总能写成 JSON");
+    quoted[1..quoted.len() - 1].to_string()
 }
 
 fn visit_strings(value: &Value, f: &mut impl FnMut(&str)) {
@@ -338,14 +349,18 @@ fn coalesce(events: &[StreamEvent]) -> Vec<StreamEvent> {
     out
 }
 
-fn map_event(event: StreamEvent, f: impl Fn(&str) -> String) -> StreamEvent {
+/// `f` 的第二个参数：这段文字是不是 JSON（工具参数）。
+fn map_event(event: StreamEvent, f: impl Fn(&str, bool) -> String) -> StreamEvent {
     match event {
-        StreamEvent::TextDelta(t) => StreamEvent::TextDelta(f(&t)),
-        StreamEvent::ReasoningDelta(t) => StreamEvent::ReasoningDelta(f(&t)),
-        StreamEvent::ToolCallStart { id, name } => StreamEvent::ToolCallStart { id: f(&id), name },
+        StreamEvent::TextDelta(t) => StreamEvent::TextDelta(f(&t, false)),
+        StreamEvent::ReasoningDelta(t) => StreamEvent::ReasoningDelta(f(&t, false)),
+        StreamEvent::ToolCallStart { id, name } => StreamEvent::ToolCallStart {
+            id: f(&id, false),
+            name,
+        },
         StreamEvent::ToolCallArgsDelta { id, json_fragment } => StreamEvent::ToolCallArgsDelta {
-            id: f(&id),
-            json_fragment: f(&json_fragment),
+            id: f(&id, false),
+            json_fragment: f(&json_fragment, true),
         },
         other => other,
     }
@@ -382,7 +397,7 @@ impl Provider for Recorded {
                     .partition(|e| matches!(e, StreamEvent::Done { .. }));
                 let events = body
                     .into_iter()
-                    .map(move |e| map_event(e, |t| normalizer.unmask(t)))
+                    .map(move |e| map_event(e, |t, json| normalizer.unmask(t, json)))
                     .chain(std::iter::once(StreamEvent::Usage(Usage::default())))
                     .chain(done)
                     .map(Ok);
@@ -407,7 +422,7 @@ impl Provider for Recorded {
                             finished = true;
                             let tape: Vec<_> = coalesce(&seen)
                                 .into_iter()
-                                .map(|e| map_event(e, |t| normalizer.mask(t)))
+                                .map(|e| map_event(e, |t, _| normalizer.mask(t)))
                                 .collect();
                             if let Err(e) = cassettes.save(&hash, &model, &tape) {
                                 tracing::warn!("录制模型响应失败：{e}");
@@ -649,6 +664,19 @@ mod tests {
             again.tool_calls[0].arguments,
             format!(r#"{{"task":"{second_id}"}}"#)
         );
+
+        // 在 Linux 上录的工具参数里有路径，在 Windows 上放：换回去的路径在 JSON 里要转义。
+        let path_mock = Arc::new(MockProvider::scripted([MockReply::tool_calls(
+            "",
+            &[("c2", "read", r#"{"path":"/run/one/a.txt"}"#)],
+        )]));
+        let linux = cassettes.wrap(path_mock.clone(), &[PathBuf::from("/run/one")]);
+        call(linux.as_ref(), ask("/run/one", "读")).await;
+        let windows = cassettes.wrap(path_mock.clone(), &[PathBuf::from(r"\\?\C:\run\two")]);
+        let again = call(windows.as_ref(), ask(r"C:\run\two", "读")).await;
+        assert_eq!(path_mock.requests().len(), 1);
+        let args: Value = serde_json::from_str(&again.tool_calls[0].arguments).unwrap();
+        assert_eq!(args["path"], r"C:\run\two/a.txt");
 
         // 数据目录写成相对路径时，提示词里是绝对路径。
         let third = cassettes.wrap(mock.clone(), &[PathBuf::from("rel/three")]);
