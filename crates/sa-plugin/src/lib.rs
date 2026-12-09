@@ -25,7 +25,7 @@ pub use compat::{
     default_compat_host_config, schema_validator, test_plugin_directory, validate_schema_value,
     CompatCheckItem, CompatReport,
 };
-pub use host::{HostConfig, PluginHost, PluginState, PluginStatus};
+pub use host::{HostConfig, PluginHost, PluginState, PluginStatus, TraceSource};
 pub use legacy_hooks::{PluginHookBackend, LEGACY_HOOKS_PLUGIN_NAME, LEGACY_HOOKS_VERSION};
 pub use legacy_mcp::{legacy_mcp_plugin_name, LEGACY_MCP_PLUGIN_PREFIX, LEGACY_MCP_VERSION};
 pub use legacy_skills::{MY_SKILLS_PLUGIN_NAME, MY_SKILLS_VERSION};

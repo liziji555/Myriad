@@ -122,7 +122,13 @@ impl Tool for ShellTool {
         let stdout = tree.stdout().expect("上面设置了管道");
         let stderr = tree.stderr().expect("上面设置了管道");
         let output = async {
-            let (out, err) = tokio::join!(read_capped(stdout), read_capped(stderr));
+            // 有产物库时完整输出会归档，多留一些；没有就只留模型看得下的那么多。
+            let cap = if ctx.artifacts.is_some() {
+                crate::artifacts::MAX_ARCHIVED_STREAM_BYTES
+            } else {
+                MAX_OUTPUT_BYTES
+            };
+            let (out, err) = tokio::join!(read_capped(stdout, cap), read_capped(stderr, cap));
             (out, err)
         };
 
@@ -185,8 +191,8 @@ impl Tool for ShellTool {
 }
 
 /// 读到结束，但只留开头和结尾各一半，中间超出的部分丢掉，内存不会跟着输出一直涨。
-async fn read_capped(mut stream: impl AsyncRead + Unpin) -> Vec<u8> {
-    let half = MAX_OUTPUT_BYTES / 2;
+async fn read_capped(mut stream: impl AsyncRead + Unpin, cap: usize) -> Vec<u8> {
+    let half = cap / 2;
     let mut head = Vec::new();
     let mut tail = std::collections::VecDeque::new();
     let mut dropped = 0usize;

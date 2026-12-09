@@ -885,8 +885,8 @@ async fn run_one(
                     let max = tool.max_result_chars();
                     let work = async {
                         let res = match tool.call(input.clone(), ctx).await {
-                            Ok(text) => Ok(clip_and_spill(text, max, spill_dir, &call.id).await),
-                            Err(e) => Err(clip_and_spill(e.0, max, spill_dir, &call.id).await),
+                            Ok(text) => Ok(fit_result(text, max, ctx, spill_dir, &call.id).await),
+                            Err(e) => Err(fit_result(e.0, max, ctx, spill_dir, &call.id).await),
                         };
                         if let Some(hooks) = hooks {
                             let (ok, out_ref) = match &res {
@@ -933,6 +933,34 @@ async fn run_one(
     };
     observer.tool_finished(&call.id, end, output).await;
     result
+}
+
+/// 超长的结果：有产物库就全文归档，交给模型开头结尾和句柄；没有就截短，完整内容另存一份。
+async fn fit_result(
+    text: String,
+    max_chars: usize,
+    ctx: &ToolCtx,
+    spill_dir: Option<&std::path::Path>,
+    call_id: &str,
+) -> String {
+    if let Some(store) = ctx.artifacts.clone() {
+        if text.chars().count() > max_chars {
+            let (text, saved) = tokio::task::spawn_blocking(move || {
+                let saved = store.put(text.as_bytes());
+                (text, saved)
+            })
+            .await
+            .expect("归档不会 panic");
+            match saved {
+                Ok(artifact) => return sa_tools::pack_artifact(&text, &artifact, max_chars),
+                Err(error) => {
+                    tracing::warn!("长结果没归档进产物库：{error}");
+                    return clip_and_spill(text, max_chars, spill_dir, call_id).await;
+                }
+            }
+        }
+    }
+    clip_and_spill(text, max_chars, spill_dir, call_id).await
 }
 
 /// 超长的结果截短后交给模型，完整内容另存一份，并在结果末尾注明存在哪。
@@ -1244,6 +1272,33 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    #[tokio::test]
+    async fn long_results_go_to_the_artifact_store_and_the_model_gets_a_handle() {
+        let mut rig = rig();
+        let store = Arc::new(sa_tools::ArtifactStore::new(
+            rig._dir.path().join("artifacts"),
+        ));
+        rig.ctx.artifacts = Some(store.clone());
+        let provider = MockProvider::scripted([
+            MockReply::tool_calls("", &[("c1", "probe", r#"{"long":true}"#)]),
+            MockReply::text("好了"),
+        ]);
+        rig.turn(
+            &provider,
+            vec![vec![says("跑", 1)]],
+            &Recorder::default(),
+            &CancellationToken::new(),
+        )
+        .await;
+
+        let (content, _) = rig.tool_results().remove(0);
+        let start = content.find("[产物 a_").expect(&content) + "[产物 ".len();
+        let id: String = content[start..].chars().take(66).collect();
+        let full = store.read(&id, 0, 4096).unwrap();
+        assert_eq!(String::from_utf8(full.bytes).unwrap(), "长".repeat(200));
+        assert!(content.chars().count() < 200 + 200, "{content}");
     }
 
     #[tokio::test]

@@ -267,11 +267,25 @@ pub(crate) fn guard(
     provider: Arc<dyn Provider>,
     task: Option<TaskId>,
 ) -> Arc<dyn Provider> {
-    Arc::new(Guarded {
+    let guarded: Arc<dyn Provider> = Arc::new(Guarded {
         shared: shared.clone(),
         inner: provider,
         task,
-    })
+    });
+    // 录制层在额度外面：回放命中不花钱，额度用完也能放；没命中才过额度检查去真的调用。
+    let cassettes = shared.cassettes.lock().unwrap().clone();
+    match cassettes {
+        Some(cassettes) => {
+            let settings = &shared.settings;
+            let roots = [
+                settings.fence.root().to_path_buf(),
+                settings.work_dir.clone(),
+                settings.sessions_dir.clone(),
+            ];
+            cassettes.wrap(guarded, &roots)
+        }
+        None => guarded,
+    }
 }
 
 struct Guarded {

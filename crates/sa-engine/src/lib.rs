@@ -14,6 +14,7 @@ mod master;
 mod messages;
 mod nodes;
 mod plans;
+mod profile;
 mod queue;
 mod reflexes;
 mod result_card;
@@ -23,6 +24,8 @@ mod rules;
 mod tasks;
 mod team;
 mod templates;
+mod trace;
+mod versions;
 
 use sa_protocol::{
     Bot, BotId, BotKind, Event, EventKind, Message, MessageDelta, MessageId, Millis, ModelTier,
@@ -58,6 +61,7 @@ pub use plans::{
     format_plan_brief, next_plan_steps, step_status_label, validate_plan_revision, PlanStepPatch,
     MAX_PLAN_REASON_CHARS, MAX_PLAN_STEPS, MAX_STEP_ID_CHARS, MAX_STEP_TEXT_CHARS,
 };
+pub use profile::{format_estimate, lang_of, model_of, FORM_CODE, MIN_SAMPLES, WEAK_BELOW};
 pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, Suspect, TrialReport, REFLEX_TOOL};
 pub use result_card::{
     extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY, NODE_END_VETO_PREFIX,
@@ -81,6 +85,10 @@ pub use templates::{
     parse_template, template_file_name, template_text, MAX_TEMPLATE_BOTS, MAX_TEMPLATE_BYTES,
     TEMPLATE_VERSION,
 };
+pub use trace::{
+    append_trace, read_trace, redact_secrets, redact_value, TraceQuery, TraceRecorder, REDACTED,
+};
+pub use versions::{VERSION_ITEMS, VERSION_STATE_ACTIVE};
 pub const MAX_ROOM_NAME_CHARS: usize = 60;
 pub const MAX_MESSAGE_CHARS: usize = 100_000;
 /// 流式片段的广播缓冲。订阅者落后超过这个数会收到 `Lagged`，应当重新取快照。
@@ -125,6 +133,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(store: Store) -> Result<Self> {
         let head = store.read(events::head)?;
+        store.write(|tx| versions::ensure_baseline(tx, "升级到带配置版本的核心前的配置"))?;
         Ok(Self {
             store,
             head: watch::Sender::new(head),
@@ -168,6 +177,7 @@ impl Engine {
                 &to_json(&room),
                 now,
             )?;
+            versions::ensure_baseline(tx, "初始配置")?;
             Ok(Some(seq))
         })?;
         if let Some(seq) = seq {

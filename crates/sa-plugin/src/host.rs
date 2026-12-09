@@ -193,7 +193,13 @@ struct HostInner {
     log_history: Mutex<BTreeMap<String, VecDeque<String>>>,
     notifications: Mutex<Vec<(String, HostNotifyParams)>>,
     events: broadcast::Sender<PluginStatus>,
+    trace_source: Mutex<Option<TraceSource>>,
+    artifacts: Mutex<Option<Arc<sa_tools::ArtifactStore>>>,
 }
+
+/// `host/trace/query` 的数据来源：主控把轨迹检索接进来，没接时返回空。
+pub type TraceSource =
+    Arc<dyn Fn(sa_protocol::plugin::HostTraceQueryParams) -> Vec<Value> + Send + Sync>;
 
 /// Myriad 插件宿主（02 插件协议 第 11 节）。
 #[derive(Clone)]
@@ -223,8 +229,20 @@ impl PluginHost {
                 log_history: Mutex::new(BTreeMap::new()),
                 notifications: Mutex::new(Vec::new()),
                 events,
+                trace_source: Mutex::new(None),
+                artifacts: Mutex::new(None),
             }),
         }
+    }
+
+    /// 接上 `host/trace/query` 的数据来源（只有声明了 `permissions.trace.read` 的插件能查）。
+    pub fn set_trace_source(&self, source: TraceSource) {
+        *self.inner.trace_source.lock().unwrap() = Some(source);
+    }
+
+    /// 接上 `host/artifact/get`、`host/artifact/put` 用的产物库。
+    pub fn set_artifacts(&self, store: Arc<sa_tools::ArtifactStore>) {
+        *self.inner.artifacts.lock().unwrap() = Some(store);
     }
 
     pub fn plugins_dir(&self) -> &Path {
@@ -2827,8 +2845,154 @@ struct HostCallbackBridge {
     undo: Arc<Mutex<UndoTable>>,
 }
 
+/// `host/artifact/get` 一次最多读这么多字节；不给 `limit` 时按协议的句柄阈值读。
+const MAX_ARTIFACT_READ_BYTES: u64 = 1024 * 1024;
+/// `host/artifact/put` 一次最多存这么多字节（单条消息本来就有 4 MiB 上限）。
+const MAX_ARTIFACT_PUT_BYTES: usize = 4 * 1024 * 1024;
+
+impl HostCallbackBridge {
+    fn artifact_store(
+        &self,
+    ) -> std::result::Result<Arc<sa_tools::ArtifactStore>, sa_protocol::plugin::JsonRpcError> {
+        if !self.active.load(Ordering::SeqCst) {
+            return Err(sa_protocol::plugin::JsonRpcError {
+                code: error_code::SHUTTING_DOWN,
+                message: "插件已停用或正在关闭".into(),
+                data: None,
+            });
+        }
+        self.inner.artifacts.lock().unwrap().clone().ok_or_else(|| {
+            sa_protocol::plugin::JsonRpcError {
+                code: error_code::DEPENDENCY_UNAVAILABLE,
+                message: "主控没有启用产物库".into(),
+                data: None,
+            }
+        })
+    }
+}
+
+fn artifact_error(message: String, code: i32) -> sa_protocol::plugin::JsonRpcError {
+    sa_protocol::plugin::JsonRpcError {
+        code,
+        message,
+        data: None,
+    }
+}
+
 #[async_trait]
 impl HostCallbacks for HostCallbackBridge {
+    async fn artifact_get(
+        &self,
+        _plugin: &str,
+        params: sa_protocol::plugin::HostArtifactGetParams,
+    ) -> std::result::Result<
+        sa_protocol::plugin::HostArtifactGetResult,
+        sa_protocol::plugin::JsonRpcError,
+    > {
+        use base64::Engine as _;
+        let store = self.artifact_store()?;
+        if store.locate(&params.artifact).is_none() {
+            return Err(artifact_error(
+                format!("{} 不是产物句柄", params.artifact),
+                error_code::INVALID_PARAMS,
+            ));
+        }
+        let limit = params
+            .limit
+            .unwrap_or(sa_protocol::plugin::ARTIFACT_HANDLE_THRESHOLD_BYTES as u64)
+            .clamp(1, MAX_ARTIFACT_READ_BYTES) as usize;
+        let slice =
+            tokio::task::spawn_blocking(move || store.read(&params.artifact, params.offset, limit))
+                .await
+                .map_err(|e| artifact_error(e.to_string(), error_code::INTERNAL_ERROR))?
+                .map_err(|e| {
+                    artifact_error(format!("读不了产物：{e}"), error_code::INVALID_PARAMS)
+                })?;
+        let (content, encoding) = match String::from_utf8(slice.bytes) {
+            Ok(text) => (text, "utf8"),
+            Err(raw) => (
+                base64::engine::general_purpose::STANDARD.encode(raw.as_bytes()),
+                "base64",
+            ),
+        };
+        Ok(sa_protocol::plugin::HostArtifactGetResult {
+            content,
+            encoding: encoding.into(),
+            total_size: slice.total,
+            eof: slice.eof,
+            mime: None,
+        })
+    }
+
+    async fn artifact_put(
+        &self,
+        _plugin: &str,
+        params: sa_protocol::plugin::HostArtifactPutParams,
+    ) -> std::result::Result<
+        sa_protocol::plugin::HostArtifactPutResult,
+        sa_protocol::plugin::JsonRpcError,
+    > {
+        use base64::Engine as _;
+        let store = self.artifact_store()?;
+        let bytes = match params.encoding.as_deref().unwrap_or("utf8") {
+            "utf8" => params.content.into_bytes(),
+            "base64" => base64::engine::general_purpose::STANDARD
+                .decode(params.content.as_bytes())
+                .map_err(|e| {
+                    artifact_error(format!("base64 不对：{e}"), error_code::INVALID_PARAMS)
+                })?,
+            other => {
+                return Err(artifact_error(
+                    format!("不认识的编码：{other}"),
+                    error_code::INVALID_PARAMS,
+                ))
+            }
+        };
+        if bytes.len() > MAX_ARTIFACT_PUT_BYTES {
+            return Err(artifact_error(
+                format!(
+                    "产物太大：{} 字节，上限 {MAX_ARTIFACT_PUT_BYTES}",
+                    bytes.len()
+                ),
+                error_code::MESSAGE_TOO_LARGE,
+            ));
+        }
+        let artifact = tokio::task::spawn_blocking(move || store.put(&bytes))
+            .await
+            .map_err(|e| artifact_error(e.to_string(), error_code::INTERNAL_ERROR))?
+            .map_err(|e| artifact_error(format!("存不了产物：{e}"), error_code::INTERNAL_ERROR))?;
+        Ok(sa_protocol::plugin::HostArtifactPutResult {
+            artifact: artifact.id,
+            size: artifact.size,
+            mime: params.mime,
+        })
+    }
+
+    async fn trace_query(
+        &self,
+        _plugin: &str,
+        params: sa_protocol::plugin::HostTraceQueryParams,
+    ) -> std::result::Result<
+        sa_protocol::plugin::HostTraceQueryResult,
+        sa_protocol::plugin::JsonRpcError,
+    > {
+        if !self.active.load(Ordering::SeqCst) {
+            return Err(sa_protocol::plugin::JsonRpcError {
+                code: error_code::SHUTTING_DOWN,
+                message: "插件已停用或正在关闭".into(),
+                data: None,
+            });
+        }
+        let source = self.inner.trace_source.lock().unwrap().clone();
+        let items = match source {
+            Some(source) => tokio::task::spawn_blocking(move || source(params))
+                .await
+                .unwrap_or_default(),
+            None => vec![],
+        };
+        Ok(sa_protocol::plugin::HostTraceQueryResult { items })
+    }
+
     async fn notify(
         &self,
         plugin: &str,

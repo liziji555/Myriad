@@ -2015,3 +2015,200 @@ async fn reflexes_guard_tools_and_remind_on_results() {
     assert_eq!(status(delete(&gone)).await, StatusCode::NOT_FOUND);
     assert_eq!(status(get(&gone)).await, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn artifacts_are_read_in_pages_over_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = dir.path().join("artifacts");
+    let (app, _) = app_with(|state| {
+        state.orchestrator().use_artifacts(artifacts.clone());
+        state
+    });
+    let stored = sa_tools::ArtifactStore::new(&artifacts)
+        .put("0123456789".as_bytes())
+        .unwrap();
+
+    let page: serde_json::Value = json(
+        app.clone()
+            .oneshot(get(&format!(
+                "/api/artifacts/{}?offset=3&limit=4",
+                stored.id
+            )))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page["content"], "3456");
+    assert_eq!(page["total_size"], 10);
+    assert_eq!(page["eof"], false);
+
+    let bad = app
+        .clone()
+        .oneshot(get("/api/artifacts/..%2Fsecret"))
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let missing = app
+        .oneshot(get(&format!("/api/artifacts/a_{}", "0".repeat(64))))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn node_trace_and_trace_search_endpoints_work_over_http() {
+    let (app, engine) = app();
+    let dir = tempfile::tempdir().unwrap();
+    let room = engine.list_rooms().unwrap().remove(0);
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = engine
+        .create_task(sa_engine::NewTask {
+            room_id: room.id.clone(),
+            title: "轨迹接口测试".into(),
+            scope: "测试 /api/nodes/{id}/trace 与 /api/trace/search".into(),
+            acceptance: String::new(),
+            owner_bot_id: Some(bot.id.clone()),
+            created_by: sa_protocol::Sender::User,
+            workspace: String::new(),
+        })
+        .unwrap();
+    let node = engine
+        .create_node(sa_engine::NewNode {
+            source_kind: sa_protocol::NodeSourceKind::TaskRun,
+            source_id: "run_trace".into(),
+            room_id: room.id,
+            task_id: Some(task.id.clone()),
+            step_id: None,
+            bot_id: bot.id,
+            version_id: String::new(),
+            retry_of: None,
+            state: sa_protocol::NodeState::Running,
+        })
+        .unwrap();
+    let path = dir.path().join("n.jsonl");
+    let trace = sa_engine::TraceRecorder::new(serde_json::json!({ "node": node.id.to_string() }));
+    trace.tool_started("c1", "shell", r#"{"command":"cargo test"}"#);
+    trace.tool_finished("c1", "error", "handoffs::restart_marks_failed 失败");
+    trace.push("verdict", serde_json::json!({ "verdict": "failure" }));
+    trace.write(&path).unwrap();
+    let sig = sa_engine::make_failure_signature(sa_protocol::FailureCode::Test, "x");
+    engine
+        .finish_node(
+            &node.id,
+            sa_engine::NodeFinish {
+                state: sa_protocol::NodeState::Failed,
+                verdict: sa_protocol::NodeVerdict::Failure,
+                verdict_note: String::new(),
+                signatures: vec![sig],
+                cost: 0.0,
+                trajectory_path: path.display().to_string(),
+            },
+        )
+        .unwrap();
+
+    let page: serde_json::Value = json(
+        app.clone()
+            .oneshot(get(&format!(
+                "/api/nodes/{}/trace?offset=1&limit=1",
+                node.id
+            )))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["items"][0]["tool"], "shell");
+
+    let found: serde_json::Value = json(
+        app.clone()
+            .oneshot(get(
+                "/api/trace/search?code=F-TEST&text=restart_marks_failed",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(found["items"].as_array().unwrap().len(), 1);
+    assert_eq!(found["items"][0]["node"], node.id.to_string());
+
+    let none: serde_json::Value = json(
+        app.clone()
+            .oneshot(get("/api/trace/search?code=F-SCOPE"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(none["items"].as_array().unwrap().is_empty());
+    assert_eq!(
+        app.clone()
+            .oneshot(get("/api/trace/search?code=F-NOPE"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.oneshot(get("/api/nodes/nod_nope/trace"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn editing_a_prompt_creates_a_version_that_can_be_rolled_back() {
+    let (app, engine) = app();
+    let call = |request: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap() }
+    };
+    let master = engine.list_bots().unwrap().remove(0);
+    let response = call(send(
+        "PATCH",
+        &format!("/api/bots/{}", master.id),
+        r#"{"persona":"先跑测试"}"#,
+    ))
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let list: serde_json::Value = json(call(get("/api/versions")).await).await;
+    let ids: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["v2", "v1"]);
+    assert_eq!(list["items"][0]["created_by"], "you");
+    assert_eq!(list["items"][0]["active"], true);
+
+    let diff: serde_json::Value = json(call(get("/api/versions/v1/diff/v2")).await).await;
+    assert_eq!(diff["items"][0]["item"], "prompts");
+    assert_eq!(
+        diff["items"][0]["entries"][0]["after"]["persona"],
+        "先跑测试"
+    );
+
+    let response = call(post("/api/versions/v1/activate", "")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let active: serde_json::Value = json(response).await;
+    assert_eq!(
+        (active["id"].as_str(), active["active"].as_bool()),
+        (Some("v1"), Some(true))
+    );
+    assert_eq!(engine.get_bot(&master.id).unwrap().persona, "");
+
+    let missing = call(get("/api/versions/v9")).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_self_profile_starts_empty() {
+    let (app, _engine) = app();
+    let response = app.oneshot(get("/api/profile")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let profile: serde_json::Value = json(response).await;
+    assert_eq!(profile["entries"], serde_json::json!([]));
+    assert_eq!(profile["calibration"], serde_json::json!([]));
+}

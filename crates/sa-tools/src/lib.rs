@@ -3,6 +3,7 @@
 //! 文件类工具只能看工作目录里面的东西，见 [`fence`]。
 //! 技能（写在文件里的做事套路）见 [`skills`]，外部 MCP 服务提供的工具见 [`mcp`]。
 
+pub mod artifacts;
 pub mod bg_shell;
 pub mod checkpoint;
 mod edit;
@@ -27,6 +28,9 @@ mod web_fetch;
 mod web_search;
 mod write;
 
+pub use artifacts::{
+    pack as pack_artifact, Artifact, ArtifactReadTool, ArtifactSlice, ArtifactStore,
+};
 pub use bg_shell::{BgShellKillTool, BgShellManager, BgShellOutputTool, BgShellStartTool};
 pub use checkpoint::{
     CheckpointRecord, CheckpointStore, FileSnapshot, RewindOutcome, TurnCheckpoint,
@@ -67,6 +71,8 @@ pub struct ToolCtx {
     pub allow_private_network: bool,
     /// 可选的轮次级文件检查点录制器：启用时 `write`/`edit`/`multi_edit` 自动快照改动前后的文件内容。
     pub checkpoint: Option<Arc<TurnCheckpoint>>,
+    /// 产物库：有它时超长的工具结果全文归档，模型只拿到摘要和句柄。
+    pub artifacts: Option<Arc<ArtifactStore>>,
 }
 
 impl ToolCtx {
@@ -76,6 +82,7 @@ impl ToolCtx {
             cancel: CancellationToken::new(),
             allow_private_network: false,
             checkpoint: None,
+            artifacts: None,
         }
     }
 }
