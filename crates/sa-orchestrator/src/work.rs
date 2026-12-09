@@ -1085,6 +1085,15 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 tools.register(ReportTool {
                     reported: reported.clone(),
                 });
+                tools.register(crate::reflex::ReflexTool {
+                    engine: shared.engine.clone(),
+                    bot: bot.clone(),
+                    scope: reflex_scope.clone(),
+                    transcript: shared
+                        .settings
+                        .sessions_dir
+                        .join(format!("{session_id}.jsonl")),
+                });
                 tools.register(crate::plan::PlanUpdateTool {
                     shared: shared.clone(),
                     room_id: task.room_id.clone(),

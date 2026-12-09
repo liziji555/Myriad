@@ -290,6 +290,7 @@ async fn hello_gets_a_streamed_reply_from_the_host_bot() {
         "multi_edit",
         "shell",
         "todo",
+        "reflex",
         "shell_bg",
         "shell_output",
         "shell_kill",

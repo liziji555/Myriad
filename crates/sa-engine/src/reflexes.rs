@@ -11,7 +11,7 @@ use sa_protocol::{
     SaveReflexRequest,
 };
 use sa_store::reflexes::{self as store, ReflexState, PERMANENT_SCOPE};
-use sa_store::{bots, rooms, Transaction};
+use sa_store::{bots, rooms, Connection, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
@@ -44,6 +44,38 @@ pub struct GuardVerdict {
     pub notes: Vec<String>,
 }
 
+/// 试跑时重放的一件事，按发生的先后排。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReflexReplay {
+    User(String),
+    Model(String),
+    /// 一次工具调用。`output` 是执行完的结果；没执行完（被拦、没批准、点了停止）时为空，
+    /// 和平时一样，执行后的规则听不到它。
+    ToolCall {
+        tool: String,
+        input: String,
+        output: Option<String>,
+    },
+    /// 一轮结束：只保持一轮的规则灭掉。
+    TurnEnd,
+}
+
+/// 拿过去的事重放一遍，这条规则会怎么做。只算这条规则自己的提醒、拦下和放行。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrialReport {
+    /// 重放了几件事。
+    pub events: usize,
+    /// 每次提醒是被哪件事触发的（截短的原文）。
+    pub fired: Vec<String>,
+    /// 每次拦下的是哪次工具调用。
+    pub blocked: Vec<String>,
+    pub passed: usize,
+    /// 这条规则管不到这个范围（别的 Bot、别的房间），重放不会有结果。
+    pub out_of_scope: bool,
+}
+
+const TRIAL_EXCERPT_CHARS: usize = 80;
+
 impl Engine {
     pub fn list_reflexes(&self) -> Result<Vec<Reflex>> {
         Ok(self.store.read(store::list)?)
@@ -54,6 +86,11 @@ impl Engine {
     }
 
     pub fn create_reflex(&self, request: SaveReflexRequest) -> Result<Reflex> {
+        self.create_reflex_by(None, request)
+    }
+
+    /// `by` 是动手的 Bot 的名字；空着就是人做的。
+    pub fn create_reflex_by(&self, by: Option<&str>, request: SaveReflexRequest) -> Result<Reflex> {
         let now = now_ms();
         let reflex = build(ReflexId::new(), request, now, now)?;
         self.store.write(|tx| {
@@ -63,7 +100,8 @@ impl Engine {
                 Ok(())
             })())
         })??;
-        self.audit(Audit::user(
+        self.audit(actor(
+            by,
             "reflex.created",
             format!("新建了规则「{}」", reflex.name),
         ));
@@ -72,6 +110,15 @@ impl Engine {
 
     /// 整条改写。改写后这条规则在各个会话里的状态从头算。
     pub fn update_reflex(&self, id: &ReflexId, request: SaveReflexRequest) -> Result<Reflex> {
+        self.update_reflex_by(None, id, request)
+    }
+
+    pub fn update_reflex_by(
+        &self,
+        by: Option<&str>,
+        id: &ReflexId,
+        request: SaveReflexRequest,
+    ) -> Result<Reflex> {
         let reflex = self.store.write(|tx| {
             split((|| {
                 let Some(old) = store::get(tx, id)? else {
@@ -94,7 +141,8 @@ impl Engine {
             })())
         })??;
         let reflex = reflex.ok_or_else(|| EngineError::NotFound("没有这条规则".into()))?;
-        self.audit(Audit::user(
+        self.audit(actor(
+            by,
             "reflex.updated",
             format!("改了规则「{}」", reflex.name),
         ));
@@ -103,6 +151,10 @@ impl Engine {
 
     /// 删除一条，别的规则里引用它的地方一起去掉。返回是否真的有这条。
     pub fn delete_reflex(&self, id: &ReflexId) -> Result<bool> {
+        self.delete_reflex_by(None, id)
+    }
+
+    pub fn delete_reflex_by(&self, by: Option<&str>, id: &ReflexId) -> Result<bool> {
         let gone = self.store.write(|tx| {
             split((|| {
                 let Some(reflex) = store::get(tx, id)? else {
@@ -123,11 +175,84 @@ impl Engine {
         let Some(reflex) = gone else {
             return Ok(false);
         };
-        self.audit(Audit::user(
+        self.audit(actor(
+            by,
             "reflex.removed",
             format!("删除了规则「{}」", reflex.name),
         ));
         Ok(true)
+    }
+
+    /// 先不存，拿这些过去的事在内存里重放一遍，看这条规则（新建的，或者 `replacing` 改写后的）会怎么做。
+    /// 别的规则照常参与（组合要用到它们），但都从灭着开始；什么都不写进库里。
+    pub fn trial_reflex(
+        &self,
+        scope: &ReflexScope,
+        replacing: Option<&ReflexId>,
+        request: SaveReflexRequest,
+        history: &[ReflexReplay],
+    ) -> Result<(Reflex, TrialReport)> {
+        let id = replacing.cloned().unwrap_or_else(ReflexId::new);
+        let now = now_ms();
+        let mut candidate = build(id.clone(), request, now, now)?;
+        let mut reflexes = self.store.read(|c| {
+            split((|| {
+                validate(c, &candidate)?;
+                Ok(store::list(c)?)
+            })())
+        })??;
+        candidate.enabled = true;
+        reflexes.retain(|r| r.id != id);
+        reflexes.push(candidate.clone());
+        let mut report = TrialReport {
+            out_of_scope: !in_scope(&candidate, scope),
+            ..TrialReport::default()
+        };
+        let mut eval = Eval::new(scope, reflexes, HashMap::new(), 1);
+        for event in history {
+            report.events += 1;
+            let start = eval.hits.len();
+            let excerpt = match event {
+                ReflexReplay::User(text) => {
+                    eval.sense(ReflexEvent::UserMessage, None, text);
+                    short(text)
+                }
+                ReflexReplay::Model(text) => {
+                    eval.sense(ReflexEvent::ModelMessage, None, text);
+                    short(text)
+                }
+                ReflexReplay::ToolCall {
+                    tool,
+                    input,
+                    output,
+                } => {
+                    eval.sense(ReflexEvent::ToolCall, Some(tool), input);
+                    let blocked = tool != REFLEX_TOOL && eval.guard(tool, input).is_some();
+                    match output {
+                        Some(output) if !blocked => {
+                            eval.sense(ReflexEvent::ToolResult, Some(tool), output);
+                        }
+                        _ => {}
+                    }
+                    format!("{tool} {}", short(input))
+                }
+                ReflexReplay::TurnEnd => {
+                    eval.end_turn();
+                    continue;
+                }
+            };
+            for (hit, outcome) in &eval.hits[start..] {
+                if *hit != id {
+                    continue;
+                }
+                match *outcome {
+                    "fire" => report.fired.push(excerpt.clone()),
+                    "block" => report.blocked.push(excerpt.clone()),
+                    _ => report.passed += 1,
+                }
+            }
+        }
+        Ok((candidate, report))
     }
 
     /// 一件事发生了：亮起该亮的传感器和组合，返回要给 Bot 的提醒。
@@ -222,6 +347,31 @@ fn split<T>(result: Result<T>) -> sa_store::Result<Result<T>> {
     }
 }
 
+fn actor(by: Option<&str>, action: &str, summary: String) -> Audit {
+    match by {
+        Some(name) => Audit::bot(name, action, summary),
+        None => Audit::user(action, summary),
+    }
+}
+
+fn short(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = flat.chars();
+    let mut out: String = chars.by_ref().take(TRIAL_EXCERPT_CHARS).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+fn in_scope(reflex: &Reflex, scope: &ReflexScope) -> bool {
+    reflex.bot_id.as_ref().is_none_or(|b| *b == scope.bot_id)
+        && reflex
+            .room_id
+            .as_ref()
+            .is_none_or(|room| *room == scope.room_id)
+}
+
 fn build(
     id: ReflexId,
     request: SaveReflexRequest,
@@ -312,7 +462,7 @@ fn build(
     Ok(reflex)
 }
 
-fn validate(tx: &Transaction<'_>, reflex: &Reflex) -> Result<()> {
+fn validate(tx: &Connection, reflex: &Reflex) -> Result<()> {
     if let Some(bot) = &reflex.bot_id {
         if bots::get(tx, bot)?.is_none() {
             return Err(EngineError::Invalid("没有这个 Bot".into()));
@@ -428,33 +578,55 @@ struct Eval {
 impl Eval {
     /// 这个范围里一条生效的规则都没有时返回 `None`。
     fn load(tx: &Transaction<'_>, scope: &ReflexScope) -> Result<Option<Self>> {
-        let reflexes: Vec<Reflex> = store::list(tx)?
-            .into_iter()
-            .filter(|r| {
-                r.enabled
-                    && r.bot_id.as_ref().is_none_or(|b| *b == scope.bot_id)
-                    && r.room_id.as_ref().is_none_or(|room| *room == scope.room_id)
-            })
-            .collect();
-        if reflexes.is_empty() {
+        let reflexes = store::list(tx)?;
+        if !reflexes.iter().any(|r| r.enabled && in_scope(r, scope)) {
             return Ok(None);
         }
+        let states = store::states(tx, &[scope.session.as_str(), PERMANENT_SCOPE])?;
+        Ok(Some(Self::new(
+            scope,
+            reflexes,
+            states,
+            store::next_seq(tx)?,
+        )))
+    }
+
+    fn new(
+        scope: &ReflexScope,
+        reflexes: Vec<Reflex>,
+        states: HashMap<(String, ReflexId), ReflexState>,
+        next_seq: i64,
+    ) -> Self {
+        let reflexes: Vec<Reflex> = reflexes
+            .into_iter()
+            .filter(|r| r.enabled && in_scope(r, scope))
+            .collect();
         let index = reflexes
             .iter()
             .enumerate()
             .map(|(i, r)| (r.id.clone(), i))
             .collect();
-        let states = store::states(tx, &[scope.session.as_str(), PERMANENT_SCOPE])?;
-        Ok(Some(Self {
+        Self {
             scope: scope.clone(),
             reflexes,
             index,
             states,
             dirty: HashSet::new(),
-            next_seq: store::next_seq(tx)?,
+            next_seq,
             notes: vec![],
             hits: vec![],
-        }))
+        }
+    }
+
+    /// 和库里的一轮结束一样：只保持一轮的规则灭掉。
+    fn end_turn(&mut self) {
+        let turn: HashSet<&ReflexId> = self
+            .reflexes
+            .iter()
+            .filter(|r| r.lifespan == ReflexLifespan::Turn)
+            .map(|r| &r.id)
+            .collect();
+        self.states.retain(|(_, id), _| !turn.contains(id));
     }
 
     fn key(&self, reflex: &Reflex) -> (String, ReflexId) {
@@ -1057,5 +1229,122 @@ mod tests {
             engine.get_reflex(&both.id).unwrap().unwrap().inputs,
             vec![b.id]
         );
+    }
+
+    fn guard_request(needs: &Reflex) -> SaveReflexRequest {
+        SaveReflexRequest {
+            tool: Some("shell".into()),
+            pattern: Some("git push".into()),
+            inputs: Some(vec![needs.id.clone()]),
+            message: Some("先跑测试".into()),
+            ..request("推送前", ReflexKind::Guard)
+        }
+    }
+
+    #[test]
+    fn a_trial_replays_history_without_touching_the_store() {
+        let (engine, scope) = setup();
+        let tested = sensor(&engine, "测过", ReflexEvent::ToolResult, "test result: ok");
+        let push = |input: &str, output: Option<&str>| ReflexReplay::ToolCall {
+            tool: "shell".into(),
+            input: input.into(),
+            output: output.map(Into::into),
+        };
+        let history = vec![
+            ReflexReplay::User("推上去".into()),
+            push("git push origin main", Some("test result: ok")),
+            push("cargo test", None),
+            push("ls", Some("test result: ok. 3 passed")),
+            push("git push origin main", Some("done")),
+            ReflexReplay::TurnEnd,
+        ];
+        let (rule, report) = engine
+            .trial_reflex(&scope, None, guard_request(&tested), &history)
+            .unwrap();
+
+        assert_eq!(
+            report.events, 6,
+            "被拦下的那次和没执行完的那次，结果都听不到"
+        );
+        assert_eq!(
+            report.blocked,
+            vec!["shell git push origin main".to_string()]
+        );
+        assert_eq!(report.passed, 1);
+        assert!(!report.out_of_scope);
+        assert!(engine.get_reflex(&rule.id).unwrap().is_none());
+        assert!(engine.store.read(store::hit_counts).unwrap().is_empty());
+        assert!(user(&engine, &scope, "test result: ok").is_empty());
+    }
+
+    #[test]
+    fn a_trial_ends_turns_and_can_stand_in_for_an_existing_rule() {
+        let (engine, scope) = setup();
+        let old = sensor(&engine, "上线", ReflexEvent::UserMessage, "never-matches");
+        let history = vec![
+            ReflexReplay::User("deploy".into()),
+            ReflexReplay::User("deploy again".into()),
+            ReflexReplay::TurnEnd,
+            ReflexReplay::User("deploy".into()),
+        ];
+        let (_, report) = engine
+            .trial_reflex(
+                &scope,
+                Some(&old.id),
+                SaveReflexRequest {
+                    event: Some(ReflexEvent::UserMessage),
+                    pattern: Some("deploy".into()),
+                    lifespan: Some(ReflexLifespan::Turn),
+                    message: Some("先跑测试".into()),
+                    ..request("上线", ReflexKind::Sensor)
+                },
+                &history,
+            )
+            .unwrap();
+        assert_eq!(
+            report.fired,
+            vec!["deploy".to_string(), "deploy".to_string()]
+        );
+        assert_eq!(
+            engine
+                .get_reflex(&old.id)
+                .unwrap()
+                .unwrap()
+                .pattern
+                .as_deref(),
+            Some("never-matches")
+        );
+    }
+
+    #[test]
+    fn a_trial_says_when_the_rule_cannot_apply_here() {
+        let (engine, scope) = setup();
+        let other = engine
+            .create_bot("Other", sa_protocol::ModelTier::Mid, "")
+            .unwrap();
+        let (_, report) = engine
+            .trial_reflex(
+                &scope,
+                None,
+                SaveReflexRequest {
+                    bot_id: Some(other.id),
+                    event: Some(ReflexEvent::UserMessage),
+                    pattern: Some("x".into()),
+                    ..request("别人的", ReflexKind::Sensor)
+                },
+                &[ReflexReplay::User("x".into())],
+            )
+            .unwrap();
+        assert!(report.out_of_scope);
+        assert!(report.fired.is_empty());
+    }
+
+    #[test]
+    fn a_trial_rejects_what_saving_would_reject() {
+        let (engine, scope) = setup();
+        let error = engine
+            .trial_reflex(&scope, None, request("空的", ReflexKind::Guard), &[])
+            .unwrap_err();
+        assert!(matches!(error, EngineError::Invalid(_)));
     }
 }

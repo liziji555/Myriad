@@ -22,6 +22,40 @@ const MAX_COMPACT_FAILURES: u32 = 3;
 const CHANGED_RESULT: &str =
     "等用户批准的这段时间里，这个操作的目标变了，和批准的不是同一件事，所以没有执行。请重新调用一次。";
 const CANCELLED_RESULT: &str = "（用户在这个工具返回之前点了停止，结果未知。）";
+const HOOK_BLOCKED: &str = "[PreToolUse 钩子拦截] ";
+const BAD_ARGUMENTS: &str = "参数不是合法的 JSON（";
+
+/// 会话记录里一条工具结果说明这次调用走到了哪一步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolReach {
+    /// 没找到工具或参数不对：执行前的钩子也没跑。
+    Never,
+    /// 执行前的钩子跑过，但没执行（被拦、没批准）：执行后的钩子没跑。
+    Checked,
+    /// 返回之前人点了停止：执行后的钩子没跑，这一轮也就此结束。
+    Stopped,
+    /// 执行完了。
+    Ran,
+}
+
+/// 从记下的工具结果看这次调用走到了哪一步。
+pub fn tool_reach(content: &str, is_error: bool) -> ToolReach {
+    if !is_error {
+        return ToolReach::Ran;
+    }
+    if content.starts_with(BAD_ARGUMENTS)
+        || (content.starts_with("没有叫 ") && content.contains(" 的工具。可用的工具："))
+    {
+        return ToolReach::Never;
+    }
+    if content == CANCELLED_RESULT {
+        return ToolReach::Stopped;
+    }
+    if content.starts_with(HOOK_BLOCKED) || [DENIED_RESULT, CHANGED_RESULT].contains(&content) {
+        return ToolReach::Checked;
+    }
+    ToolReach::Ran
+}
 
 #[derive(Debug, Clone)]
 pub struct TurnConfig {
@@ -784,7 +818,7 @@ fn prepare(call: &ToolCall, tools: &ToolRegistry) -> Prepared {
             title: format!("调用 {}", call.name),
             parallel: true,
             runnable: Err(format!(
-                "参数不是合法的 JSON（{e}）。请重新调用，参数要是一个完整的 JSON 对象。"
+                "{BAD_ARGUMENTS}{e}）。请重新调用，参数要是一个完整的 JSON 对象。"
             )),
         },
     }
@@ -813,7 +847,7 @@ async fn run_one(
                     if let HookOutcome::Block(reason) =
                         hooks.run_pre_tool(&call.name, input, cancel).await
                     {
-                        return Err(format!("[PreToolUse 钩子拦截] {reason}"));
+                        return Err(format!("{HOOK_BLOCKED}{reason}"));
                     }
                 }
                 match tool.check_permission(input, ctx).await {
@@ -1313,6 +1347,7 @@ mod tests {
         let results = rig.tool_results();
         assert_eq!(results.len(), 6);
         assert!(results[0].0.contains("没有叫 delete_everything 的工具") && results[0].1);
+        assert_eq!(tool_reach(&results[0].0, results[0].1), ToolReach::Never);
         assert!(results[0].0.contains("read"));
         assert!(results[1].0.contains("不是合法的 JSON") && results[1].1);
         assert!(results[2].0.contains("工作目录之外") && results[2].1);
@@ -1584,6 +1619,9 @@ mod tests {
 
         assert_eq!(outcome.end, TurnEnd::Completed);
         assert_eq!(rig.tool_results(), [(CHANGED_RESULT.to_string(), true)]);
+        assert_eq!(tool_reach(CHANGED_RESULT, true), ToolReach::Checked);
+        assert_eq!(tool_reach(CANCELLED_RESULT, true), ToolReach::Stopped);
+        assert_eq!(tool_reach("exit 1", true), ToolReach::Ran);
         assert_eq!(rig.peak.load(Ordering::SeqCst), 0, "工具不应该跑");
         assert!(observer.log().contains(&"finish:c1:false".to_string()));
     }
