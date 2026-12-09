@@ -68,13 +68,17 @@ impl Cassettes {
         if self.mode == CassetteMode::Off {
             return inner;
         }
-        let mut roots: Vec<String> = roots
+        // Windows 上规范化路径带 `\\?\` 前缀，给模型看的提示词里去掉了：两种写法换成同一个占位符，放的时候用去掉前缀的。
+        // 占位符按传进来的顺序编号，不能排序：两次运行的目录名字典序可能不同。
+        let roots: Vec<Vec<String>> = roots
             .iter()
             .map(|r| r.display().to_string())
             .filter(|r| !r.is_empty())
+            .map(|r| match r.strip_prefix(r"\\?\") {
+                Some(short) if !short.starts_with("UNC\\") => vec![short.to_string(), r],
+                _ => vec![r],
+            })
             .collect();
-        roots.sort();
-        roots.dedup();
         Arc::new(Recorded {
             inner,
             cassettes: self.clone(),
@@ -178,15 +182,23 @@ static RANDOM_ID: LazyLock<Regex> =
 
 /// 一次请求的规范化：真实值 ↔ 占位符。
 struct Normalizer {
-    /// 按真实值从长到短排，替换时长的先换，免得一个目录是另一个的前缀时换坏。
+    /// 真实值 → 占位符，按真实值从长到短排，替换时长的先换，免得一个目录是另一个的前缀时换坏。
     pairs: Vec<(String, String)>,
+    /// 占位符 → 放的时候用的真实值。
+    back: Vec<(String, String)>,
 }
 
 impl Normalizer {
-    fn new(roots: &[String], request: &Value) -> Self {
+    /// `roots` 的每一组是同一个目录的几种写法，第一种是放的时候用的。
+    fn new(roots: &[Vec<String>], request: &Value) -> Self {
         let mut pairs: Vec<(String, String)> = Vec::new();
-        for (i, root) in roots.iter().enumerate() {
-            pairs.push((root.clone(), format!("⟦root{i}⟧")));
+        let mut back = Vec::new();
+        for (i, forms) in roots.iter().enumerate() {
+            let mark = format!("⟦root{i}⟧");
+            for form in forms {
+                pairs.push((form.clone(), mark.clone()));
+            }
+            back.push((mark, forms[0].clone()));
         }
         let mut ids = Vec::new();
         visit_strings(request, &mut |text| {
@@ -197,10 +209,12 @@ impl Normalizer {
             }
         });
         for (i, id) in ids.into_iter().enumerate() {
-            pairs.push((id, format!("⟦id{i}⟧")));
+            let mark = format!("⟦id{i}⟧");
+            back.push((mark.clone(), id.clone()));
+            pairs.push((id, mark));
         }
         pairs.sort_by_key(|(real, _)| std::cmp::Reverse(real.len()));
-        Self { pairs }
+        Self { pairs, back }
     }
 
     fn mask(&self, text: &str) -> String {
@@ -212,9 +226,9 @@ impl Normalizer {
     }
 
     fn unmask(&self, text: &str) -> String {
-        self.pairs
+        self.back
             .iter()
-            .fold(text.to_string(), |text, (real, mark)| {
+            .fold(text.to_string(), |text, (mark, real)| {
                 text.replace(mark, real)
             })
     }
@@ -304,7 +318,7 @@ fn map_event(event: StreamEvent, f: impl Fn(&str) -> String) -> StreamEvent {
 struct Recorded {
     inner: Arc<dyn Provider>,
     cassettes: Arc<Cassettes>,
-    roots: Vec<String>,
+    roots: Vec<Vec<String>>,
 }
 
 #[async_trait]
@@ -543,10 +557,11 @@ mod tests {
         let first = cassettes.wrap(mock.clone(), &[PathBuf::from("/run/one")]);
         call(first.as_ref(), ask("/run/one", &first_id)).await;
 
-        let second = cassettes.wrap(mock.clone(), &[PathBuf::from("/run/two")]);
-        let again = call(second.as_ref(), ask("/run/two", &second_id)).await;
+        // Windows 的规范化路径带 `\\?\`，提示词里写的是去掉前缀的样子。
+        let second = cassettes.wrap(mock.clone(), &[PathBuf::from(r"\\?\C:\run\two")]);
+        let again = call(second.as_ref(), ask(r"C:\run\two", &second_id)).await;
         assert_eq!(mock.requests().len(), 1);
-        assert_eq!(again.text, "看 /run/two/a.txt");
+        assert_eq!(again.text, r"看 C:\run\two/a.txt");
         assert_eq!(
             again.tool_calls[0].arguments,
             format!(r#"{{"task":"{second_id}"}}"#)
