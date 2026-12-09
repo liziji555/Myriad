@@ -2908,12 +2908,17 @@ impl HostCallbacks for HostCallbackBridge {
                 .map_err(|e| {
                     artifact_error(format!("读不了产物：{e}"), error_code::INVALID_PARAMS)
                 })?;
+        let base64 = |raw: &[u8]| base64::engine::general_purpose::STANDARD.encode(raw);
+        // 控制字符转义成 JSON 后最多涨到 6 倍，会撑破消息上限；比 base64 还长就改用 base64。
         let (content, encoding) = match String::from_utf8(slice.bytes) {
-            Ok(text) => (text, "utf8"),
-            Err(raw) => (
-                base64::engine::general_purpose::STANDARD.encode(raw.as_bytes()),
-                "base64",
-            ),
+            Ok(text)
+                if Value::from(text.as_str()).to_string().len()
+                    <= text.len().div_ceil(3) * 4 + 2 =>
+            {
+                (text, "utf8")
+            }
+            Ok(text) => (base64(text.as_bytes()), "base64"),
+            Err(raw) => (base64(raw.as_bytes()), "base64"),
         };
         Ok(sa_protocol::plugin::HostArtifactGetResult {
             content,
