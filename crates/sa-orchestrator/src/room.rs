@@ -841,7 +841,7 @@ async fn turn(
         room_id: room_id.clone(),
         bot_id: bot.id.clone(),
         session: session_id.to_string(),
-        started_at: Some(sa_engine::now_ms()),
+        started_at: None,
     };
     let mut inbox = Primed {
         first: Some(first),
