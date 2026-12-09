@@ -994,7 +994,13 @@ pub(crate) async fn handle_failed_task_node(
                 .into_iter()
                 .find(|s| s.id == id)
         });
-        let route = rank_by_profile(&engine, &room_bots, failed_step.as_ref(), &node);
+        let route = rank_by_profile(
+            &engine,
+            &room_bots,
+            failed_step.as_ref(),
+            &node,
+            &tried_keys,
+        );
         let room_bots = route.bots;
 
         let current_bot = room_bots.iter().find(|b| b.id == node.bot_id);
@@ -1130,6 +1136,7 @@ pub(crate) fn rank_by_profile(
     room_bots: &[Bot],
     step: Option<&sa_protocol::PlanStep>,
     failed: &Node,
+    tried_keys: &[String],
 ) -> ProfileRoute {
     let Some(step) = step else {
         return ProfileRoute {
@@ -1160,7 +1167,11 @@ pub(crate) fn rank_by_profile(
     let others: Vec<usize> = scored
         .iter()
         .enumerate()
-        .filter(|(_, (_, b, _))| b.id != failed.bot_id && b.enabled)
+        .filter(|(_, (_, b, _))| {
+            b.id != failed.bot_id
+                && b.enabled
+                && !tried_keys.contains(&sa_engine::canonical_approach_key(&b.id, b.tier, ""))
+        })
         .map(|(i, _)| i)
         .collect();
     let explored =
@@ -1613,7 +1624,7 @@ mod tests {
             }
         }
         let failed = last.unwrap();
-        let route = rank_by_profile(&engine, &bots, Some(&step), &failed);
+        let route = rank_by_profile(&engine, &bots, Some(&step), &failed, &[]);
         let order: Vec<&str> = route.bots.iter().map(|b| b.name.as_str()).collect();
         if route.explored {
             assert_eq!(order[0], "慢手");
@@ -1622,9 +1633,16 @@ mod tests {
         }
         assert_eq!(route.candidates.len(), 3);
         assert_eq!(route.candidates[0]["basis"], "exact");
-        assert!(rank_by_profile(&engine, &bots, None, &failed)
+        assert!(rank_by_profile(&engine, &bots, None, &failed, &[])
             .candidates
             .is_empty());
+        // 只剩一个没试过的 Bot 时不探索：已经试过的 Bot 不会占掉第二名。
+        let tried: Vec<String> = bots
+            .iter()
+            .filter(|b| b.name == "快手")
+            .map(|b| sa_engine::canonical_approach_key(&b.id, b.tier, ""))
+            .collect();
+        assert!(!rank_by_profile(&engine, &bots, Some(&step), &failed, &tried).explored);
     }
 
     fn sample_bot(id: &str, name: &str, tier: ModelTier) -> Bot {
