@@ -2807,6 +2807,8 @@ impl Observer for RoomObserver {
             step.approval = Some(approval);
         });
         self.save_steps().await;
+        // 先记下「在等批准」：这一轮被停下时下面的代码不会再跑，轨迹里至少留着这一条。
+        self.trace_approval(request.tool, "asked", "bot");
 
         // 这一轮被停下时，等答复的这段代码是被直接丢掉的，走不到下面记审计的地方：
         // 所以先备好「没等到答复就停下了」这一条，被丢掉时由它记上；等到了结果再把它撤掉。
