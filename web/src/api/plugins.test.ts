@@ -46,6 +46,8 @@ describe("plugins helpers", () => {
     expect(byLabel["网络访问"]?.elevated).toBe(true);
     expect(byLabel["环境变量密钥"]?.value).toBe("GITHUB_TOKEN");
     expect(byLabel["读取轨迹"]?.value).toBe("禁止");
+    expect(byLabel["读取产物"]?.value).toBe("只能读自己存的");
+    expect(byLabel["读取产物"]?.elevated).toBe(false);
   });
 
   it("round-trips and validates only dirty config edits without touching hidden or untouched keys", () => {

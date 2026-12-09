@@ -101,6 +101,11 @@ export function permissionRows(perms: PluginPermissionView): PermissionRow[] {
       value: perms.trace_read ? "允许" : "禁止",
       elevated: perms.trace_read,
     },
+    {
+      label: "读取产物",
+      value: perms.artifact_read ? "允许任意产物" : "只能读自己存的",
+      elevated: perms.artifact_read,
+    },
   ];
 }
 
