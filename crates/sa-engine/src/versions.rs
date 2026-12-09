@@ -330,6 +330,16 @@ fn activate_in_tx(
             Restored::Same => {}
         }
     }
+    // 数据库只拦一模一样的名字；名字只差大小写也算重名，等全部 Bot 都恢复完再查，互换名字的不会误报。
+    let mut names = std::collections::HashSet::new();
+    for bot in bots::list(tx)? {
+        if !names.insert(bot.name.to_lowercase()) {
+            return Ok(Err(EngineError::Invalid(format!(
+                "恢复后会有两个 Bot 都叫「{}」（不分大小写）",
+                bot.name
+            ))));
+        }
+    }
 
     for mut reflex in reflexes::list(tx)? {
         if reflex.enabled && !strategies.contains_key(reflex.id.as_str()) {
@@ -356,8 +366,15 @@ fn activate_in_tx(
             ))));
         };
         // 规则所在的房间已经删了：规则跟着房间没了，不再恢复。
+        // 同一条规则后来挪到了别的房间，也按版本里的样子停掉。
         if let Some(room) = &reflex.room_id {
             if rooms::get(tx, room)?.is_none() {
+                if let Some(mut moved) = existing.filter(|r| r.enabled) {
+                    moved.enabled = false;
+                    moved.updated_at = now;
+                    reflexes::update(tx, &moved)?;
+                    reflexes::reset_state(tx, &moved.id)?;
+                }
                 continue;
             }
         }
@@ -447,12 +464,6 @@ fn restore_bot(
     bot.harness_command = harness_command;
     bot.is_master = is_master;
     bot.enabled = true;
-    if let Err(e) = crate::team::check_name(&bot.name, &bots::list(tx)?, Some(&bot.id)) {
-        return Err(EngineError::Invalid(format!(
-            "恢复 Bot「{}」时：{e}",
-            bot.name
-        )));
-    }
     let unique = |e: sa_store::StoreError| {
         if e.is_unique_violation() {
             EngineError::Invalid(format!("恢复 Bot「{}」时和现有的 Bot 重名了", bot.name))
@@ -639,10 +650,7 @@ mod tests {
             .unwrap();
 
         let err = engine.activate_version("v2").unwrap_err();
-        assert!(
-            err.to_string().contains("重名") || err.to_string().contains("已经有"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("不分大小写"), "{err}");
         assert!(engine.get_bot(&other.id).unwrap().enabled);
         assert_eq!(engine.head_version().unwrap(), Some(head.id));
     }
@@ -662,6 +670,50 @@ mod tests {
         engine.activate_version(&with_rule).unwrap();
         assert_eq!(master(&engine).persona, "");
         assert!(engine.get_reflex(&rule.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_rule_moved_out_of_a_deleted_room_is_turned_off_by_a_rollback() {
+        let engine = engine();
+        let old_room = engine.create_room("旧房间").unwrap();
+        let new_room = engine.create_room("新房间").unwrap();
+        let mut request = guard("别删");
+        request.room_id = Some(old_room.id.clone());
+        let rule = engine.create_reflex(request.clone()).unwrap();
+        let with_rule = engine.head_version().unwrap().unwrap();
+        request.room_id = Some(new_room.id.clone());
+        engine.update_reflex(&rule.id, request).unwrap();
+        engine.delete_room(&old_room.id).unwrap();
+
+        engine.activate_version(&with_rule).unwrap();
+        assert!(!engine.get_reflex(&rule.id).unwrap().unwrap().enabled);
+    }
+
+    #[test]
+    fn bots_that_swapped_names_by_case_can_be_rolled_back() {
+        let engine = engine();
+        let rename = |id: &BotId, name: &str| {
+            let patch = BotPatch {
+                name: Some(name.into()),
+                ..Default::default()
+            };
+            engine.update_bot(id, patch).unwrap();
+        };
+        let coder = engine
+            .create_bot("Coder", sa_protocol::ModelTier::Mid, "")
+            .unwrap();
+        let alice = engine
+            .create_bot("Alice", sa_protocol::ModelTier::Mid, "")
+            .unwrap();
+        let before = engine.record_version("you", "两个 Bot").unwrap().unwrap();
+        rename(&coder.id, "tmp");
+        rename(&alice.id, "coder");
+        rename(&coder.id, "alice");
+        engine.record_version("you", "互换名字").unwrap();
+
+        engine.activate_version(&before.id).unwrap();
+        assert_eq!(engine.get_bot(&coder.id).unwrap().name, "Coder");
+        assert_eq!(engine.get_bot(&alice.id).unwrap().name, "Alice");
     }
 
     #[test]

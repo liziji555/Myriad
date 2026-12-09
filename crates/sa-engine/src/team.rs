@@ -452,7 +452,7 @@ enum RoomChange {
 }
 
 /// 名字要能跟在 `@` 后面被认出来：不能有空白和 `@`，不能和别的 Bot 重名（不分大小写）。
-pub(crate) fn check_name(name: &str, existing: &[Bot], except: Option<&BotId>) -> Result<String> {
+fn check_name(name: &str, existing: &[Bot], except: Option<&BotId>) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
         return Err(EngineError::Invalid("Bot 的名字不能为空".into()));
