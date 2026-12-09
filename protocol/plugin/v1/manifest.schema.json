@@ -1,5 +1,15 @@
 {
   "$defs": {
+    "ArtifactPermission": {
+      "description": "产物读取权限声明：没有时只能读自己存进去的产物。",
+      "properties": {
+        "read": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "ConfigFieldSpec": {
       "description": "`[config.<key>]` 在插件页渲染的单个配置项定义。",
       "properties": {
@@ -356,6 +366,12 @@
     "PluginPermissions": {
       "description": "`[permissions]` 插件权限声明（02 第 6 节）。",
       "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactPermission",
+          "default": {
+            "read": false
+          }
+        },
         "exec": {
           "default": false,
           "type": "boolean"
@@ -627,6 +643,9 @@
     "permissions": {
       "$ref": "#/$defs/PluginPermissions",
       "default": {
+        "artifact": {
+          "read": false
+        },
         "exec": false,
         "network": false,
         "read": [],

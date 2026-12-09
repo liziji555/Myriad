@@ -33,6 +33,7 @@ describe("plugins helpers", () => {
       network_domains: ["api.github.com"],
       secrets: ["GITHUB_TOKEN"],
       trace_read: false,
+      artifact_read: false,
       enforcement: "declared_only",
     };
     const rows = permissionRows(perms);

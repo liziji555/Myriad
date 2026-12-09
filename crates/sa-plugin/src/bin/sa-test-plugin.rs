@@ -472,6 +472,22 @@ async fn handle_request(rt: Arc<PluginRuntime>, req: JsonRpcRequest) {
                     };
                     rt.reply_ok(id, serde_json::to_value(res).unwrap()).await;
                 }
+                "artifact_get" => {
+                    let artifact = hook_params
+                        .input
+                        .as_ref()
+                        .and_then(|v| v.get("artifact"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let resp = rt
+                        .call_host(methods::HOST_ARTIFACT_GET, json!({ "artifact": artifact }))
+                        .await;
+                    let res = HookRunResult {
+                        decision: HookDecision::Annotate,
+                        message: Some(resp.to_string()),
+                    };
+                    rt.reply_ok(id, serde_json::to_value(res).unwrap()).await;
+                }
                 "unknown_host_method" => {
                     let resp = rt.call_host("host/nonexistent", json!({})).await;
                     let res = HookRunResult {

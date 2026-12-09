@@ -303,6 +303,13 @@ pub struct TracePermission {
     pub read: bool,
 }
 
+/// 产物读取权限声明：没有时只能读自己存进去的产物。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactPermission {
+    #[serde(default)]
+    pub read: bool,
+}
+
 /// `[permissions]` 插件权限声明（02 第 6 节）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginPermissions {
@@ -320,6 +327,8 @@ pub struct PluginPermissions {
     pub secrets: Vec<String>,
     #[serde(default)]
     pub trace: TracePermission,
+    #[serde(default)]
+    pub artifact: ArtifactPermission,
 }
 
 /// `[limits]` 插件资源限制。

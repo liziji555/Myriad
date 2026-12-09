@@ -838,6 +838,15 @@ fn print_preview(preview: &PluginInstallPreview, out: &mut impl Write) -> Result
             "禁止"
         }
     )?;
+    writeln!(
+        out,
+        "  读取产物：{}",
+        if preview.permissions.artifact_read {
+            "允许任意产物"
+        } else {
+            "只能读自己存的"
+        }
+    )?;
     if !preview.new_permissions.is_empty() {
         writeln!(out, "⚠ 升级新增权限：")?;
         for item in &preview.new_permissions {

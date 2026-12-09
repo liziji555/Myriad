@@ -61,6 +61,17 @@
       ],
       "description": "钩子触发事件类型（02 第 4.1 节）。"
     },
+    "HostArtifactCapability": {
+      "additionalProperties": true,
+      "description": "宿主声明的产物能力：`read` 为真时能读任意产物，否则只能读自己存进去的。",
+      "properties": {
+        "read": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "HostCapabilities": {
       "additionalProperties": true,
       "description": "宿主在 `initialize` 里向插件声明的能力集（未知能力字段按 §8.1 规则保留忽略，不报错）。",
@@ -78,7 +89,7 @@
         "host/artifact": {
           "anyOf": [
             {
-              "$ref": "#/$defs/EmptyCapability"
+              "$ref": "#/$defs/HostArtifactCapability"
             },
             {
               "type": "null"
