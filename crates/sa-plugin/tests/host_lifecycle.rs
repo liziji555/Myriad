@@ -12,7 +12,7 @@ use sa_protocol::plugin::{
     error_code, methods, HookDecision, HookEvent, HookRunParams, LockedPlugin, ObjectiveSummary,
     ObserverJudgeParams, ObserverVerdict, PluginsLock,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -439,6 +439,53 @@ async fn host_services_enforce_trace_permission_and_unknown_method() {
         sourced_msg.contains(r#""items":[{"limit":5,"type":"header"}]"#),
         "expected sourced trace items, got: {sourced_msg}"
     );
+
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn host_artifact_put_and_get_round_trip_through_the_store() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("src-artifact");
+    let plugins_dir = tmp.path().join("plugins");
+    write_plugin_source(&src, "artifact-plugin", "0.1.0", false, &[]);
+    let host = PluginHost::new(&plugins_dir, fast_host_config());
+    host.install_dir(&src).await.unwrap();
+    host.enable("artifact-plugin", None).await.unwrap();
+    let call = || {
+        host.call_plugin(
+            "artifact-plugin",
+            "hook",
+            methods::HOOK_RUN,
+            json!({
+                "event": "pre_tool_use",
+                "room": "r1",
+                "input": { "action": "artifact_roundtrip" }
+            }),
+            Duration::from_secs(3),
+            CancellationToken::new(),
+        )
+    };
+
+    // 没接产物库：依赖不可用
+    let before = call().await.unwrap();
+    let before = before["message"].as_str().unwrap();
+    assert!(
+        before.contains(&error_code::DEPENDENCY_UNAVAILABLE.to_string()),
+        "{before}"
+    );
+
+    let store = std::sync::Arc::new(sa_tools::ArtifactStore::new(tmp.path().join("artifacts")));
+    host.set_artifacts(store.clone());
+    let after = call().await.unwrap();
+    let after: Value = serde_json::from_str(after["message"].as_str().unwrap()).unwrap();
+    let id = after["put"]["result"]["artifact"].as_str().unwrap();
+    assert_eq!(after["put"]["result"]["size"], 14);
+    assert_eq!(after["get"]["result"]["content"], "art");
+    assert_eq!(after["get"]["result"]["encoding"], "utf8");
+    assert_eq!(after["get"]["result"]["total_size"], 14);
+    assert_eq!(after["get"]["result"]["eof"], false);
+    assert_eq!(store.read(id, 0, 64).unwrap().bytes, b"hello artifact");
 
     host.shutdown_all().await;
 }

@@ -669,6 +669,51 @@ pub async fn search_traces(
 }
 
 /// 任务操作的请求体可以不带；带了就必须是合法的 JSON。
+#[derive(Deserialize)]
+pub struct ArtifactQuery {
+    #[serde(default)]
+    offset: u64,
+    limit: Option<usize>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ArtifactPage {
+    /// 按 UTF-8 解出来的内容；切在多字节字符中间时那几个字节会变成替换符。
+    content: String,
+    total_size: u64,
+    eof: bool,
+}
+
+/// 读一个产物，按字节分段。
+pub async fn get_artifact(
+    State(state): State<AppState>,
+    Path(artifact): Path<String>,
+    Query(query): Query<ArtifactQuery>,
+) -> Result<Json<ArtifactPage>, AppError> {
+    let store = state
+        .orchestrator
+        .artifacts()
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "没有启用产物库"))?;
+    if store.locate(&artifact).is_none() {
+        return Err(AppError::bad_request(format!("{artifact} 不是产物句柄")));
+    }
+    let limit = query.limit.unwrap_or(256 * 1024).clamp(1, 4 * 1024 * 1024);
+    let slice = tokio::task::spawn_blocking(move || store.read(&artifact, query.offset, limit))
+        .await
+        .map_err(AppError::internal)?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                AppError::new(StatusCode::NOT_FOUND, "not_found", "没有这个产物")
+            }
+            _ => AppError::internal(e),
+        })?;
+    Ok(Json(ArtifactPage {
+        content: String::from_utf8_lossy(&slice.bytes).into_owned(),
+        total_size: slice.total,
+        eof: slice.eof,
+    }))
+}
+
 fn action_body(body: &Bytes) -> Result<TaskActionRequest, AppError> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(TaskActionRequest::default());

@@ -1068,9 +1068,13 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 };
                 let mut ctx = ToolCtx::new(fence.clone());
                 ctx.allow_private_network = shared.settings.allow_private_network;
+                ctx.artifacts = shared.artifacts.lock().unwrap().clone();
                 let mut tools = shared.tools();
                 if let Some(tool) = skills.tool {
                     tools.register(tool);
+                }
+                if let Some(store) = ctx.artifacts.clone() {
+                    tools.register(sa_tools::ArtifactReadTool { store });
                 }
                 if let Some(store) = memory_store {
                     let bid = bot.id.to_string();

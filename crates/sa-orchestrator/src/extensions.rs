@@ -88,6 +88,18 @@ impl Orchestrator {
             Some(Arc::new(sa_tools::CheckpointStore::new(dir)));
     }
 
+    /// 启用产物库（04 第 2 节）：超长的工具结果全文归档进 `dir`，Bot 用 `artifact_read` 取，插件用 `host/artifact/*`。
+    pub fn use_artifacts(&self, dir: PathBuf) {
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
+        let store = Arc::new(sa_tools::ArtifactStore::new(dir));
+        *self.shared.artifacts.lock().unwrap() = Some(store.clone());
+        self.shared.plugins.set_artifacts(store);
+    }
+
+    pub fn artifacts(&self) -> Option<Arc<sa_tools::ArtifactStore>> {
+        self.shared.artifacts.lock().unwrap().clone()
+    }
+
     /// 启用节点轨迹（04 第 5 节）：任务节点结束时写进 `dir`，插件的 `host/trace/query` 也从这里查。
     pub fn use_traces(&self, dir: PathBuf) {
         // 节点里存的是轨迹的完整路径：数据目录写成相对路径时，换个目录启动也要找得到。

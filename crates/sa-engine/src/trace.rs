@@ -202,9 +202,17 @@ impl TraceRecorder {
                 "input": input,
                 "state": state,
                 "output": clip_output(output),
+                "artifact": Self::archived_artifact(output),
                 "ms": started.elapsed().as_millis() as u64,
             }),
         );
+    }
+
+    /// 工具结果被归档进产物库时，摘要末尾写着句柄（见 `sa_tools::pack_artifact`）。
+    fn archived_artifact(output: &str) -> Option<String> {
+        let start = output.rfind("[产物 a_")? + "[产物 ".len();
+        let id: String = output[start..].chars().take(66).collect();
+        (id.len() == 66 && id[2..].bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
     }
 
     /// 节点结束时还没收到结果的工具调用记成取消。
@@ -412,6 +420,15 @@ mod tests {
         assert_eq!(value["db"]["API-Key"], REDACTED);
         assert_eq!(value["db"]["authToken"], REDACTED);
         assert_eq!(value["input_tokens"], 50);
+    }
+
+    #[test]
+    fn archived_results_record_their_artifact_handle() {
+        let id = format!("a_{}", "0f".repeat(32));
+        let output = format!("开头\n…\n[产物 {id}：完整结果共 9 行、99 字节，没有放进上下文。]");
+        assert_eq!(TraceRecorder::archived_artifact(&output), Some(id));
+        assert_eq!(TraceRecorder::archived_artifact("[产物 a_xyz]"), None);
+        assert_eq!(TraceRecorder::archived_artifact("普通结果"), None);
     }
 
     #[test]
