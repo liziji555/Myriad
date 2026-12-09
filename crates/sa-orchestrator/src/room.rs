@@ -846,6 +846,7 @@ async fn turn(
         first: Some(first),
         rest: inbox,
         reflex: Some(reflex_scope.clone()),
+        cancel: cancel.clone(),
     };
 
     let engine = shared.engine.clone();
@@ -988,7 +989,7 @@ async fn turn(
                 None
             };
             let hooks = Some(crate::reflex::hooks(
-                shared.engine.clone(),
+                shared.clone(),
                 reflex_scope.clone(),
                 plugin_hooks,
                 hook_root,
@@ -1261,6 +1262,7 @@ async fn turn(
                             }]),
                             rest: inbox.rest,
                             reflex: inbox.reflex.clone(),
+                            cancel: inbox.cancel.clone(),
                         };
                         let exec_outcome = run_turn(
                             transcript,
@@ -2482,6 +2484,7 @@ struct Primed {
     rest: RoomInbox,
     /// 新来的输入要先过一遍反射规则，提醒附在后面。
     reflex: Option<sa_engine::ReflexScope>,
+    cancel: CancellationToken,
 }
 
 #[async_trait]
@@ -2493,7 +2496,7 @@ impl Inbox for Primed {
         };
         if let Some(scope) = &self.reflex {
             if !inputs.is_empty() {
-                crate::reflex::remind(&self.rest.shared.engine, scope, &mut inputs).await;
+                crate::reflex::remind(&self.rest.shared, scope, &mut inputs, &self.cancel).await;
             }
         }
         inputs

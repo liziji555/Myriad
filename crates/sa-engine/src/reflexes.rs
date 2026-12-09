@@ -28,6 +28,15 @@ const MAX_DEPTH: usize = 16;
 const MAX_PROPAGATE_ROUNDS: usize = 32;
 const REGEX_CACHE_LIMIT: usize = 256;
 
+/// 正则已经命中、还要问判断模型才能亮的传感器（E3）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suspect {
+    pub id: ReflexId,
+    pub name: String,
+    /// 问判断模型的是非题。
+    pub question: String,
+}
+
 /// 一次事件发生在哪：哪个房间、哪个 Bot、哪个会话。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReflexScope {
@@ -255,6 +264,25 @@ impl Engine {
         Ok((candidate, report))
     }
 
+    /// 这件事让哪些带复核问题的传感器正则命中了，等着问判断模型。不改任何状态。
+    pub fn reflex_suspects(
+        &self,
+        scope: &ReflexScope,
+        event: ReflexEvent,
+        tool: Option<&str>,
+        text: &str,
+    ) -> Result<Vec<Suspect>> {
+        if !self.store.read(store::any_enabled)? {
+            return Ok(vec![]);
+        }
+        let eval = self.store.read(|c| {
+            let reflexes = store::list(c)?;
+            let states = store::states(c, &[scope.session.as_str(), PERMANENT_SCOPE])?;
+            Ok::<_, sa_store::StoreError>(Eval::new(scope, reflexes, states, 0))
+        })?;
+        Ok(eval.suspects(event, tool, text))
+    }
+
     /// 一件事发生了：亮起该亮的传感器和组合，返回要给 Bot 的提醒。
     pub fn reflex_sense(
         &self,
@@ -262,6 +290,18 @@ impl Engine {
         event: ReflexEvent,
         tool: Option<&str>,
         text: &str,
+    ) -> Result<Vec<String>> {
+        self.reflex_sense_judged(scope, event, tool, text, &HashSet::new())
+    }
+
+    /// 同 [`Self::reflex_sense`]，`vetoed` 里的传感器被判断模型否了，这次不亮。
+    pub fn reflex_sense_judged(
+        &self,
+        scope: &ReflexScope,
+        event: ReflexEvent,
+        tool: Option<&str>,
+        text: &str,
+        vetoed: &HashSet<ReflexId>,
     ) -> Result<Vec<String>> {
         if !self.store.read(store::any_enabled)? {
             return Ok(vec![]);
@@ -271,6 +311,7 @@ impl Engine {
                 let Some(mut eval) = Eval::load(tx, scope)? else {
                     return Ok(vec![]);
                 };
+                eval.vetoed = vetoed.clone();
                 eval.sense(event, tool, text);
                 eval.save(tx)?;
                 Ok(eval.notes)
@@ -285,6 +326,17 @@ impl Engine {
         tool: &str,
         input: &str,
     ) -> Result<GuardVerdict> {
+        self.reflex_guard_judged(scope, tool, input, &HashSet::new())
+    }
+
+    /// 同 [`Self::reflex_guard`]，`vetoed` 里的传感器被判断模型否了，这次不亮。
+    pub fn reflex_guard_judged(
+        &self,
+        scope: &ReflexScope,
+        tool: &str,
+        input: &str,
+        vetoed: &HashSet<ReflexId>,
+    ) -> Result<GuardVerdict> {
         if !self.store.read(store::any_enabled)? {
             return Ok(GuardVerdict::default());
         }
@@ -293,6 +345,7 @@ impl Engine {
                 let Some(mut eval) = Eval::load(tx, scope)? else {
                     return Ok(GuardVerdict::default());
                 };
+                eval.vetoed = vetoed.clone();
                 eval.sense(ReflexEvent::ToolCall, Some(tool), input);
                 let blocked = if tool == REFLEX_TOOL {
                     None
@@ -403,7 +456,17 @@ fn build(
         }
         compile(pattern).map_err(|e| EngineError::Invalid(format!("正则写错了：{e}")))?;
     }
+    let judge = trimmed(request.judge);
+    if judge
+        .as_ref()
+        .is_some_and(|j| j.chars().count() > MAX_MESSAGE_CHARS)
+    {
+        return Err(EngineError::Invalid(format!(
+            "复核问题不能超过 {MAX_MESSAGE_CHARS} 个字"
+        )));
+    }
     let reflex = Reflex {
+        judge,
         id,
         name,
         kind: request.kind,
@@ -422,6 +485,9 @@ fn build(
         updated_at,
     };
     let invalid = |m: &str| Err(EngineError::Invalid(m.into()));
+    if reflex.judge.is_some() && reflex.kind != ReflexKind::Sensor {
+        return invalid("只有传感器能加判断模型复核");
+    }
     match reflex.kind {
         ReflexKind::Sensor => {
             let Some(event) = reflex.event else {
@@ -573,6 +639,8 @@ struct Eval {
     next_seq: i64,
     notes: Vec<String>,
     hits: Vec<(ReflexId, &'static str)>,
+    /// 判断模型这次否了的传感器。
+    vetoed: HashSet<ReflexId>,
 }
 
 impl Eval {
@@ -615,6 +683,7 @@ impl Eval {
             next_seq,
             notes: vec![],
             hits: vec![],
+            vetoed: HashSet::new(),
         }
     }
 
@@ -695,22 +764,41 @@ impl Eval {
         }
     }
 
+    /// 这条传感器的正则听到了这件事（还没亮的才算）。
+    fn hears(&self, reflex: &Reflex, event: ReflexEvent, tool: Option<&str>, text: &str) -> bool {
+        if reflex.kind != ReflexKind::Sensor || reflex.event != Some(event) {
+            return false;
+        }
+        if let Some(want) = &reflex.tool {
+            if !tool.is_some_and(|t| tool_matches(want, t)) {
+                return false;
+            }
+        }
+        reflex
+            .pattern
+            .as_deref()
+            .is_some_and(|p| pattern_matches(p, text))
+            && !self.state(reflex).active
+    }
+
+    fn suspects(&self, event: ReflexEvent, tool: Option<&str>, text: &str) -> Vec<Suspect> {
+        self.reflexes
+            .iter()
+            .filter(|r| self.hears(r, event, tool, text))
+            .filter_map(|r| {
+                r.judge.as_ref().map(|question| Suspect {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    question: question.clone(),
+                })
+            })
+            .collect()
+    }
+
     fn sense(&mut self, event: ReflexEvent, tool: Option<&str>, text: &str) {
         for i in 0..self.reflexes.len() {
             let reflex = &self.reflexes[i];
-            if reflex.kind != ReflexKind::Sensor || reflex.event != Some(event) {
-                continue;
-            }
-            if let Some(want) = &reflex.tool {
-                if !tool.is_some_and(|t| tool_matches(want, t)) {
-                    continue;
-                }
-            }
-            let hit = reflex
-                .pattern
-                .as_deref()
-                .is_some_and(|p| pattern_matches(p, text));
-            if !hit || self.state(reflex).active {
+            if !self.hears(reflex, event, tool, text) || self.vetoed.contains(&reflex.id) {
                 continue;
             }
             let seq = self.seq();
@@ -861,6 +949,7 @@ mod tests {
 
     fn request(name: &str, kind: ReflexKind) -> SaveReflexRequest {
         SaveReflexRequest {
+            judge: None,
             name: name.into(),
             kind,
             bot_id: None,
@@ -880,6 +969,7 @@ mod tests {
     fn sensor(engine: &Engine, name: &str, event: ReflexEvent, pattern: &str) -> Reflex {
         engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 event: Some(event),
                 pattern: Some(pattern.into()),
                 message: Some(format!("{name} 亮了")),
@@ -891,6 +981,7 @@ mod tests {
     fn logic(engine: &Engine, name: &str, op: ReflexOp, inputs: &[&Reflex]) -> Reflex {
         engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 op: Some(op),
                 inputs: Some(inputs.iter().map(|r| r.id.clone()).collect()),
                 message: Some(format!("{name} 满足")),
@@ -910,6 +1001,7 @@ mod tests {
         let (engine, scope) = setup();
         engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 event: Some(ReflexEvent::UserMessage),
                 pattern: Some("(?i)deploy".into()),
                 message: Some("先跑测试".into()),
@@ -934,6 +1026,7 @@ mod tests {
         sensor(&engine, "会话", ReflexEvent::UserMessage, "x");
         engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 event: Some(ReflexEvent::UserMessage),
                 pattern: Some("x".into()),
                 message: Some("永久".into()),
@@ -960,6 +1053,7 @@ mod tests {
         let (engine, scope) = setup();
         engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 event: Some(ReflexEvent::ToolResult),
                 tool: Some("git_*".into()),
                 pattern: Some("conflict".into()),
@@ -970,6 +1064,7 @@ mod tests {
         let other_room = engine.create_room("别处").unwrap().id;
         engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 event: Some(ReflexEvent::UserMessage),
                 pattern: Some("conflict".into()),
                 room_id: Some(other_room),
@@ -1059,6 +1154,7 @@ mod tests {
         let approved = sensor(&engine, "同意", ReflexEvent::UserMessage, "同意发送");
         let guard = engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 tool: Some("send_*".into()),
                 pattern: Some("@".into()),
                 inputs: Some(vec![approved.id.clone()]),
@@ -1104,6 +1200,7 @@ mod tests {
         let (engine, scope) = setup();
         let guard = engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 tool: Some("*".into()),
                 pattern: Some("rm -rf /".into()),
                 ..request("别删根目录", ReflexKind::Guard)
@@ -1151,11 +1248,13 @@ mod tests {
         assert!(bad(request(" ", ReflexKind::Sensor)));
         assert!(bad(request("没时刻", ReflexKind::Sensor)));
         assert!(bad(SaveReflexRequest {
+            judge: None,
             event: Some(ReflexEvent::UserMessage),
             pattern: Some("(".into()),
             ..request("坏正则", ReflexKind::Sensor)
         }));
         assert!(bad(SaveReflexRequest {
+            judge: None,
             event: Some(ReflexEvent::UserMessage),
             pattern: Some("x".into()),
             tool: Some("shell".into()),
@@ -1164,6 +1263,7 @@ mod tests {
         assert!(bad(request("空组合", ReflexKind::Logic)));
         assert!(bad(request("没工具", ReflexKind::Guard)));
         assert!(bad(SaveReflexRequest {
+            judge: None,
             inputs: Some(vec![ReflexId::new()]),
             ..request("输入不存在", ReflexKind::Logic)
         }));
@@ -1171,12 +1271,14 @@ mod tests {
         let a = sensor(&engine, "A", ReflexEvent::UserMessage, "a");
         let guard = engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 tool: Some("shell".into()),
                 inputs: Some(vec![a.id.clone()]),
                 ..request("拦", ReflexKind::Guard)
             })
             .unwrap();
         assert!(bad(SaveReflexRequest {
+            judge: None,
             inputs: Some(vec![guard.id.clone()]),
             ..request("拿拦截当输入", ReflexKind::Logic)
         }));
@@ -1233,6 +1335,7 @@ mod tests {
 
     fn guard_request(needs: &Reflex) -> SaveReflexRequest {
         SaveReflexRequest {
+            judge: None,
             tool: Some("shell".into()),
             pattern: Some("git push".into()),
             inputs: Some(vec![needs.id.clone()]),
@@ -1292,6 +1395,7 @@ mod tests {
                 &scope,
                 Some(&old.id),
                 SaveReflexRequest {
+                    judge: None,
                     event: Some(ReflexEvent::UserMessage),
                     pattern: Some("deploy".into()),
                     lifespan: Some(ReflexLifespan::Turn),
@@ -1327,6 +1431,7 @@ mod tests {
                 &scope,
                 None,
                 SaveReflexRequest {
+                    judge: None,
                     bot_id: Some(other.id),
                     event: Some(ReflexEvent::UserMessage),
                     pattern: Some("x".into()),

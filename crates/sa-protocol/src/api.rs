@@ -742,6 +742,9 @@ pub struct SaveReflexRequest {
     pub pattern: Option<String>,
     #[serde(default)]
     #[ts(optional)]
+    pub judge: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
     pub op: Option<crate::ReflexOp>,
     #[serde(default)]
     #[ts(optional)]
