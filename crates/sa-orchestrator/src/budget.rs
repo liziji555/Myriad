@@ -267,6 +267,19 @@ pub(crate) fn guard(
     provider: Arc<dyn Provider>,
     task: Option<TaskId>,
 ) -> Arc<dyn Provider> {
+    let cassettes = shared.cassettes.lock().unwrap().clone();
+    let provider = match cassettes {
+        Some(cassettes) => {
+            let settings = &shared.settings;
+            let roots = [
+                settings.fence.root().to_path_buf(),
+                settings.work_dir.clone(),
+                settings.sessions_dir.clone(),
+            ];
+            cassettes.wrap(provider, &roots)
+        }
+        None => provider,
+    };
     Arc::new(Guarded {
         shared: shared.clone(),
         inner: provider,

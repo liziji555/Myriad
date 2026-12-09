@@ -96,6 +96,11 @@ impl Orchestrator {
         self.shared.plugins.set_artifacts(store);
     }
 
+    /// 启用模型响应的录制与回放（04 第 6 节）。之后开始的模型调用都经过它。
+    pub fn use_cassettes(&self, cassettes: sa_llm::Cassettes) {
+        *self.shared.cassettes.lock().unwrap() = Some(Arc::new(cassettes));
+    }
+
     pub fn artifacts(&self) -> Option<Arc<sa_tools::ArtifactStore>> {
         self.shared.artifacts.lock().unwrap().clone()
     }

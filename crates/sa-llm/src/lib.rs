@@ -6,12 +6,14 @@
 //! 测试、演示用的 [`MockProvider`]。
 
 mod anthropic;
+mod cassette;
 mod mock;
 mod openai;
 mod retry;
 mod types;
 
 pub use anthropic::Anthropic;
+pub use cassette::{CassetteMode, CassetteStats, Cassettes};
 pub use mock::{MockProvider, MockReply};
 pub use openai::OpenAiCompat;
 pub use retry::{open_with_retry, RetryPolicy};
