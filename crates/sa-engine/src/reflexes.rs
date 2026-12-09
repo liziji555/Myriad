@@ -350,7 +350,12 @@ impl Engine {
         let verdict = self.store.write(|tx| {
             split((|| {
                 // 上次之前就攒够了观察的，这次才转正：每次观察 Bot 都有机会先标误拦。
-                let promoted = promote_ready(tx, scope)?;
+                // 调 reflex 工具本身不转正，不然标误拦的那次调用会先把规则转正。
+                let promoted = if tool == REFLEX_TOOL {
+                    vec![]
+                } else {
+                    promote_ready(tx, scope)?
+                };
                 let mut notes: Vec<String> = promoted
                     .iter()
                     .map(|r| {
@@ -1436,7 +1441,9 @@ mod tests {
         for _ in 0..PROMOTE_AFTER {
             engine.reflex_guard(&scope, "shell", "ls").unwrap();
         }
-        // 第 3 次观察之后才标误拦，也来得及挡住转正。
+        // 第 3 次观察之后才标误拦，也来得及挡住转正；标误拦要先过一次 reflex 工具的前置检查。
+        let call = engine.reflex_guard(&scope, REFLEX_TOOL, "misfire").unwrap();
+        assert!(call.notes.is_empty(), "{call:?}");
         engine
             .reflex_misfire(Some("Butler"), &scope, &guard.id)
             .unwrap();
