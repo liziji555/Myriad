@@ -2202,3 +2202,13 @@ async fn editing_a_prompt_creates_a_version_that_can_be_rolled_back() {
     let missing = call(get("/api/versions/v9")).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn the_self_profile_starts_empty() {
+    let (app, _engine) = app();
+    let response = app.oneshot(get("/api/profile")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let profile: serde_json::Value = json(response).await;
+    assert_eq!(profile["entries"], serde_json::json!([]));
+    assert_eq!(profile["calibration"], serde_json::json!([]));
+}

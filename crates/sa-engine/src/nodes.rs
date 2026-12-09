@@ -228,6 +228,7 @@ pub(crate) fn finish_node_in_tx(
         crate::antigens::after_failure(tx, sig, now);
     }
     crate::retire::after_node_failed(tx, &node, now)?;
+    crate::profile::after_node_finished(tx, &node, now)?;
     let seq = events::append(
         tx,
         Some(&node.room_id),

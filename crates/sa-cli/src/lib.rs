@@ -10,6 +10,7 @@ mod link;
 mod models;
 mod paths;
 mod plugin;
+mod profile;
 mod remote;
 mod routine;
 mod scaffold;
@@ -107,6 +108,12 @@ enum Command {
         #[command(subcommand)]
         command: trace::TraceCommand,
     },
+    /// 自我画像：每类活交给哪个 Bot 做的成功率、花费、耗时，和预估准不准（不能和 sa serve 同时运行）
+    Profile {
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// 配置版本：列出、查看、比较、切换（回滚也用它）（不能和 sa serve 同时运行）
     Version {
         #[command(subcommand)]
@@ -152,6 +159,7 @@ pub fn run() -> ExitCode {
         Command::Usage => usage::run(&data_dir),
         Command::Audit(args) => audit::run(&data_dir, args),
         Command::Trace { command } => trace::run(&data_dir, command),
+        Command::Profile { json } => profile::run(&data_dir, json),
         Command::Version { command } => version::run(&data_dir, command),
         Command::Doctor { json } => Ok(doctor::run_with_options(&data_dir, json)),
         Command::Update(args) => update::run(args).map(|()| ExitCode::SUCCESS),

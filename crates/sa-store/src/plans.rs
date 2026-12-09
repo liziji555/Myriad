@@ -4,16 +4,21 @@ use crate::{Result, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use sa_protocol::{PlanRevision, PlanStep, PlanStepDiff, TaskId};
 
-const COLUMNS: &str = "task_id, revision, steps_json, reason, diff_json, created_at";
+const COLUMNS: &str = "task_id, revision, steps_json, reason, diff_json, created_at, estimate_json";
 
 pub fn insert(conn: &Connection, plan: &PlanRevision) -> Result<()> {
     let steps_json = serde_json::to_string(&plan.steps)
         .map_err(|e| StoreError::Corrupt(format!("计划步骤无法序列化为 JSON：{e}")))?;
     let diff_json = serde_json::to_string(&plan.diff)
         .map_err(|e| StoreError::Corrupt(format!("计划差异无法序列化为 JSON：{e}")))?;
+    let estimate_json = match &plan.estimate {
+        Some(estimate) => serde_json::to_string(estimate)
+            .map_err(|e| StoreError::Corrupt(format!("计划预估无法序列化为 JSON：{e}")))?,
+        None => String::new(),
+    };
     conn.execute(
-        "INSERT INTO plans (task_id, revision, steps_json, reason, diff_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO plans (task_id, revision, steps_json, reason, diff_json, created_at, estimate_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             plan.task_id.as_str(),
             i64::from(plan.revision),
@@ -21,6 +26,7 @@ pub fn insert(conn: &Connection, plan: &PlanRevision) -> Result<()> {
             plan.reason,
             diff_json,
             plan.created_at,
+            estimate_json,
         ],
     )?;
     Ok(())
@@ -52,7 +58,8 @@ pub fn latest_in_room(
     room_id: &sa_protocol::RoomId,
 ) -> Result<Vec<PlanRevision>> {
     let mut stmt = conn.prepare(
-        "SELECT p.task_id, p.revision, p.steps_json, p.reason, p.diff_json, p.created_at
+        "SELECT p.task_id, p.revision, p.steps_json, p.reason, p.diff_json, p.created_at,
+                p.estimate_json
          FROM plans p
          INNER JOIN tasks t ON t.id = p.task_id
          WHERE t.room_id = ?1
@@ -72,6 +79,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<PlanRevision>> {
     let reason: String = row.get(3)?;
     let diff_json: String = row.get(4)?;
     let created_at: i64 = row.get(5)?;
+    let estimate_json: String = row.get(6)?;
     Ok((|| {
         let revision = u32::try_from(revision)
             .map_err(|_| StoreError::Corrupt(format!("计划版本号无效：{revision}")))?;
@@ -79,6 +87,12 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<PlanRevision>> {
             .map_err(|e| StoreError::Corrupt(format!("plans.steps_json 损坏：{e}")))?;
         let diff: Vec<PlanStepDiff> = serde_json::from_str(&diff_json)
             .map_err(|e| StoreError::Corrupt(format!("plans.diff_json 损坏：{e}")))?;
+        // 预估只是参考，旧格式读不出来时当作没有，不让整份计划读不出来。
+        let estimate = if estimate_json.is_empty() {
+            None
+        } else {
+            serde_json::from_str(&estimate_json).ok()
+        };
         Ok(PlanRevision {
             task_id: TaskId::from(task_id),
             revision,
@@ -86,6 +100,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<PlanRevision>> {
             reason,
             diff,
             created_at,
+            estimate,
         })
     })())
 }
@@ -171,6 +186,7 @@ mod tests {
                 summary: "新增步骤：查代码".into(),
             }],
             created_at: 100,
+            estimate: None,
         };
         let mut rev2 = rev1.clone();
         rev2.revision = 2;

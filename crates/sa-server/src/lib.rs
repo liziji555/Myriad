@@ -230,6 +230,7 @@ pub fn router(state: AppState) -> Router {
         .route("/nodes/{node_id}/trace", get(routes::node_trace))
         .route("/trace/search", get(routes::search_traces))
         .route("/artifacts/{artifact}", get(routes::get_artifact))
+        .route("/profile", get(routes::self_profile))
         .route("/versions", get(routes::list_versions))
         .route("/versions/{id}", get(routes::get_version))
         .route("/versions/{from}/diff/{to}", get(routes::diff_versions))
