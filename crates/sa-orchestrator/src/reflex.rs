@@ -55,6 +55,11 @@ pub(crate) async fn remind(
             tracing::warn!("反射规则出错，攒着的提醒这次不给：{error}");
             vec![]
         });
+    let (engine, bot) = (shared.engine.clone(), scope.bot_id.clone());
+    match db(move || engine.antigen_notes(&bot)).await {
+        Ok(more) => notes.extend(more),
+        Err(error) => tracing::warn!("失败免疫出错，草稿提醒这次不给：{error}"),
+    }
     for input in inputs.iter() {
         let text = spoken(&input.content).to_string();
         let vetoed = vetoes(shared, scope, ReflexEvent::UserMessage, None, &text, cancel).await;

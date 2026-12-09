@@ -295,7 +295,9 @@ impl Engine {
                         sa_protocol::FailureCode::UserReject,
                         detail,
                     );
-                    sa_store::nodes::record_signature(tx, &sig, now_ms())?;
+                    let now = now_ms();
+                    sa_store::nodes::record_signature(tx, &sig, now)?;
+                    crate::antigens::after_failure(tx, &sig, now);
                 }
                 // 人让它继续，就是同意它再花一份任务的额度。
                 let spent = sa_store::usage::task_cost(tx, &task.id)?;

@@ -6,6 +6,7 @@
 mod error;
 mod migrate;
 
+pub mod antigens;
 pub mod audit;
 pub mod bots;
 pub mod desks;

@@ -183,6 +183,7 @@ impl Engine {
                         store::reset_state(tx, &other.id)?;
                     }
                 }
+                sa_store::antigens::close_draft(tx, id, now_ms())?;
                 store::delete(tx, id)?;
                 Ok(Some(reflex))
             })())
@@ -506,7 +507,7 @@ fn in_scope(reflex: &Reflex, scope: &ReflexScope) -> bool {
             .is_none_or(|room| *room == scope.room_id)
 }
 
-fn build(
+pub(crate) fn build(
     id: ReflexId,
     request: SaveReflexRequest,
     created_at: i64,
