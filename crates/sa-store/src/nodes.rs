@@ -95,7 +95,7 @@ pub fn list_for_task(conn: &Connection, task_id: &TaskId) -> Result<Vec<Node>> {
     rows.map(|row| row?).collect()
 }
 
-/// 有轨迹文件的节点，新的在前；可按任务和结束时间过滤。
+/// 有轨迹文件的节点，新开始的在前；可按任务和开始时间过滤。
 pub fn list_traced(
     conn: &Connection,
     task_id: Option<&TaskId>,
@@ -106,8 +106,8 @@ pub fn list_traced(
         "SELECT {COLUMNS} FROM nodes
          WHERE trajectory_path != ''
            AND (?1 IS NULL OR task_id = ?1)
-           AND (?2 IS NULL OR COALESCE(ended_at, started_at) >= ?2)
-         ORDER BY COALESCE(ended_at, started_at) DESC, id DESC
+           AND (?2 IS NULL OR started_at >= ?2)
+         ORDER BY started_at DESC, id DESC
          LIMIT ?3"
     ))?;
     let rows = stmt.query_map(

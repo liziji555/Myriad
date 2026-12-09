@@ -300,7 +300,19 @@ impl Engine {
             .unwrap_or(DEFAULT_SEARCH_LIMIT)
             .clamp(1, MAX_SEARCH_LIMIT) as usize;
         let candidates = match &query.node {
-            Some(id) => vec![self.get_node(id)?],
+            Some(id) => {
+                let node = self.get_node(id)?;
+                let in_task = query
+                    .task
+                    .as_ref()
+                    .is_none_or(|t| node.task_id.as_ref() == Some(t));
+                let in_time = query.since_ms.is_none_or(|s| node.started_at >= s);
+                if in_task && in_time {
+                    vec![node]
+                } else {
+                    vec![]
+                }
+            }
             None => self.store.read(|conn| {
                 nodes::list_traced(conn, query.task.as_ref(), query.since_ms, MAX_SEARCH_NODES)
             })?,
