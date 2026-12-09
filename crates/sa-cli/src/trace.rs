@@ -97,7 +97,8 @@ fn grep(
 /// `30m`、`12h`、`7d` → 毫秒。
 fn parse_span(raw: &str) -> Result<i64> {
     let raw = raw.trim();
-    let (num, unit) = raw.split_at(raw.len().saturating_sub(1));
+    let cut = raw.char_indices().last().map_or(0, |(i, _)| i);
+    let (num, unit) = raw.split_at(cut);
     let count: i64 = num
         .parse()
         .with_context(|| format!("看不懂时长「{raw}」，请写成 30m、12h 或 7d"))?;
@@ -120,5 +121,7 @@ mod tests {
         assert_eq!(parse_span("7d").unwrap(), 604_800_000);
         assert!(parse_span("7w").is_err());
         assert!(parse_span("d").is_err());
+        assert!(parse_span("7天").is_err());
+        assert!(parse_span("").is_err());
     }
 }
