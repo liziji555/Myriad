@@ -213,15 +213,16 @@ pub(crate) fn after_node_finished(tx: &Connection, node: &Node, now: i64) -> sa_
     let codes: Vec<&str> = node.signatures.iter().map(|s| s.code.as_str()).collect();
     profile::record(tx, &key, success, node.cost, time_ms, &codes, now)?;
 
-    // 做完的步骤会从之后的预估里去掉，所以往前找最近一版还预估过这一步的计划。
+    // 用节点开始时那一版计划的预估：节点跑的中途把步骤标成做完，后来的版本里就没有这一步了；
+    // 做完以后再重跑的节点，开始时这一步已经不在预估里，不拿旧预估去算。
     let predicted = match node.step_id.as_deref() {
-        Some(id) => plans::list(tx, task_id)?.into_iter().rev().find_map(|p| {
-            p.estimate?
-                .steps
-                .into_iter()
-                .find(|e| e.step_id == id)
-                .map(|e| e.success)
-        }),
+        Some(id) => plans::list(tx, task_id)?
+            .into_iter()
+            .rev()
+            .find(|p| p.created_at <= node.started_at)
+            .and_then(|p| p.estimate)
+            .and_then(|e| e.steps.into_iter().find(|e| e.step_id == id))
+            .map(|e| e.success),
         None => None,
     };
     if let Some(p) = predicted {
@@ -437,6 +438,8 @@ mod tests {
                 state: NodeState::Running,
             })
             .unwrap();
+        // 真实的节点干一会儿才会标完成；这里让「标完成」的那版计划晚于节点开始。
+        std::thread::sleep(std::time::Duration::from_millis(5));
         let mut done = step("s1", &[]);
         done.status = sa_protocol::StepStatus::Done;
         done.outcome = "做完了".into();
@@ -449,6 +452,36 @@ mod tests {
                 NodeFinish {
                     state: NodeState::Succeeded,
                     verdict: NodeVerdict::Success,
+                    verdict_note: String::new(),
+                    signatures: vec![],
+                    cost: 0.1,
+                    trajectory_path: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(engine.self_profile().unwrap().calibration[0].n, 1);
+
+        // 做完以后验收没过又重跑：这次没有新的预估，不再计入校准。
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let retry = engine
+            .create_node(NewNode {
+                source_kind: NodeSourceKind::TaskRun,
+                source_id: "run".into(),
+                room_id: task.room_id.clone(),
+                task_id: Some(task.id.clone()),
+                step_id: Some("s1".into()),
+                bot_id: bot.id.clone(),
+                version_id: String::new(),
+                retry_of: Some(node.id.clone()),
+                state: NodeState::Running,
+            })
+            .unwrap();
+        engine
+            .finish_node(
+                &retry.id,
+                NodeFinish {
+                    state: NodeState::Failed,
+                    verdict: NodeVerdict::Failure,
                     verdict_note: String::new(),
                     signatures: vec![],
                     cost: 0.1,
