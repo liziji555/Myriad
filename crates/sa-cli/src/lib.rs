@@ -2,6 +2,7 @@
 
 mod app;
 mod audit;
+mod cassette;
 mod chat;
 mod config;
 mod doctor;
@@ -114,6 +115,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// 录下的模型响应：录了多少条，回放命中多少次
+    Cassette {
+        #[command(subcommand)]
+        command: cassette::CassetteCommand,
+    },
     /// 配置版本：列出、查看、比较、切换（回滚也用它）（不能和 sa serve 同时运行）
     Version {
         #[command(subcommand)]
@@ -160,6 +166,7 @@ pub fn run() -> ExitCode {
         Command::Audit(args) => audit::run(&data_dir, args),
         Command::Trace { command } => trace::run(&data_dir, command),
         Command::Profile { json } => profile::run(&data_dir, json),
+        Command::Cassette { command } => cassette::run(&data_dir, command),
         Command::Version { command } => version::run(&data_dir, command),
         Command::Doctor { json } => Ok(doctor::run_with_options(&data_dir, json)),
         Command::Update(args) => update::run(args).map(|()| ExitCode::SUCCESS),

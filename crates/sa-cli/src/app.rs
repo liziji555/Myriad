@@ -148,6 +148,10 @@ impl App {
         orchestrator.use_checkpoints(data_dir.root().join("checkpoints"));
         orchestrator.use_traces(data_dir.root().join("traces"));
         orchestrator.use_artifacts(data_dir.root().join("artifacts"));
+        orchestrator.use_cassettes(sa_llm::Cassettes::new(
+            data_dir.cassettes(),
+            config.cassettes.mode,
+        ));
         orchestrator.use_hooks(config.hooks.clone());
         orchestrator.use_truncated_recoveries(2);
         Ok(Self {

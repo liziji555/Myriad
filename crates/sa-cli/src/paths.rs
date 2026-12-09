@@ -87,6 +87,11 @@ impl DataDir {
         self.root.join("model-keys.toml")
     }
 
+    /// 录下的模型响应（`sa cassette stats` 看命中）。
+    pub fn cassettes(&self) -> PathBuf {
+        self.root.join("cassettes")
+    }
+
     pub fn token(&self) -> PathBuf {
         self.root.join("token")
     }

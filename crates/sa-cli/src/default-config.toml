@@ -85,6 +85,11 @@ issue_labels = []
 token_env = "TELEGRAM_BOT_TOKEN"
 api_base = "https://api.telegram.org"
 
+[cassettes]
+# 模型响应的录制与回放，存在数据目录的 cassettes/ 里，不离开本机。
+# record：每次都调用模型并录下来；replay：同样的请求直接放录下的响应，不花钱；off：不录。
+mode = "record"
+
 # 外部 MCP 服务：它们的工具会加给每个 Bot，名字是 mcp__<服务名>__<工具名>。
 # 每一节是一个服务。在本机启动、通过标准输入输出说话的，例如：
 #
