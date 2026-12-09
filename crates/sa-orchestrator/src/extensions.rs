@@ -90,6 +90,8 @@ impl Orchestrator {
 
     /// 启用节点轨迹（04 第 5 节）：任务节点结束时写进 `dir`，插件的 `host/trace/query` 也从这里查。
     pub fn use_traces(&self, dir: PathBuf) {
+        // 节点里存的是轨迹的完整路径：数据目录写成相对路径时，换个目录启动也要找得到。
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
         *self.shared.traces.lock().unwrap() = Some(dir);
         let engine = self.shared.engine.clone();
         self.shared.plugins.set_trace_source(Arc::new(
