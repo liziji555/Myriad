@@ -785,6 +785,23 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         .map(|(_, _, _, _, _, tier)| *tier)
         .unwrap_or(ModelTier::Strong);
 
+    let traces_dir = shared.traces.lock().unwrap().clone();
+    let trace = match (node_meta.as_ref(), traces_dir) {
+        (Some((nid, step, ..)), Some(dir)) => Some((
+            Arc::new(sa_engine::TraceRecorder::new(serde_json::json!({
+                "node": nid.to_string(),
+                "task": task.id.to_string(),
+                "room": task.room_id.to_string(),
+                "bot": bot.name,
+                "tier": serde_json::to_value(run_model_tier).unwrap_or_default(),
+                "step": step,
+                "session": session_id.to_string(),
+            }))),
+            dir.join(task.id.as_str()).join(format!("{nid}.jsonl")),
+        )),
+        _ => None,
+    };
+
     let pulse = Arc::new(AtomicI64::new(sa_engine::now_ms()));
     shared
         .works
@@ -807,6 +824,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         // 工作会话里没有「不说话」这回事，字直接显示。
         held: Mutex::new(None),
         pulse: Some(pulse.clone()),
+        trace: trace.as_ref().map(|(recorder, _)| recorder.clone()),
     };
     let reported: Arc<Mutex<Option<Report>>> = Arc::default();
     let path = shared
@@ -1461,6 +1479,14 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 params.objective.verdict = sa_protocol::plugin::ObserverVerdict::Failure;
             }
             let judged = shared.plugins.judge(params, cancel.clone()).await;
+            if let Some((recorder, _)) = &trace {
+                for (plugin, result) in &judged {
+                    recorder.push(
+                        "observer",
+                        serde_json::json!({ "plugin": plugin, "result": result }),
+                    );
+                }
+            }
             if !judged.is_empty() {
                 obs_input.plugin_judgements = judged
                     .into_iter()
@@ -1591,6 +1617,16 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 } else {
                     match hook_outcome {
                         Ok(hook_res) => {
+                            if let Some((recorder, _)) = &trace {
+                                recorder.push(
+                                    "hook",
+                                    serde_json::json!({
+                                        "event": "node_end",
+                                        "decision": hook_res.decision,
+                                        "message": hook_res.message,
+                                    }),
+                                );
+                            }
                             let msg = hook_res
                                 .message
                                 .as_deref()
@@ -1705,6 +1741,33 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         HashMap::new()
     };
 
+    if let (Some((recorder, path)), Some((_, finish))) = (trace.as_ref(), node_finish.as_mut()) {
+        recorder.settle();
+        recorder.push(
+            "verdict",
+            serde_json::json!({
+                "state": finish.state,
+                "verdict": finish.verdict,
+                "note": finish.verdict_note,
+                "signatures": finish.signatures,
+            }),
+        );
+        recorder.push(
+            "footer",
+            serde_json::json!({
+                "ended_at": sa_engine::now_ms(),
+                "cost": finish.cost,
+                "run_state": format!("{:?}", outcome.state),
+            }),
+        );
+        let (recorder, target) = (recorder.clone(), path.clone());
+        match tokio::task::spawn_blocking(move || recorder.write(&target)).await {
+            Ok(Ok(())) => finish.trajectory_path = path.display().to_string(),
+            Ok(Err(error)) => tracing::warn!(task = %task.id, "轨迹没写成：{error}"),
+            Err(error) => tracing::warn!(task = %task.id, "轨迹没写成：{error}"),
+        }
+    }
+
     // 提交前最后一次检查：若在快照 diff 期间收到停止/看门狗/关机信号，同样对账为取消/中断，不交付进 Review。
     if !matches!(outcome.state, RunState::Cancelled | RunState::Interrupted)
         && (cancel.is_cancelled()
@@ -1719,6 +1782,25 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             node_finish.as_mut().map(|(_, finish)| finish),
         );
         file_diffs.clear();
+        // 轨迹在这之前已经写好：补一条对账后的结论，以它为准。
+        if let Some((_, finish)) = node_finish
+            .as_ref()
+            .filter(|(_, f)| !f.trajectory_path.is_empty())
+        {
+            let fields = serde_json::json!({
+                "state": finish.state,
+                "verdict": finish.verdict,
+                "note": finish.verdict_note,
+                "signatures": finish.signatures,
+            });
+            if let Err(error) = sa_engine::append_trace(
+                std::path::Path::new(&finish.trajectory_path),
+                "verdict",
+                fields,
+            ) {
+                tracing::warn!(task = %task.id, "轨迹没补上：{error}");
+            }
+        }
     }
 
     let outcome_was_dropped = outcome.task_state == Some(TaskState::Dropped);
@@ -2943,6 +3025,11 @@ impl Orchestrator {
                 return Err(EngineError::Invalid("打回要写明哪里不行".into()));
             }
             let task = engine.resume_task(&task_id, &note, None)?;
+            engine.append_task_trace(
+                &task.id,
+                "feedback",
+                serde_json::json!({ "kind": "reject", "text": note.trim() }),
+            );
             let said = format!("打回了任务「{}」：{}", task.title, note.trim());
             engine.note_task(&task, &said)?;
             Ok(task)

@@ -146,6 +146,7 @@ impl App {
         orchestrator.use_skills(data_dir.skills());
         orchestrator.use_memory(data_dir.root().join("memory"));
         orchestrator.use_checkpoints(data_dir.root().join("checkpoints"));
+        orchestrator.use_traces(data_dir.root().join("traces"));
         orchestrator.use_hooks(config.hooks.clone());
         orchestrator.use_truncated_recoveries(2);
         Ok(Self {

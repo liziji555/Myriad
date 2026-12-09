@@ -95,6 +95,28 @@ pub fn list_for_task(conn: &Connection, task_id: &TaskId) -> Result<Vec<Node>> {
     rows.map(|row| row?).collect()
 }
 
+/// 有轨迹文件的节点，新开始的在前；可按任务和开始时间过滤。
+pub fn list_traced(
+    conn: &Connection,
+    task_id: Option<&TaskId>,
+    since: Option<i64>,
+    limit: u32,
+) -> Result<Vec<Node>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM nodes
+         WHERE trajectory_path != ''
+           AND (?1 IS NULL OR task_id = ?1)
+           AND (?2 IS NULL OR started_at >= ?2)
+         ORDER BY started_at DESC, id DESC
+         LIMIT ?3"
+    ))?;
+    let rows = stmt.query_map(
+        params![task_id.map(TaskId::as_str), since, i64::from(limit)],
+        read,
+    )?;
+    rows.map(|row| row?).collect()
+}
+
 /// 列出指定来源类型下尚未结束的节点（用于启动恢复时清理因异常退出残留的活跃节点）。
 pub fn list_active_by_source_kind(conn: &Connection, kind: NodeSourceKind) -> Result<Vec<Node>> {
     let mut stmt = conn.prepare(&format!(

@@ -1184,3 +1184,74 @@ async fn crashing_observer_plugin_does_not_stop_the_task() {
     assert_eq!(nodes[0].verdict, Some(sa_protocol::NodeVerdict::Success));
     orch.shutdown().await;
 }
+
+#[tokio::test]
+async fn task_node_writes_redacted_trace_and_is_searchable() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = "sk-live-0123456789abcdefghijklmn";
+    let report = json!({ "status": "done", "summary": format!("用了 {secret} 跑完") }).to_string();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("完成。"),
+        ],
+    );
+    orch.use_traces(dir.path().join("traces"));
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "轨迹测试".into(),
+                scope: "节点结束写轨迹".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Review).await;
+
+    let node = engine.list_task_nodes(&task.id).unwrap().remove(0);
+    assert!(!node.trajectory_path.is_empty());
+    let raw = std::fs::read_to_string(&node.trajectory_path).unwrap();
+    assert!(!raw.contains(secret), "{raw}");
+    let records = engine.node_trace(&node.id).unwrap();
+    assert_eq!(records[0]["type"], "header");
+    assert_eq!(records[0]["node"], node.id.to_string());
+    assert_eq!(records[0]["task"], task.id.to_string());
+    let kinds: Vec<&str> = records.iter().filter_map(|r| r["type"].as_str()).collect();
+    assert!(
+        records
+            .iter()
+            .any(|r| r["type"] == "tool_call" && r["tool"] == "report"),
+        "{kinds:?}"
+    );
+    assert_eq!(kinds[kinds.len() - 2..], ["verdict", "footer"]);
+
+    let overview = engine
+        .search_traces(&sa_engine::TraceQuery {
+            task: Some(task.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(overview.len(), 2);
+    assert!(overview.iter().all(|r| r["node"] == node.id.to_string()));
+    let hits = engine
+        .search_traces(&sa_engine::TraceQuery {
+            text: Some("已隐去".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(hits.iter().any(|r| r["type"] == "tool_call"), "{hits:?}");
+
+    orch.reject_task(&task.id, "测试名改错了".into())
+        .await
+        .unwrap();
+    let last = engine.node_trace(&node.id).unwrap().pop().unwrap();
+    assert_eq!(last["type"], "feedback");
+    assert_eq!(last["text"], "测试名改错了");
+    orch.shutdown().await;
+}

@@ -23,6 +23,7 @@ mod rules;
 mod tasks;
 mod team;
 mod templates;
+mod trace;
 
 use sa_protocol::{
     Bot, BotId, BotKind, Event, EventKind, Message, MessageDelta, MessageId, Millis, ModelTier,
@@ -80,6 +81,9 @@ pub use team::{
 pub use templates::{
     parse_template, template_file_name, template_text, MAX_TEMPLATE_BOTS, MAX_TEMPLATE_BYTES,
     TEMPLATE_VERSION,
+};
+pub use trace::{
+    append_trace, read_trace, redact_secrets, redact_value, TraceQuery, TraceRecorder, REDACTED,
 };
 pub const MAX_ROOM_NAME_CHARS: usize = 60;
 pub const MAX_MESSAGE_CHARS: usize = 100_000;

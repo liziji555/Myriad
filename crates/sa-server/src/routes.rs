@@ -603,6 +603,71 @@ pub async fn get_node(
     Ok(Json(node))
 }
 
+#[derive(Deserialize)]
+pub struct TracePageQuery {
+    #[serde(default)]
+    offset: usize,
+    limit: Option<usize>,
+}
+
+#[derive(serde::Serialize)]
+pub struct TracePage {
+    items: Vec<serde_json::Value>,
+    total: usize,
+}
+
+/// 一个节点的轨迹，分页读。
+pub async fn node_trace(
+    State(state): State<AppState>,
+    Path(node_id): Path<sa_protocol::NodeId>,
+    Query(query): Query<TracePageQuery>,
+) -> Result<Json<TracePage>, AppError> {
+    let records = blocking(&state, move |engine| engine.node_trace(&node_id)).await?;
+    let total = records.len();
+    let limit = query.limit.unwrap_or(500).clamp(1, 5000);
+    let items = records.into_iter().skip(query.offset).take(limit).collect();
+    Ok(Json(TracePage { items, total }))
+}
+
+#[derive(Deserialize)]
+pub struct TraceSearchQuery {
+    node: Option<String>,
+    task: Option<String>,
+    code: Option<String>,
+    since: Option<i64>,
+    text: Option<String>,
+    limit: Option<u32>,
+}
+
+#[derive(serde::Serialize)]
+pub struct TraceItems {
+    items: Vec<serde_json::Value>,
+}
+
+/// 按节点、任务、失败签名（如 `F-TEST`）、开始时间（毫秒）和文字查轨迹。
+pub async fn search_traces(
+    State(state): State<AppState>,
+    Query(query): Query<TraceSearchQuery>,
+) -> Result<Json<TraceItems>, AppError> {
+    let code = match query.code.as_deref() {
+        Some(raw) => Some(
+            sa_protocol::FailureCode::parse(raw)
+                .ok_or_else(|| AppError::bad_request(format!("没有这种失败签名：{raw}")))?,
+        ),
+        None => None,
+    };
+    let filter = sa_engine::TraceQuery {
+        node: query.node.map(sa_protocol::NodeId::from),
+        task: query.task.map(TaskId::from),
+        code,
+        since_ms: query.since,
+        text: query.text,
+        limit: query.limit,
+    };
+    let items = blocking(&state, move |engine| engine.search_traces(&filter)).await?;
+    Ok(Json(TraceItems { items }))
+}
+
 /// 任务操作的请求体可以不带；带了就必须是合法的 JSON。
 fn action_body(body: &Bytes) -> Result<TaskActionRequest, AppError> {
     if body.iter().all(u8::is_ascii_whitespace) {

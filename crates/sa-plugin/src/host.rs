@@ -193,7 +193,12 @@ struct HostInner {
     log_history: Mutex<BTreeMap<String, VecDeque<String>>>,
     notifications: Mutex<Vec<(String, HostNotifyParams)>>,
     events: broadcast::Sender<PluginStatus>,
+    trace_source: Mutex<Option<TraceSource>>,
 }
+
+/// `host/trace/query` 的数据来源：主控把轨迹检索接进来，没接时返回空。
+pub type TraceSource =
+    Arc<dyn Fn(sa_protocol::plugin::HostTraceQueryParams) -> Vec<Value> + Send + Sync>;
 
 /// Myriad 插件宿主（02 插件协议 第 11 节）。
 #[derive(Clone)]
@@ -223,8 +228,14 @@ impl PluginHost {
                 log_history: Mutex::new(BTreeMap::new()),
                 notifications: Mutex::new(Vec::new()),
                 events,
+                trace_source: Mutex::new(None),
             }),
         }
+    }
+
+    /// 接上 `host/trace/query` 的数据来源（只有声明了 `permissions.trace.read` 的插件能查）。
+    pub fn set_trace_source(&self, source: TraceSource) {
+        *self.inner.trace_source.lock().unwrap() = Some(source);
     }
 
     pub fn plugins_dir(&self) -> &Path {
@@ -2829,6 +2840,31 @@ struct HostCallbackBridge {
 
 #[async_trait]
 impl HostCallbacks for HostCallbackBridge {
+    async fn trace_query(
+        &self,
+        _plugin: &str,
+        params: sa_protocol::plugin::HostTraceQueryParams,
+    ) -> std::result::Result<
+        sa_protocol::plugin::HostTraceQueryResult,
+        sa_protocol::plugin::JsonRpcError,
+    > {
+        if !self.active.load(Ordering::SeqCst) {
+            return Err(sa_protocol::plugin::JsonRpcError {
+                code: error_code::SHUTTING_DOWN,
+                message: "插件已停用或正在关闭".into(),
+                data: None,
+            });
+        }
+        let source = self.inner.trace_source.lock().unwrap().clone();
+        let items = match source {
+            Some(source) => tokio::task::spawn_blocking(move || source(params))
+                .await
+                .unwrap_or_default(),
+            None => vec![],
+        };
+        Ok(sa_protocol::plugin::HostTraceQueryResult { items })
+    }
+
     async fn notify(
         &self,
         plugin: &str,
