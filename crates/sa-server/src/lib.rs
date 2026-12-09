@@ -189,6 +189,15 @@ pub fn router(state: AppState) -> Router {
             "/reflexes",
             get(routes::list_reflexes).post(routes::create_reflex),
         )
+        .route("/reflexes/stats", get(routes::reflex_stats))
+        .route(
+            "/reflexes/{reflex_id}/override",
+            post(routes::override_reflex),
+        )
+        .route(
+            "/reflexes/{reflex_id}/enabled",
+            post(routes::set_reflex_enabled),
+        )
         .route(
             "/reflexes/{reflex_id}",
             get(routes::get_reflex)
@@ -249,6 +258,7 @@ pub fn router(state: AppState) -> Router {
         .route("/links/{link_id}", delete(routes::delete_link))
         .route("/rooms/{room_id}/pairing", post(routes::create_pairing))
         .route("/extensions", get(routes::extensions))
+        .route("/memory/links", get(routes::memory_links))
         .route("/extensions/reload", post(routes::reload_extensions))
         .route(
             "/plugins",

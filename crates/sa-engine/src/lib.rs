@@ -17,6 +17,7 @@ mod plans;
 mod queue;
 mod reflexes;
 mod result_card;
+mod retire;
 mod routines;
 mod rules;
 mod tasks;
@@ -61,6 +62,7 @@ pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, Suspect, TrialReport
 pub use result_card::{
     extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY, NODE_END_VETO_PREFIX,
 };
+pub use retire::RETIRE_AFTER;
 pub use routines::{
     RoutinePatch, MAX_ROOM_ROUTINES, MAX_ROUTINE_FAILURES, MAX_ROUTINE_TITLE_CHARS,
 };

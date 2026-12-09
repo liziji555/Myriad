@@ -13,6 +13,7 @@ pub mod hooks;
 mod list_dir;
 pub mod mcp;
 pub mod memory;
+pub mod memory_links;
 mod multi_edit;
 pub mod process;
 mod read;
@@ -37,6 +38,7 @@ pub use grep::GrepTool;
 pub use hooks::{HookBackend, HookEvent, HookInvocationContext, HookOutcome, HookRule, HookRunner};
 pub use list_dir::ListDirTool;
 pub use memory::{MemoryListTool, MemoryReadTool, MemoryStore, MemoryWriteTool};
+pub use memory_links::MemoryLinkInfo;
 pub use multi_edit::MultiEditTool;
 pub use read::ReadTool;
 pub use shell::{

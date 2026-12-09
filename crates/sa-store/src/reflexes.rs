@@ -252,6 +252,40 @@ pub fn record_hit(
     Ok(())
 }
 
+/// 每条规则最近一次命中的时间。
+pub fn last_hits(conn: &Connection) -> Result<HashMap<ReflexId, Millis>> {
+    let mut stmt =
+        conn.prepare("SELECT reflex_id, MAX(created_at) FROM reflex_hits GROUP BY reflex_id")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            ReflexId::from(row.get::<_, String>(0)?),
+            row.get::<_, Millis>(1)?,
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 这个 Bot 在这个房间里 `[from, to]` 之间被哪些规则拦下过。
+pub fn blocked_between(
+    conn: &Connection,
+    room_id: &RoomId,
+    bot_id: &BotId,
+    from: Millis,
+    to: Millis,
+) -> Result<Vec<ReflexId>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT reflex_id FROM reflex_hits
+         WHERE outcome = 'block' AND room_id = ?1 AND bot_id = ?2
+           AND created_at >= ?3 AND created_at <= ?4
+         ORDER BY reflex_id",
+    )?;
+    let rows = stmt.query_map(
+        params![room_id.as_str(), bot_id.as_str(), from, to],
+        |row| Ok(ReflexId::from(row.get::<_, String>(0)?)),
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// 每条规则各种结果各命中了几次：`(规则, 结果) → 次数`。
 pub fn hit_counts(conn: &Connection) -> Result<HashMap<(ReflexId, String), u32>> {
     let mut stmt = conn.prepare(

@@ -1959,6 +1959,37 @@ async fn reflexes_guard_tools_and_remind_on_results() {
         "{step:?}"
     );
 
+    let stats: Vec<sa_protocol::ReflexStats> = json(
+        app.clone()
+            .oneshot(get("/api/reflexes/stats"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let links: Vec<sa_protocol::MemoryLink> =
+        json(app.clone().oneshot(get("/api/memory/links")).await.unwrap()).await;
+    assert!(links.is_empty(), "没开记忆目录时没有关联");
+    let of_guard = stats.iter().find(|s| s.reflex_id == guard.id).unwrap();
+    assert_eq!(of_guard.blocked, 1, "{stats:?}");
+    assert!(of_guard.last_hit_at.is_some());
+    let wrong = format!("/api/reflexes/{}/override", guard.id);
+    for round in 1..=3 {
+        let res = app.clone().oneshot(post(&wrong, "")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json::<Reflex>(res).await.enabled, round < 3);
+    }
+    let not_guard = format!("/api/reflexes/{}/override", sensor.id);
+    assert_eq!(status(post(&not_guard, "")).await, StatusCode::BAD_REQUEST);
+    let toggle = format!("/api/reflexes/{}/enabled", guard.id);
+    let back = app
+        .clone()
+        .oneshot(post(&toggle, r#"{"enabled":true}"#))
+        .await
+        .unwrap();
+    let back: Reflex = json(back).await;
+    assert!(back.enabled);
+    assert_eq!(back.pattern.as_deref(), Some("rm -rf"));
+
     let updated = app
         .clone()
         .oneshot(send(
