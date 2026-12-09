@@ -224,6 +224,7 @@ fn write_plan_in_tx(
     }
     let diff = compute_diff(prev, &steps);
     let revision = prev.map_or(1, |p| p.revision + 1);
+    let estimate = crate::profile::estimate_plan(tx, task_id, &steps)?;
     let plan = PlanRevision {
         task_id: task_id.clone(),
         revision,
@@ -231,6 +232,7 @@ fn write_plan_in_tx(
         reason: reason.to_string(),
         diff,
         created_at: now,
+        estimate,
     };
     plans::insert(tx, &plan)?;
     let seq = events::append(
@@ -264,6 +266,7 @@ pub(crate) fn reset_running_in_tx(
         }
     }
     let diff = compute_diff(Some(&prev), &steps);
+    let estimate = crate::profile::estimate_plan(tx, task_id, &steps)?;
     let plan = PlanRevision {
         task_id: task_id.clone(),
         revision: prev.revision + 1,
@@ -271,6 +274,7 @@ pub(crate) fn reset_running_in_tx(
         reason: reason.to_string(),
         diff,
         created_at: now,
+        estimate,
     };
     plans::insert(tx, &plan)?;
     let seq = events::append(
@@ -302,6 +306,10 @@ pub fn next_plan_steps(plan: &PlanRevision) -> Vec<&PlanStep> {
 /// 生成给 Bot 或恢复提示使用的计划进度摘要，明确标出已完成步骤和下一个未完成步骤。
 pub fn format_plan_brief(plan: &PlanRevision) -> String {
     let mut out = format!("【已落盘的任务计划（第 {} 版）】\n", plan.revision);
+    if let Some(estimate) = &plan.estimate {
+        out.push_str(&crate::profile::format_estimate(estimate));
+        out.push('\n');
+    }
     for step in &plan.steps {
         let badge = step_status_label(step.status);
         out.push_str(&format!("- [{}] {}：{}", badge, step.id, step.goal));

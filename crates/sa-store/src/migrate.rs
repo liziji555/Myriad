@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0029_reflex_mode.sql"),
     include_str!("../migrations/0030_failure_antigens.sql"),
     include_str!("../migrations/0031_config_versions.sql"),
+    include_str!("../migrations/0032_self_profile.sql"),
 ];
 
 pub const LATEST_SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

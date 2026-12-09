@@ -793,6 +793,7 @@ mod tests {
             steps,
             diff: vec![],
             created_at: 1,
+            estimate: None,
         }
     }
 

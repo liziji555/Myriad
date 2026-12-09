@@ -73,6 +73,7 @@ export type { NoticeLevel } from "./generated/NoticeLevel";
 export type { Origin } from "./generated/Origin";
 export type { Pairing } from "./generated/Pairing";
 export type { PermissionRule } from "./generated/PermissionRule";
+export type { PlanEstimate } from "./generated/PlanEstimate";
 export type { PlanRevision } from "./generated/PlanRevision";
 export type { PlanStep } from "./generated/PlanStep";
 export type { PlanStepChangeKind } from "./generated/PlanStepChangeKind";

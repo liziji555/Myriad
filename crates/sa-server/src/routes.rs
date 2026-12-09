@@ -13,10 +13,10 @@ use sa_protocol::{
     ImportTemplateRequest, Link, LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice,
     NoticeId, Pairing, PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, ReflexStats,
     RewindReport, RewindRequest, Room, RoomId, RoomQueue, Routine, RoutineId, RuleId,
-    SaveModelsRequest, SaveReflexRequest, Share, ShareCall, SharePoll, ShareReply, StopResponse,
-    Task, TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile, TestModelRequest,
-    TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest, UsageSummary,
-    VersionDiff,
+    SaveModelsRequest, SaveReflexRequest, SelfProfile, Share, ShareCall, SharePoll, ShareReply,
+    StopResponse, Task, TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile,
+    TestModelRequest, TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest,
+    UsageSummary, VersionDiff,
 };
 use serde::Deserialize;
 
@@ -692,6 +692,13 @@ pub struct VersionList {
 }
 
 /// 全部配置版本，新的在前。
+/// 自我画像：每一格的历史成绩和每个配置版本的预估准确度（P3-4）。
+pub async fn self_profile(State(state): State<AppState>) -> Result<Json<SelfProfile>, AppError> {
+    Ok(Json(
+        blocking(&state, |engine| engine.self_profile()).await?,
+    ))
+}
+
 pub async fn list_versions(State(state): State<AppState>) -> Result<Json<VersionList>, AppError> {
     let items = blocking(&state, |engine| engine.list_versions()).await?;
     Ok(Json(VersionList { items }))

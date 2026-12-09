@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { planSummary } from "../api/tasks";
+import { planEstimateLine, planSummary } from "../api/tasks";
 import type { PlanStep, StepEffect, StepStatus, TaskPlan } from "../api/types";
 
 const STATUS_LABEL: Record<StepStatus, string> = {
@@ -35,6 +35,7 @@ export function TaskPlanSheet({ plan, compact = false, onLoadHistory }: Props) {
   if (!current || current.steps.length === 0) return null;
 
   const stats = planSummary(current);
+  const estimate = planEstimateLine(current);
   const ratio = stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0;
   const totalRevisions = Math.max(current.revision, plan?.revisions.length ?? 0);
   const hasHistory = totalRevisions > 1;
@@ -59,6 +60,17 @@ export function TaskPlanSheet({ plan, compact = false, onLoadHistory }: Props) {
           {stats.cancelled > 0 && <span data-status="cancelled">已取消 {stats.cancelled}</span>}
         </div>
       </header>
+
+      {estimate && (
+        <div className="sa-plan-estimate">
+          <span>{estimate.summary}</span>
+          {estimate.weak.length > 0 && (
+            <span className="sa-plan-estimate-weak">
+              {estimate.weak.join("、")} 这类活以前成功率不到 40%，可以换更强的模型或拆小
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="sa-plan-bar" aria-hidden="true">
         <span className="sa-plan-bar-fill" style={{ width: `${ratio}%` }} />

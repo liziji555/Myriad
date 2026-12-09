@@ -126,6 +126,23 @@ export function planSummary(plan: PlanRevision | null | undefined): PlanSummary 
   return out;
 }
 
+/** 进度单顶部的事前预估：「预计成功率约 70% · 花费约 2.00 · 约 15 分钟」，和低成功率步骤的标题。 */
+export function planEstimateLine(plan: PlanRevision | null | undefined): {
+  summary: string;
+  weak: string[];
+} | null {
+  const estimate = plan?.estimate;
+  if (!estimate || estimate.steps.length === 0) return null;
+  const minutes = Math.max(1, Math.ceil(estimate.time_ms / 60_000));
+  const cost =
+    estimate.cost > 0 && estimate.cost < 0.01 ? estimate.cost.toFixed(4) : estimate.cost.toFixed(2);
+  const titles = new Map(plan.steps.map((step) => [step.id, step.goal || step.id]));
+  return {
+    summary: `预计成功率约 ${Math.round(estimate.success * 100)}% · 花费约 ${cost} · 约 ${minutes} 分钟`,
+    weak: estimate.weak.map((id) => titles.get(id) ?? id),
+  };
+}
+
 export const STATE_LABEL: Record<TaskState, string> = {
   draft: "草稿",
   open: "等着开工",

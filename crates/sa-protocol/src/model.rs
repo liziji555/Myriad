@@ -1029,6 +1029,85 @@ pub struct PlanRevision {
     pub diff: Vec<PlanStepDiff>,
     #[ts(type = "number")]
     pub created_at: Millis,
+    /// 写这一版时按自我画像给剩下步骤的预估；没有剩下的步骤时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub estimate: Option<PlanEstimate>,
+}
+
+/// 预估数字从哪来（01 第 3 节）：这类步骤的样本、同形态的整体样本，还是默认值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EstimateBasis {
+    Exact,
+    Form,
+    Default,
+}
+
+/// 一步的预估。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct StepEstimate {
+    pub step_id: String,
+    pub success: f64,
+    pub cost: f64,
+    #[ts(type = "number")]
+    pub time_ms: i64,
+    pub samples: u32,
+    pub basis: EstimateBasis,
+}
+
+/// 计划的事前预估（01 第 5 节）：剩下步骤都成功的概率、合计花费、按依赖关系算的耗时。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlanEstimate {
+    pub success: f64,
+    pub cost: f64,
+    #[ts(type = "number")]
+    pub time_ms: i64,
+    pub steps: Vec<StepEstimate>,
+    /// 历史成功率低于 40% 的步骤编号：主控派活前要先告诉你。
+    #[serde(default)]
+    pub weak: Vec<String>,
+}
+
+/// 自我画像的一格：「形态 × 角色 × 语言 × Bot × 模型」的历史成绩。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProfileEntry {
+    pub form: String,
+    pub role: String,
+    pub lang: String,
+    pub bot_id: BotId,
+    pub model: String,
+    pub n: u32,
+    pub success: u32,
+    pub cost_sum: f64,
+    #[ts(type = "number")]
+    pub time_sum_ms: i64,
+    /// 失败签名代码 → 次数。
+    #[serde(default)]
+    pub failures: std::collections::BTreeMap<String, u32>,
+    #[ts(type = "number")]
+    pub updated_at: Millis,
+}
+
+/// 一个配置版本下预估的准确度：`brier` 越小越准。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CalibrationEntry {
+    pub version_id: String,
+    pub n: u32,
+    pub brier: f64,
+}
+
+/// `GET /api/profile` 的返回。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SelfProfile {
+    pub entries: Vec<ProfileEntry>,
+    pub calibration: Vec<CalibrationEntry>,
 }
 
 /// `GET /api/tasks/{id}/plan` 的返回：当前计划和历次修改记录。

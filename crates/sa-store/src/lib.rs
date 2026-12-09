@@ -19,6 +19,7 @@ pub mod messages;
 pub mod nodes;
 pub mod notices;
 pub mod plans;
+pub mod profile;
 pub mod queue;
 pub mod reflexes;
 pub mod rooms;
