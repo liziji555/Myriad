@@ -12,7 +12,7 @@ use sa_protocol::{
     Bot, BotId, BotKind, ConfigVersion, EventKind, Reflex, ReflexId, VersionDiff,
     VersionEntryChange, VersionEntryDiff, VersionItemDiff,
 };
-use sa_store::{bots, events, reflexes, versions, Transaction};
+use sa_store::{bots, events, reflexes, rooms, versions, Transaction};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -278,101 +278,123 @@ impl Engine {
         let id = id.trim().to_string();
         let now = now_ms();
         let (version, seq) = self.store.write(|tx| {
-            let Some(mut version) = versions::get(tx, &id)? else {
-                return Ok(Err(EngineError::NotFound(format!("没有版本 {id}"))));
-            };
-            let prompts = load_tree(tx, version.items.get("prompts"))?;
-            let team = load_tree(tx, version.items.get("team"))?;
-            let strategies = load_tree(tx, version.items.get("strategies"))?;
-            let mut changed_bots = vec![];
-            let mut created_bots = vec![];
-
-            for mut bot in bots::list(tx)? {
-                if bot.enabled && !team.contains_key(bot.id.as_str()) {
-                    bot.enabled = false;
-                    bots::update(tx, &bot)?;
-                    changed_bots.push(bot);
-                }
+            // 中途发现恢复不了（比如重名）要整个撤回：`write` 只在返回存储错误时回滚，这里用保存点自己撤。
+            tx.execute_batch("SAVEPOINT activate_version")?;
+            let out = activate_in_tx(tx, &id, now);
+            if matches!(out, Ok(Ok(_))) {
+                tx.execute_batch("RELEASE activate_version")?;
+            } else {
+                tx.execute_batch("ROLLBACK TO activate_version; RELEASE activate_version")?;
             }
-            for (key, profile) in &team {
-                let persona = prompts
-                    .get(key)
-                    .and_then(|p| p.get("persona"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let restored = match restore_bot(tx, key, profile, persona, now) {
-                    Ok(restored) => restored,
-                    Err(e) => return Ok(Err(e)),
-                };
-                match restored {
-                    Restored::Created(bot) => created_bots.push(bot),
-                    Restored::Changed(bot) => changed_bots.push(bot),
-                    Restored::Same => {}
-                }
-            }
-
-            for mut reflex in reflexes::list(tx)? {
-                if reflex.enabled && !strategies.contains_key(reflex.id.as_str()) {
-                    reflex.enabled = false;
-                    reflex.updated_at = now;
-                    reflexes::update(tx, &reflex)?;
-                    reflexes::reset_state(tx, &reflex.id)?;
-                }
-            }
-            for (key, stored) in &strategies {
-                let existing = reflexes::get(tx, &ReflexId::from(key.clone()))?;
-                let mut value = stored.clone();
-                if let Some(fields) = value.as_object_mut() {
-                    fields.insert("enabled".into(), json!(true));
-                    fields.insert(
-                        "created_at".into(),
-                        json!(existing.as_ref().map_or(now, |r| r.created_at)),
-                    );
-                    fields.insert("updated_at".into(), json!(now));
-                }
-                let Ok(reflex) = serde_json::from_value::<Reflex>(value) else {
-                    return Ok(Err(EngineError::Invalid(format!(
-                        "版本 {id} 里的规则 {key} 读不出来"
-                    ))));
-                };
-                match existing {
-                    Some(old) if same_reflex(&old, &reflex) => {}
-                    Some(_) => {
-                        reflexes::update(tx, &reflex)?;
-                        reflexes::reset_state(tx, &reflex.id)?;
-                    }
-                    None => reflexes::insert(tx, &reflex)?,
-                }
-            }
-
-            versions::set_head(tx, &version.id)?;
-            version.active = true;
-            for bot in &created_bots {
-                events::append(tx, None, EventKind::BotCreated, &to_json(bot), now)?;
-            }
-            for bot in &changed_bots {
-                events::append(tx, None, EventKind::BotUpdated, &to_json(bot), now)?;
-            }
-            let seq = events::append(
-                tx,
-                None,
-                EventKind::VersionActivated,
-                &to_json(&version),
-                now,
-            )?;
-            audit_in_tx(
-                tx,
-                Audit::user(
-                    "version.activated",
-                    format!("切换到配置版本 {}", version.id),
-                )
-                .detail(&version.change),
-            )?;
-            Ok(Ok((version, seq)))
+            out
         })??;
         self.publish(seq);
         Ok(version)
     }
+}
+
+fn activate_in_tx(
+    tx: &Transaction<'_>,
+    id: &str,
+    now: sa_protocol::Millis,
+) -> sa_store::Result<Result<(ConfigVersion, i64)>> {
+    let Some(mut version) = versions::get(tx, id)? else {
+        return Ok(Err(EngineError::NotFound(format!("没有版本 {id}"))));
+    };
+    let prompts = load_tree(tx, version.items.get("prompts"))?;
+    let team = load_tree(tx, version.items.get("team"))?;
+    let strategies = load_tree(tx, version.items.get("strategies"))?;
+    let mut changed_bots = vec![];
+    let mut created_bots = vec![];
+
+    for mut bot in bots::list(tx)? {
+        if bot.enabled && !team.contains_key(bot.id.as_str()) {
+            bot.enabled = false;
+            bots::update(tx, &bot)?;
+            changed_bots.push(bot);
+        }
+    }
+    for (key, profile) in &team {
+        let persona = prompts
+            .get(key)
+            .and_then(|p| p.get("persona"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let restored = match restore_bot(tx, key, profile, persona, now) {
+            Ok(restored) => restored,
+            Err(e) => return Ok(Err(e)),
+        };
+        match restored {
+            Restored::Created(bot) => created_bots.push(bot),
+            Restored::Changed(bot) => changed_bots.push(bot),
+            Restored::Same => {}
+        }
+    }
+
+    for mut reflex in reflexes::list(tx)? {
+        if reflex.enabled && !strategies.contains_key(reflex.id.as_str()) {
+            reflex.enabled = false;
+            reflex.updated_at = now;
+            reflexes::update(tx, &reflex)?;
+            reflexes::reset_state(tx, &reflex.id)?;
+        }
+    }
+    for (key, stored) in &strategies {
+        let existing = reflexes::get(tx, &ReflexId::from(key.clone()))?;
+        let mut value = stored.clone();
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("enabled".into(), json!(true));
+            fields.insert(
+                "created_at".into(),
+                json!(existing.as_ref().map_or(now, |r| r.created_at)),
+            );
+            fields.insert("updated_at".into(), json!(now));
+        }
+        let Ok(reflex) = serde_json::from_value::<Reflex>(value) else {
+            return Ok(Err(EngineError::Invalid(format!(
+                "版本 {id} 里的规则 {key} 读不出来"
+            ))));
+        };
+        // 规则所在的房间已经删了：规则跟着房间没了，不再恢复。
+        if let Some(room) = &reflex.room_id {
+            if rooms::get(tx, room)?.is_none() {
+                continue;
+            }
+        }
+        match existing {
+            Some(old) if same_reflex(&old, &reflex) => {}
+            Some(_) => {
+                reflexes::update(tx, &reflex)?;
+                reflexes::reset_state(tx, &reflex.id)?;
+            }
+            None => reflexes::insert(tx, &reflex)?,
+        }
+    }
+
+    versions::set_head(tx, &version.id)?;
+    version.active = true;
+    for bot in &created_bots {
+        events::append(tx, None, EventKind::BotCreated, &to_json(bot), now)?;
+    }
+    for bot in &changed_bots {
+        events::append(tx, None, EventKind::BotUpdated, &to_json(bot), now)?;
+    }
+    let seq = events::append(
+        tx,
+        None,
+        EventKind::VersionActivated,
+        &to_json(&version),
+        now,
+    )?;
+    audit_in_tx(
+        tx,
+        Audit::user(
+            "version.activated",
+            format!("切换到配置版本 {}", version.id),
+        )
+        .detail(&version.change),
+    )?;
+    Ok(Ok((version, seq)))
 }
 
 enum Restored {
@@ -425,6 +447,12 @@ fn restore_bot(
     bot.harness_command = harness_command;
     bot.is_master = is_master;
     bot.enabled = true;
+    if let Err(e) = crate::team::check_name(&bot.name, &bots::list(tx)?, Some(&bot.id)) {
+        return Err(EngineError::Invalid(format!(
+            "恢复 Bot「{}」时：{e}",
+            bot.name
+        )));
+    }
     let unique = |e: sa_store::StoreError| {
         if e.is_unique_violation() {
             EngineError::Invalid(format!("恢复 Bot「{}」时和现有的 Bot 重名了", bot.name))
@@ -591,6 +619,49 @@ mod tests {
         assert_eq!(restored.pattern.as_deref(), Some("rm -rf"));
         assert!(engine.get_bot(&coder.id).unwrap().enabled);
         assert_eq!(start_node(&engine), "v3");
+    }
+
+    #[test]
+    fn a_rollback_that_cannot_finish_changes_nothing() {
+        let engine = engine();
+        let coder = engine
+            .create_bot("Coder", sa_protocol::ModelTier::Mid, "写代码")
+            .unwrap();
+        engine.record_version("you", "新建了 Coder").unwrap();
+        engine.delete_bot(&coder.id).unwrap();
+        engine.record_version("you", "删除了 Coder").unwrap();
+        let other = engine
+            .create_bot("coder", sa_protocol::ModelTier::Mid, "")
+            .unwrap();
+        let head = engine
+            .record_version("you", "新建了 coder")
+            .unwrap()
+            .unwrap();
+
+        let err = engine.activate_version("v2").unwrap_err();
+        assert!(
+            err.to_string().contains("重名") || err.to_string().contains("已经有"),
+            "{err}"
+        );
+        assert!(engine.get_bot(&other.id).unwrap().enabled);
+        assert_eq!(engine.head_version().unwrap(), Some(head.id));
+    }
+
+    #[test]
+    fn rules_of_a_deleted_room_do_not_block_a_rollback() {
+        let engine = engine();
+        let room = engine.create_room("临时").unwrap();
+        let mut request = guard("别删");
+        request.room_id = Some(room.id.clone());
+        let rule = engine.create_reflex(request).unwrap();
+        let with_rule = engine.head_version().unwrap().unwrap();
+        engine.delete_room(&room.id).unwrap();
+        set_persona(&engine, "只说中文");
+        engine.record_version("you", "改了人设").unwrap();
+
+        engine.activate_version(&with_rule).unwrap();
+        assert_eq!(master(&engine).persona, "");
+        assert!(engine.get_reflex(&rule.id).unwrap().is_none());
     }
 
     #[test]
