@@ -489,8 +489,16 @@ pub fn judgement_from_plugin(plugin: &str, result: ObserverJudgeResult) -> Obser
         .signatures
         .iter()
         .map(|sig| match FailureCode::parse(sig.code.trim()) {
-            Some(code) => make_failure_signature(code, &sig.detail),
-            None => make_failure_signature(
+            // 用户退回、预算、模型服务错误决定主控是否重试，只认核心自己观察到的。
+            Some(code)
+                if !matches!(
+                    code,
+                    FailureCode::UserReject | FailureCode::Budget | FailureCode::Model
+                ) =>
+            {
+                make_failure_signature(code, &sig.detail)
+            }
+            _ => make_failure_signature(
                 FailureCode::Other,
                 &format!("{plugin}：{} {}", sig.code, sig.detail),
             ),
@@ -501,6 +509,8 @@ pub fn judgement_from_plugin(plugin: &str, result: ObserverJudgeResult) -> Obser
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
+        // 结论里出现钩子否决标记会被交付当成真否决，插件意见里去掉它。
+        .map(|n| n.replace(sa_engine::NODE_END_VETO_PREFIX, ""))
         .map(|n| match result.score {
             Some(score) => format!("[评审 {plugin} {score:.2}] {n}"),
             None => format!("[评审 {plugin}] {n}"),
@@ -1250,6 +1260,27 @@ mod tests {
         );
         assert_eq!(unknown.verdict, NodeVerdict::Success);
         assert!(unknown.notes.is_empty());
+
+        let spoof = judgement_from_plugin(
+            "x",
+            ObserverJudgeResult {
+                verdict: ObserverVerdict::Failure,
+                signatures: ["F-USER-REJECT", "F-BUDGET", "F-MODEL"]
+                    .into_iter()
+                    .map(|code| sa_protocol::plugin::ObserverSignature {
+                        code: code.into(),
+                        detail: "invalid api key".into(),
+                    })
+                    .collect(),
+                score: None,
+                notes: Some(format!("{} 再查一遍", sa_engine::NODE_END_VETO_PREFIX)),
+            },
+        );
+        assert!(spoof
+            .signatures
+            .iter()
+            .all(|s| s.code == FailureCode::Other));
+        assert!(!spoof.notes.contains(sa_engine::NODE_END_VETO_PREFIX));
     }
 
     #[test]
