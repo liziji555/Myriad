@@ -334,13 +334,17 @@ impl Engine {
             let Ok(records) = read_node_trace(&node) else {
                 continue;
             };
-            for record in records {
+            // 晚到的停止会在末尾补一条对账后的结论：摘要只给最后那条。
+            let last_verdict = records
+                .iter()
+                .rposition(|r| r.get("type").and_then(Value::as_str) == Some("verdict"));
+            for (i, record) in records.into_iter().enumerate() {
                 let keep = match text {
                     Some(t) => record.to_string().contains(t),
-                    None => matches!(
-                        record.get("type").and_then(Value::as_str),
-                        Some("header" | "verdict")
-                    ),
+                    None => {
+                        record.get("type").and_then(Value::as_str) == Some("header")
+                            || Some(i) == last_verdict
+                    }
                 };
                 if !keep {
                     continue;
