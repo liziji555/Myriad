@@ -330,6 +330,11 @@ impl Engine {
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty());
+        // 记录按 JSON 比较，里面的引号和反斜杠是转义过的；查询也按转义后的样子再比一次。
+        let escaped = text.map(|t| {
+            let quoted = Value::from(t).to_string();
+            quoted[1..quoted.len() - 1].to_string()
+        });
         let mut items = Vec::new();
         for node in candidates {
             if node.trajectory_path.is_empty()
@@ -348,7 +353,10 @@ impl Engine {
                 .rposition(|r| r.get("type").and_then(Value::as_str) == Some("verdict"));
             for (i, record) in records.into_iter().enumerate() {
                 let keep = match text {
-                    Some(t) => record.to_string().contains(t),
+                    Some(t) => {
+                        let line = record.to_string();
+                        line.contains(t) || escaped.as_deref().is_some_and(|e| line.contains(e))
+                    }
                     None => {
                         record.get("type").and_then(Value::as_str) == Some("header")
                             || Some(i) == last_verdict
