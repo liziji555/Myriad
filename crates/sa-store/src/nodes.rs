@@ -107,6 +107,31 @@ pub fn list_active_by_source_kind(conn: &Connection, kind: NodeSourceKind) -> Re
     rows.map(|row| row?).collect()
 }
 
+/// 同一房间同一 Bot 在 `node` 跑的这段时间里还有没有别的节点在跑。
+pub fn overlaps_another(
+    conn: &Connection,
+    node: &Node,
+    until: sa_protocol::Millis,
+) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM nodes
+             WHERE room_id = ?1 AND bot_id = ?2 AND id != ?3
+               AND started_at <= ?4 AND (ended_at IS NULL OR ended_at >= ?5)
+             LIMIT 1",
+            params![
+                node.room_id.as_str(),
+                node.bot_id.as_str(),
+                node.id.as_str(),
+                until,
+                node.started_at
+            ],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// 按 `(code, detail_hash)` 累计失败签名出现次数与最近出现时间。
 pub fn record_signature(
     conn: &Connection,
@@ -122,6 +147,7 @@ pub fn record_signature(
              count = failure_signatures.count + 1",
         params![sig.code.as_str(), sig.detail_hash, sig.detail, now],
     )?;
+    crate::antigens::record_occurrence(conn, sig.code, &sig.detail_hash, now)?;
     conn.query_row(
         "SELECT code, detail_hash, detail, first_seen, last_seen, count
          FROM failure_signatures WHERE code = ?1 AND detail_hash = ?2",

@@ -1,13 +1,16 @@
 //! 把反射规则接到 Bot 的一轮上：工具执行前后、回复写完时听事件，拦截走工具执行前的钩子。
 //! 规则库读写出错时只记日志、照常放行，不让规则拖垮这一轮。
 
+use crate::reflex_judge::vetoes;
 use crate::room::db;
+use crate::Shared;
 use async_trait::async_trait;
 use sa_engine::{Engine, EngineError, ReflexReplay, ReflexScope, TrialReport, REFLEX_TOOL};
 type SharedEngine = Arc<Engine>;
 use sa_kernel::{tool_reach, Entry, EntryBody, ToolReach, Transcript, UserInput};
 use sa_protocol::{
-    Bot, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexOp, SaveReflexRequest,
+    Bot, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexMode, ReflexOp,
+    SaveReflexRequest,
 };
 use sa_tools::{
     HookBackend, HookInvocationContext, HookOutcome, HookRunner, Permission, Tool, ToolCtx,
@@ -22,14 +25,14 @@ use tokio_util::sync::CancellationToken;
 
 /// 这一轮的钩子：先过反射规则，再交给插件的钩子（有的话）。
 pub(crate) fn hooks(
-    engine: SharedEngine,
+    shared: Arc<Shared>,
     scope: ReflexScope,
     plugins: Option<HookRunner>,
     workdir: PathBuf,
     context: HookInvocationContext,
 ) -> Arc<HookRunner> {
     let backend = ReflexHooks {
-        engine,
+        shared,
         scope,
         plugins,
         early: Mutex::new(vec![]),
@@ -38,28 +41,38 @@ pub(crate) fn hooks(
 }
 
 /// 取这一轮新来的输入时：先听一遍人说的话，再把攒着的提醒和刚触发的提醒附在后面。
+/// `cancel` 是这一轮的停止：按了停止，复核不再等模型。
 pub(crate) async fn remind(
-    engine: &SharedEngine,
+    shared: &Arc<Shared>,
     scope: &ReflexScope,
     inputs: &mut Vec<UserInput>,
+    cancel: &CancellationToken,
 ) {
-    let (engine, scope) = (engine.clone(), scope.clone());
-    let texts: Vec<String> = inputs
-        .iter()
-        .map(|i| spoken(&i.content).to_string())
-        .collect();
-    let notes = db(move || {
-        let mut notes = engine.reflex_take_pending(&scope)?;
-        for text in &texts {
-            notes.extend(engine.reflex_sense(&scope, ReflexEvent::UserMessage, None, text)?);
+    let (engine, s) = (shared.engine.clone(), scope.clone());
+    let mut notes = db(move || engine.reflex_take_pending(&s))
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!("反射规则出错，攒着的提醒这次不给：{error}");
+            vec![]
+        });
+    let (engine, bot) = (shared.engine.clone(), scope.bot_id.clone());
+    match db(move || engine.antigen_notes(&bot)).await {
+        Ok(more) => notes.extend(more),
+        Err(error) => tracing::warn!("失败免疫出错，草稿提醒这次不给：{error}"),
+    }
+    for input in inputs.iter() {
+        let text = spoken(&input.content).to_string();
+        let vetoed = vetoes(shared, scope, ReflexEvent::UserMessage, None, &text, cancel).await;
+        let (engine, s) = (shared.engine.clone(), scope.clone());
+        match db(move || {
+            engine.reflex_sense_judged(&s, ReflexEvent::UserMessage, None, &text, &vetoed)
+        })
+        .await
+        {
+            Ok(more) => notes.extend(more),
+            Err(error) => tracing::warn!("反射规则出错，这次不提醒：{error}"),
         }
-        Ok(notes)
-    })
-    .await
-    .unwrap_or_else(|error| {
-        tracing::warn!("反射规则出错，这次不提醒：{error}");
-        vec![]
-    });
+    }
     if !notes.is_empty() {
         inputs.push(UserInput {
             content: format!("[Myriad 规则提醒]\n{}", notes.join("\n")),
@@ -95,7 +108,7 @@ pub(crate) async fn end_turn(engine: &SharedEngine, scope: &ReflexScope) {
 }
 
 struct ReflexHooks {
-    engine: SharedEngine,
+    shared: Arc<Shared>,
     scope: ReflexScope,
     plugins: Option<HookRunner>,
     /// 工具执行前触发的提醒，跟着这次工具结果一起给 Bot。
@@ -129,10 +142,19 @@ impl HookBackend for ReflexHooks {
         ctx: &HookInvocationContext,
         cancel: &CancellationToken,
     ) -> HookOutcome {
-        let (engine, scope) = (self.engine.clone(), self.scope.clone());
         let (name, text) = (tool.to_string(), input_text(input));
+        let vetoed = vetoes(
+            &self.shared,
+            &self.scope,
+            ReflexEvent::ToolCall,
+            Some(tool),
+            &text,
+            cancel,
+        )
+        .await;
+        let (engine, scope) = (self.shared.engine.clone(), self.scope.clone());
         let mut notes = vec![];
-        match db(move || engine.reflex_guard(&scope, &name, &text)).await {
+        match db(move || engine.reflex_guard_judged(&scope, &name, &text, &vetoed)).await {
             Ok(verdict) => {
                 if let Some(reason) = verdict.blocked {
                     return HookOutcome::Block(with_notes(reason, &verdict.notes));
@@ -165,9 +187,11 @@ impl HookBackend for ReflexHooks {
         cancel: &CancellationToken,
     ) -> Option<String> {
         let mut notes = std::mem::take(&mut *self.early.lock().unwrap());
-        let (engine, scope) = (self.engine.clone(), self.scope.clone());
+        let event = ReflexEvent::ToolResult;
+        let vetoed = vetoes(&self.shared, &self.scope, event, Some(tool), output, cancel).await;
+        let (engine, scope) = (self.shared.engine.clone(), self.scope.clone());
         let (name, text) = (tool.to_string(), output.to_string());
-        match db(move || engine.reflex_sense(&scope, ReflexEvent::ToolResult, Some(&name), &text))
+        match db(move || engine.reflex_sense_judged(&scope, event, Some(&name), &text, &vetoed))
             .await
         {
             Ok(more) => notes.extend(more),
@@ -186,10 +210,12 @@ impl HookBackend for ReflexHooks {
         ctx: &HookInvocationContext,
         cancel: &CancellationToken,
     ) -> HookOutcome {
-        let (engine, scope) = (self.engine.clone(), self.scope.clone());
+        let event = ReflexEvent::ModelMessage;
+        let vetoed = vetoes(&self.shared, &self.scope, event, None, reply_text, cancel).await;
+        let (engine, scope) = (self.shared.engine.clone(), self.scope.clone());
         let text = reply_text.to_string();
         let sensed = db(move || {
-            let notes = engine.reflex_sense(&scope, ReflexEvent::ModelMessage, None, &text)?;
+            let notes = engine.reflex_sense_judged(&scope, event, None, &text, &vetoed)?;
             engine.reflex_defer(&scope, &notes)
         })
         .await;
@@ -227,6 +253,7 @@ enum Action {
     Create,
     Update,
     Delete,
+    Misfire,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -247,12 +274,14 @@ struct ReflexInput {
     event: Option<ReflexEvent>,
     tool: Option<String>,
     pattern: Option<String>,
+    judge: Option<String>,
     op: Option<ReflexOp>,
     inputs: Option<Vec<String>>,
     inhibitors: Option<Vec<String>>,
     message: Option<String>,
     lifespan: Option<ReflexLifespan>,
     enabled: Option<bool>,
+    mode: Option<ReflexMode>,
     applies_to: Option<AppliesTo>,
     #[serde(default)]
     confirm: bool,
@@ -267,12 +296,15 @@ impl Tool for ReflexTool {
     fn description(&self) -> String {
         "管你自己的反射规则：把一条靠自觉记不住的做法变成自动提醒或拦截。同一个错犯了第二次，就该建一条。\n\
          - sensor（传感器）：在某个时刻（user_message 收到的话 / model_message 你的回复 / tool_call 工具执行前的参数 / \
-         tool_result 工具结果）用正则 pattern 听，亮起时提醒你 message。听工具的可以用 tool 限定工具名，末尾 * 匹配前缀。\n\
+         tool_result 工具结果）用正则 pattern 听，亮起时提醒你 message。听工具的可以用 tool 限定工具名，末尾 * 匹配前缀。\
+         正则只能粗筛时再给 judge：命中后问便宜模型这道是非题，答否就不算亮；模型出错时按正则算。\n\
          - logic（组合）：把几条规则按 op（and 全都亮 / or 任一亮 / chain 按顺序依次亮）拼起来，满足时提醒。\n\
-         - guard（拦截）：tool 指定的工具（pattern 可再限定参数）执行前，inputs 不满足就拦下，message 说明还差什么。\n\
+         - guard（拦截）：tool 指定的工具（pattern 可再限定参数）执行前，inputs 不满足就拦下，message 说明还差什么。\
+         新建的拦截先观察（mode=observe）：本来会拦时只提醒你、不真拦；连着 3 次都没被标成误拦，自动改成真拦（enforce）。\
+         观察期提醒里那次其实不该拦，就用 misfire 带上 id 记一次误拦，它就不会自动转正，改准后重新观察。\n\
          inputs、inhibitors（亮着时让这条不算数）填规则的 id 或名字；lifespan 是亮多久（turn / session / permanent）。\n\
-         action：list 看现有规则；trial 只试跑不存；create 新建；update 改（只填要改的字段）；delete 删。\
-         新建和改写前会拿你在这里最近的对话和工具记录试跑；拦截规则会拦下以前的调用时先不存，\
+         action：list 看现有规则；trial 只试跑不存；create 新建；update 改（只填要改的字段）；delete 删；misfire 记误拦。\
+         新建和改写前会拿你在这里最近的对话和工具记录试跑；要直接真拦（mode=enforce）的规则会拦下以前的调用时先不存，\
          看过报告、确认那些都该拦，再带 confirm=true 重来。applies_to 默认 me（只管你自己）；\
          room（这个房间所有 Bot）和 team（所有 Bot）只有主 Bot 能用。"
             .into()
@@ -282,19 +314,21 @@ impl Tool for ReflexTool {
         json!({
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["list", "trial", "create", "update", "delete"] },
+                "action": { "type": "string", "enum": ["list", "trial", "create", "update", "delete", "misfire"] },
                 "id": { "type": "string", "description": "update / delete 时要改的规则 id" },
                 "name": { "type": "string", "description": "规则名，最多 60 字" },
                 "kind": { "type": "string", "enum": ["sensor", "logic", "guard"] },
                 "event": { "type": "string", "enum": ["user_message", "model_message", "tool_call", "tool_result"] },
                 "tool": { "type": "string", "description": "工具名，末尾 * 匹配前缀" },
                 "pattern": { "type": "string", "description": "正则（Rust regex 语法），(?i) 不分大小写" },
+                "judge": { "type": "string", "description": "只用于 sensor：正则命中后问便宜模型的是非题，比如「这段话是在要求部署到生产环境吗」" },
                 "op": { "type": "string", "enum": ["and", "or", "chain"] },
                 "inputs": { "type": "array", "items": { "type": "string" } },
                 "inhibitors": { "type": "array", "items": { "type": "string" } },
                 "message": { "type": "string", "description": "提醒你的话，或拦下时说明还差什么" },
                 "lifespan": { "type": "string", "enum": ["turn", "session", "permanent"] },
                 "enabled": { "type": "boolean" },
+                "mode": { "type": "string", "enum": ["observe", "enforce"], "description": "只用于 guard：observe 先观察（新建默认），enforce 直接真拦" },
                 "applies_to": { "type": "string", "enum": ["me", "room", "team"] },
                 "confirm": { "type": "boolean", "description": "看过试跑报告，确认会拦下的都该拦" }
             },
@@ -309,6 +343,7 @@ impl Tool for ReflexTool {
             "create" => format!("新建规则「{name}」"),
             "update" => "改规则".into(),
             "delete" => "删规则".into(),
+            "misfire" => "记一次误拦".into(),
             _ => "看反射规则".into(),
         }
     }
@@ -338,6 +373,28 @@ impl Tool for ReflexTool {
                     .map_err(fail)?;
                 Ok(format!("删掉了规则「{}」。", rule.name))
             }
+            Action::Misfire => {
+                let rule = self.heard(&all, input.id.as_deref())?;
+                let (engine, scope, id, by) = (
+                    self.engine.clone(),
+                    self.scope.clone(),
+                    rule.id.clone(),
+                    self.bot.name.clone(),
+                );
+                let rule = db(move || engine.reflex_misfire(Some(&by), &scope, &id))
+                    .await
+                    .map_err(fail)?;
+                Ok(match rule.mode {
+                    ReflexMode::Observe => format!(
+                        "记下了：规则「{}」这次拦错了，它不会自动改成真拦。把 pattern 或 inputs 改准后会重新观察。",
+                        rule.name
+                    ),
+                    ReflexMode::Enforce => format!(
+                        "记下了：规则「{}」这次拦错了。它已经在真拦，改准它，或改回 mode=observe。",
+                        rule.name
+                    ),
+                })
+            }
             Action::Trial | Action::Create | Action::Update => {
                 let existing = match input.action {
                     Action::Update => Some(self.own(&all, input.id.as_deref())?.clone()),
@@ -357,7 +414,8 @@ impl Tool for ReflexTool {
                 if input.action == Action::Trial {
                     return Ok(format!("只试跑，没有存。\n{summary}"));
                 }
-                if rule_enabled && !report.blocked.is_empty() && !input.confirm {
+                let enforcing = rule.mode == ReflexMode::Enforce;
+                if rule_enabled && enforcing && !report.blocked.is_empty() && !input.confirm {
                     return Err(ToolError(format!(
                         "先没存：{summary}\n确认这些调用都该拦，再带 confirm=true 重来；有误拦就先把 pattern 或 inputs 改准。"
                     )));
@@ -421,7 +479,11 @@ impl ReflexTool {
                 r.kind.as_str(),
                 applies,
                 r.lifespan.as_str(),
-                if r.enabled { "" } else { " · 停用" }
+                match (r.enabled, r.kind, r.mode) {
+                    (false, _, _) => " · 停用",
+                    (true, ReflexKind::Guard, ReflexMode::Observe) => " · 观察中",
+                    _ => "",
+                }
             ));
             let mut what = vec![];
             if let Some(event) = r.event {
@@ -432,6 +494,9 @@ impl ReflexTool {
             }
             if let Some(pattern) = &r.pattern {
                 what.push(format!("正则 {pattern}"));
+            }
+            if let Some(judge) = &r.judge {
+                what.push(format!("复核 {judge}"));
             }
             if !r.inputs.is_empty() {
                 let inputs: Vec<String> = r.inputs.iter().map(name).collect();
@@ -458,6 +523,21 @@ impl ReflexTool {
                 "规则「{}」不只管你，只有主 Bot 能改；可以告诉主 Bot 或用户。",
                 rule.name
             )));
+        }
+        Ok(rule)
+    }
+
+    /// 要标误拦的那条：管着你的规则都能标，不用是你自己的。
+    fn heard<'a>(&self, all: &'a [Reflex], id: Option<&str>) -> Result<&'a Reflex, ToolError> {
+        let id = id.ok_or_else(|| ToolError("要给规则的 id 或名字".into()))?;
+        let rule = find(all, id)?;
+        let mine = rule.bot_id.as_ref().is_none_or(|b| b == &self.bot.id)
+            && rule
+                .room_id
+                .as_ref()
+                .is_none_or(|r| r == &self.scope.room_id);
+        if !self.bot.is_master && !mine {
+            return Err(ToolError(format!("规则「{}」不管你。", rule.name)));
         }
         Ok(rule)
     }
@@ -498,6 +578,7 @@ impl ReflexTool {
         };
         let request = match existing {
             None => SaveReflexRequest {
+                judge: input.judge.clone(),
                 name: input.name.clone().unwrap_or_default(),
                 kind: input
                     .kind
@@ -513,6 +594,7 @@ impl ReflexTool {
                 message: input.message.clone(),
                 lifespan: input.lifespan,
                 enabled: input.enabled,
+                mode: input.mode,
             },
             Some(old) => {
                 // 换了种类时，只接着用新种类还能有的字段，其余的要重新给。
@@ -522,6 +604,7 @@ impl ReflexTool {
                     Some(ids.unwrap_or_else(|| if sensor { vec![] } else { old.to_vec() }))
                 };
                 SaveReflexRequest {
+                    judge: pick(&input.judge, sensor.then_some(&old.judge)),
                     name: input.name.clone().unwrap_or_else(|| old.name.clone()),
                     kind,
                     bot_id,
@@ -538,6 +621,7 @@ impl ReflexTool {
                     message: Some(input.message.clone().unwrap_or_else(|| old.message.clone())),
                     lifespan: Some(input.lifespan.unwrap_or(old.lifespan)),
                     enabled: Some(input.enabled.unwrap_or(old.enabled)),
+                    mode: input.mode.or((kind == old.kind).then_some(old.mode)),
                 }
             }
         };
@@ -651,10 +735,17 @@ fn describe_trial(rule: &Reflex, report: &TrialReport) -> String {
             .collect::<String>()
     };
     let mut out = format!("试跑：拿你在这里最近的 {} 件事重放了一遍。", report.events);
+    if rule.judge.is_some() {
+        out.push_str("试跑只看正则，没问判断模型；实际会少一些。");
+    }
     match rule.kind {
         ReflexKind::Guard => {
+            let verb = match rule.mode {
+                ReflexMode::Observe => "观察期里不真拦；以后会拦",
+                ReflexMode::Enforce => "会拦下",
+            };
             out.push_str(&format!(
-                "会拦下 {} 次，放行 {} 次。",
+                "{verb} {} 次，放行 {} 次。",
                 report.blocked.len(),
                 report.passed
             ));
@@ -693,6 +784,7 @@ mod tests {
         bot.is_master = false;
         let master_rule = engine
             .create_reflex(SaveReflexRequest {
+                judge: None,
                 name: "全队".into(),
                 kind: ReflexKind::Guard,
                 bot_id: None,
@@ -706,6 +798,7 @@ mod tests {
                 message: Some("先问".into()),
                 lifespan: None,
                 enabled: None,
+                mode: None,
             })
             .unwrap();
         let tool = ReflexTool {
@@ -734,6 +827,9 @@ mod tests {
             .unwrap_err()
             .0
             .contains("只有主 Bot 能改"));
+        // 改不了全队的规则，但它管着自己，拦错了照样能标。
+        let report = json!({"action":"misfire","id": master_rule.id.as_str()});
+        assert!(tool.call(report, &ctx).await.unwrap().contains("拦错了"));
         let mine =
             json!({"action":"create","name":"我的","kind":"guard","tool":"read","message":"先想"});
         let saved = tool.call(mine, &ctx).await.unwrap();
@@ -785,7 +881,21 @@ mod tests {
         let kept = engine.list_reflexes().unwrap();
         let kept = kept.iter().find(|r| r.name == "听").unwrap();
         assert_eq!(kept.pattern.as_deref(), Some("secret"));
-        let enable = json!({"action":"update","id":"我的","message":"再想想"});
+        let watching = json!({"action":"update","id":"我的","message":"再想想"});
+        let watched = tool.call(watching, &ctx).await.unwrap();
+        assert!(
+            watched.contains("观察期里不真拦；以后会拦 1 次"),
+            "{watched}"
+        );
+        let listed = tool.call(json!({"action":"list"}), &ctx).await.unwrap();
+        assert!(
+            listed.contains("「我的」 guard · 只管你 · session · 观察中"),
+            "{listed}"
+        );
+        let misfire = json!({"action":"misfire","id":"我的"});
+        let noted = tool.call(misfire, &ctx).await.unwrap();
+        assert!(noted.contains("不会自动改成真拦"), "{noted}");
+        let enable = json!({"action":"update","id":"我的","mode":"enforce"});
         assert!(tool
             .call(enable, &ctx)
             .await

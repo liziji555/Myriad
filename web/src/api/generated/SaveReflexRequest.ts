@@ -4,10 +4,15 @@ import type { ReflexEvent } from "./ReflexEvent";
 import type { ReflexId } from "./ReflexId";
 import type { ReflexKind } from "./ReflexKind";
 import type { ReflexLifespan } from "./ReflexLifespan";
+import type { ReflexMode } from "./ReflexMode";
 import type { ReflexOp } from "./ReflexOp";
 import type { RoomId } from "./RoomId";
 
 /**
  * 新建或整条改写一条反射规则。没给的按默认：组合方式 `and`、保持到会话结束、启用。
  */
-export type SaveReflexRequest = { name: string, kind: ReflexKind, bot_id?: BotId, room_id?: RoomId, event?: ReflexEvent, tool?: string, pattern?: string, op?: ReflexOp, inputs?: Array<ReflexId>, inhibitors?: Array<ReflexId>, message?: string, lifespan?: ReflexLifespan, enabled?: boolean, };
+export type SaveReflexRequest = { name: string, kind: ReflexKind, bot_id?: BotId, room_id?: RoomId, event?: ReflexEvent, tool?: string, pattern?: string, judge?: string, op?: ReflexOp, inputs?: Array<ReflexId>, inhibitors?: Array<ReflexId>, message?: string, lifespan?: ReflexLifespan, enabled?: boolean, 
+/**
+ * 只用于拦截。新建时不给就先观察；改写时不给就沿用原来的（种类没变时）。
+ */
+mode?: ReflexMode, };

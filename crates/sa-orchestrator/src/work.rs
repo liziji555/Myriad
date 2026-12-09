@@ -907,6 +907,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                                     bot_id: bot.id.clone(),
                                     session: session_id.to_string(),
                                 }),
+                                cancel: cancel.clone(),
                             };
                             let inputs = inbox.drain().await;
                             let latest = inputs
@@ -1019,7 +1020,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     .plugins
                     .hook_runner(fence.root().to_path_buf(), hook_context.clone());
                 let hooks = Some(crate::reflex::hooks(
-                    shared.engine.clone(),
+                    shared.clone(),
                     reflex_scope.clone(),
                     plugin_hooks,
                     fence.root().to_path_buf(),
@@ -1129,6 +1130,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                             first: true,
                             pinned_plan: Some(launch_plan),
                             reflex: Some(reflex_scope.clone()),
+                            cancel: cancel.clone(),
                         };
                         let provider = crate::budget::guard(
                             shared,
@@ -2513,6 +2515,7 @@ struct WorkInbox {
     pinned_plan: Option<Option<sa_protocol::PlanRevision>>,
     /// 新来的输入要先过一遍反射规则，提醒附在后面。
     reflex: Option<sa_engine::ReflexScope>,
+    cancel: CancellationToken,
 }
 
 #[async_trait]
@@ -2521,7 +2524,7 @@ impl Inbox for WorkInbox {
         let mut inputs = self.collect().await;
         if let Some(scope) = &self.reflex {
             if !inputs.is_empty() {
-                crate::reflex::remind(&self.shared.engine, scope, &mut inputs).await;
+                crate::reflex::remind(&self.shared, scope, &mut inputs, &self.cancel).await;
             }
         }
         inputs

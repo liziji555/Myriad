@@ -3,6 +3,7 @@
 //! 约定：所有状态变更都经过这里，并且「改状态」和「记事件」在同一个事务里。
 //! 这一层不调用模型、不发 HTTP。
 
+mod antigens;
 mod audit;
 mod budget;
 pub mod cron;
@@ -16,6 +17,7 @@ mod plans;
 mod queue;
 mod reflexes;
 mod result_card;
+mod retire;
 mod routines;
 mod rules;
 mod tasks;
@@ -32,6 +34,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
 
+pub use antigens::{ANTIGEN_AFTER, ANTIGEN_WINDOW_MS};
 pub use audit::{
     Audit, AuditFilter, AUDIT_KEEP_DAYS, MAX_AUDIT_DETAIL_CHARS, MAX_AUDIT_SUMMARY_CHARS,
 };
@@ -55,10 +58,11 @@ pub use plans::{
     format_plan_brief, next_plan_steps, step_status_label, validate_plan_revision, PlanStepPatch,
     MAX_PLAN_REASON_CHARS, MAX_PLAN_STEPS, MAX_STEP_ID_CHARS, MAX_STEP_TEXT_CHARS,
 };
-pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, TrialReport, REFLEX_TOOL};
+pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, Suspect, TrialReport, REFLEX_TOOL};
 pub use result_card::{
     extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY, NODE_END_VETO_PREFIX,
 };
+pub use retire::RETIRE_AFTER;
 pub use routines::{
     RoutinePatch, MAX_ROOM_ROUTINES, MAX_ROUTINE_FAILURES, MAX_ROUTINE_TITLE_CHARS,
 };

@@ -3,12 +3,13 @@
 use crate::{Result, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use sa_protocol::{
-    BotId, Millis, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexOp, RoomId,
+    BotId, Millis, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexMode, ReflexOp,
+    RoomId,
 };
 use std::collections::HashMap;
 
 const COLUMNS: &str = "id, name, kind, bot_id, room_id, event, tool, pattern, op, inputs_json, \
-                       inhibitors_json, message, lifespan, enabled, created_at, updated_at";
+                       inhibitors_json, message, lifespan, enabled, created_at, updated_at, judge, mode";
 
 /// 永久保持的规则的状态放在这个范围里，所有会话共用。
 pub const PERMANENT_SCOPE: &str = "*";
@@ -26,7 +27,7 @@ pub fn insert(conn: &Connection, reflex: &Reflex) -> Result<()> {
     conn.execute(
         &format!(
             "INSERT INTO reflexes ({COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
         ),
         params![
             reflex.id.as_str(),
@@ -45,6 +46,8 @@ pub fn insert(conn: &Connection, reflex: &Reflex) -> Result<()> {
             reflex.enabled,
             reflex.created_at,
             reflex.updated_at,
+            reflex.judge,
+            reflex.mode.as_str(),
         ],
     )?;
     Ok(())
@@ -55,7 +58,7 @@ pub fn update(conn: &Connection, reflex: &Reflex) -> Result<bool> {
     let changed = conn.execute(
         "UPDATE reflexes SET name = ?2, kind = ?3, bot_id = ?4, room_id = ?5, event = ?6, tool = ?7,
                 pattern = ?8, op = ?9, inputs_json = ?10, inhibitors_json = ?11, message = ?12,
-                lifespan = ?13, enabled = ?14, updated_at = ?15
+                lifespan = ?13, enabled = ?14, updated_at = ?15, judge = ?16, mode = ?17
          WHERE id = ?1",
         params![
             reflex.id.as_str(),
@@ -73,6 +76,8 @@ pub fn update(conn: &Connection, reflex: &Reflex) -> Result<bool> {
             reflex.lifespan.as_str(),
             reflex.enabled,
             reflex.updated_at,
+            reflex.judge,
+            reflex.mode.as_str(),
         ],
     )?;
     Ok(changed > 0)
@@ -247,6 +252,40 @@ pub fn record_hit(
     Ok(())
 }
 
+/// 每条规则最近一次命中的时间。
+pub fn last_hits(conn: &Connection) -> Result<HashMap<ReflexId, Millis>> {
+    let mut stmt =
+        conn.prepare("SELECT reflex_id, MAX(created_at) FROM reflex_hits GROUP BY reflex_id")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            ReflexId::from(row.get::<_, String>(0)?),
+            row.get::<_, Millis>(1)?,
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// 这个 Bot 在这个房间里 `[from, to]` 之间被哪些规则拦下过。
+pub fn blocked_between(
+    conn: &Connection,
+    room_id: &RoomId,
+    bot_id: &BotId,
+    from: Millis,
+    to: Millis,
+) -> Result<Vec<ReflexId>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT reflex_id FROM reflex_hits
+         WHERE outcome = 'block' AND room_id = ?1 AND bot_id = ?2
+           AND created_at >= ?3 AND created_at <= ?4
+         ORDER BY reflex_id",
+    )?;
+    let rows = stmt.query_map(
+        params![room_id.as_str(), bot_id.as_str(), from, to],
+        |row| Ok(ReflexId::from(row.get::<_, String>(0)?)),
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// 每条规则各种结果各命中了几次：`(规则, 结果) → 次数`。
 pub fn hit_counts(conn: &Connection) -> Result<HashMap<(ReflexId, String), u32>> {
     let mut stmt = conn.prepare(
@@ -264,6 +303,18 @@ pub fn hit_counts(conn: &Connection) -> Result<HashMap<(ReflexId, String), u32>>
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// 一条规则从 `since` 起各种结果各几次。
+pub fn hits_since(conn: &Connection, id: &ReflexId, since: Millis) -> Result<HashMap<String, u32>> {
+    let mut stmt = conn.prepare(
+        "SELECT outcome, COUNT(*) FROM reflex_hits
+         WHERE reflex_id = ?1 AND created_at >= ?2 GROUP BY outcome",
+    )?;
+    let rows = stmt.query_map(params![id.as_str(), since], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn ids_json(ids: &[ReflexId]) -> String {
     serde_json::to_string(ids).expect("ID 列表总能序列化")
 }
@@ -274,6 +325,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Reflex>> {
     let event: Option<String> = row.get(5)?;
     let op: String = row.get(8)?;
     let lifespan: String = row.get(12)?;
+    let mode: String = row.get(17)?;
     let corrupt = |what: &str| {
         Ok(Err(StoreError::Corrupt(format!(
             "反射规则 {id} 的{what}未知"
@@ -291,6 +343,9 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Reflex>> {
     else {
         return corrupt("组合方式或保持时长");
     };
+    let Some(mode) = ReflexMode::parse(&mode) else {
+        return corrupt("拦截方式");
+    };
     let ids = |i| -> rusqlite::Result<Result<Vec<ReflexId>>> {
         let text: String = row.get(i)?;
         Ok(serde_json::from_str(&text)
@@ -305,6 +360,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Reflex>> {
         Err(e) => return Ok(Err(e)),
     };
     Ok(Ok(Reflex {
+        judge: row.get(16)?,
         id: ReflexId::from(id.clone()),
         name: row.get(1)?,
         kind,
@@ -319,6 +375,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Reflex>> {
         message: row.get(11)?,
         lifespan,
         enabled: row.get(13)?,
+        mode,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
     }))
@@ -331,6 +388,7 @@ mod tests {
 
     fn reflex(name: &str, lifespan: ReflexLifespan) -> Reflex {
         Reflex {
+            judge: None,
             id: ReflexId::new(),
             name: name.into(),
             kind: ReflexKind::Sensor,
@@ -345,6 +403,7 @@ mod tests {
             message: "先解决冲突".into(),
             lifespan,
             enabled: true,
+            mode: ReflexMode::Observe,
             created_at: 1,
             updated_at: 2,
         }

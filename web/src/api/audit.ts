@@ -7,6 +7,7 @@ export const AUDIT_KINDS = [
   { id: "tool", label: "Bot 动手", prefix: "tool." },
   { id: "task", label: "任务", prefix: "task." },
   { id: "notice", label: "提醒", prefix: "notice." },
+  { id: "reflex", label: "规则", prefix: "reflex." },
 ] as const;
 
 export type AuditKind = (typeof AUDIT_KINDS)[number]["id"];

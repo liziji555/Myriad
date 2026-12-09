@@ -1945,6 +1945,61 @@ str_enum!(ReflexLifespan {
     Permanent => "permanent",
 });
 
+/// 拦截规则是真拦还是先观察。新建的拦截默认先观察：本来会拦时只提醒、记一次，不拦。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReflexMode {
+    /// 条件不满足就拦下。
+    #[default]
+    Enforce,
+    /// 观察期：本来会拦时只提醒、记一次「shadow」。连着几次没被标成误拦就自动改成真拦。
+    Observe,
+}
+
+str_enum!(ReflexMode {
+    Enforce => "enforce",
+    Observe => "observe",
+});
+
+/// 两篇记忆常被一起读（E7）。`a`/`b` 是 `shared/路径` 或 `bot:<id>/路径`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MemoryLink {
+    pub a: String,
+    pub b: String,
+    /// 一起读过几次（同一对半小时内只算一次）。
+    pub count: u32,
+    /// 按 14 天半衰期衰减后的分量；到 1.5 就推荐。
+    pub weight: f64,
+    #[ts(type = "number")]
+    pub last_at: Millis,
+    pub recommended: bool,
+}
+
+/// 一条规则到现在各种结果各几次（E6）。停用、改写都不清历史。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReflexStats {
+    pub reflex_id: ReflexId,
+    /// 传感器和组合亮起几次。
+    pub fired: u32,
+    /// 拦下几次。
+    pub blocked: u32,
+    /// 观察期本来会拦几次。
+    pub shadow: u32,
+    /// 拦截条件满足、放行几次。
+    pub passed: u32,
+    /// Bot 标的误拦。
+    pub misfire: u32,
+    /// 用户说这次拦错了。
+    pub overridden: u32,
+    /// 拦下以后那一步照样失败了。
+    pub failed: u32,
+    #[ts(type = "number | null")]
+    pub last_hit_at: Option<Millis>,
+}
+
 /// 一条反射规则：把一条靠自觉记不住的做法变成自动提醒或拦截。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1962,6 +2017,9 @@ pub struct Reflex {
     pub tool: Option<String>,
     /// 正则。传感器拿它匹配消息原文、工具参数或结果；拦截拿它匹配工具参数，`None` 不看参数。
     pub pattern: Option<String>,
+    /// 只用于传感器：正则命中后再问轻量模型的是非题，答「否」就不算亮。`None` 只看正则；模型出错时按正则算。
+    #[serde(default)]
+    pub judge: Option<String>,
     pub op: ReflexOp,
     /// 组合与拦截的输入，只能是传感器或组合。
     pub inputs: Vec<ReflexId>,
@@ -1971,6 +2029,9 @@ pub struct Reflex {
     pub message: String,
     pub lifespan: ReflexLifespan,
     pub enabled: bool,
+    /// 只对拦截有意义；别的种类总是 `enforce`。
+    #[serde(default)]
+    pub mode: ReflexMode,
     #[ts(type = "number")]
     pub created_at: Millis,
     #[ts(type = "number")]

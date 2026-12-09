@@ -4,6 +4,7 @@ import type { ReflexEvent } from "./ReflexEvent";
 import type { ReflexId } from "./ReflexId";
 import type { ReflexKind } from "./ReflexKind";
 import type { ReflexLifespan } from "./ReflexLifespan";
+import type { ReflexMode } from "./ReflexMode";
 import type { ReflexOp } from "./ReflexOp";
 import type { RoomId } from "./RoomId";
 
@@ -30,7 +31,11 @@ tool: string | null,
 /**
  * 正则。传感器拿它匹配消息原文、工具参数或结果；拦截拿它匹配工具参数，`None` 不看参数。
  */
-pattern: string | null, op: ReflexOp, 
+pattern: string | null, 
+/**
+ * 只用于传感器：正则命中后再问轻量模型的是非题，答「否」就不算亮。`None` 只看正则；模型出错时按正则算。
+ */
+judge: string | null, op: ReflexOp, 
 /**
  * 组合与拦截的输入，只能是传感器或组合。
  */
@@ -42,4 +47,8 @@ inhibitors: Array<ReflexId>,
 /**
  * 传感器和组合亮起时提醒的话；拦截拦下时说明原因。
  */
-message: string, lifespan: ReflexLifespan, enabled: boolean, created_at: number, updated_at: number, };
+message: string, lifespan: ReflexLifespan, enabled: boolean, 
+/**
+ * 只对拦截有意义；别的种类总是 `enforce`。
+ */
+mode: ReflexMode, created_at: number, updated_at: number, };

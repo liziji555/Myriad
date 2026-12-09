@@ -88,22 +88,31 @@ fn clip(text: &str, max: usize) -> String {
     clipped
 }
 
+fn audit_row(entry: Audit) -> AuditEntry {
+    AuditEntry {
+        id: 0,
+        at: now_ms(),
+        actor: entry.actor,
+        actor_name: entry.actor_name,
+        action: entry.action,
+        room_id: entry.room_id,
+        task_id: entry.task_id,
+        summary: clip(&entry.summary, MAX_AUDIT_SUMMARY_CHARS),
+        detail: entry
+            .detail
+            .map(|detail| clip(&detail, MAX_AUDIT_DETAIL_CHARS)),
+    }
+}
+
+/// 在已有的写事务里记一条审计；跟着事务一起提交或回滚。
+pub(crate) fn audit_in_tx(tx: &sa_store::Transaction<'_>, entry: Audit) -> sa_store::Result<()> {
+    audit::insert(tx, &audit_row(entry)).map(|_| ())
+}
+
 impl Engine {
     /// 记一条审计。记不上只打日志：留底出了毛病，不能让正事跟着失败。
     pub fn audit(&self, entry: Audit) {
-        let row = AuditEntry {
-            id: 0,
-            at: now_ms(),
-            actor: entry.actor,
-            actor_name: entry.actor_name,
-            action: entry.action,
-            room_id: entry.room_id,
-            task_id: entry.task_id,
-            summary: clip(&entry.summary, MAX_AUDIT_SUMMARY_CHARS),
-            detail: entry
-                .detail
-                .map(|detail| clip(&detail, MAX_AUDIT_DETAIL_CHARS)),
-        };
+        let row = audit_row(entry);
         if let Err(error) = self.store.write(|tx| audit::insert(tx, &row)) {
             tracing::warn!(action = %row.action, "审计记录没写上：{error}");
         }
