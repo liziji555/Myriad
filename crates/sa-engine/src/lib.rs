@@ -24,6 +24,7 @@ mod tasks;
 mod team;
 mod templates;
 mod trace;
+mod versions;
 
 use sa_protocol::{
     Bot, BotId, BotKind, Event, EventKind, Message, MessageDelta, MessageId, Millis, ModelTier,
@@ -85,6 +86,7 @@ pub use templates::{
 pub use trace::{
     append_trace, read_trace, redact_secrets, redact_value, TraceQuery, TraceRecorder, REDACTED,
 };
+pub use versions::{VERSION_ITEMS, VERSION_STATE_ACTIVE};
 pub const MAX_ROOM_NAME_CHARS: usize = 60;
 pub const MAX_MESSAGE_CHARS: usize = 100_000;
 /// 流式片段的广播缓冲。订阅者落后超过这个数会收到 `Lagged`，应当重新取快照。
@@ -129,6 +131,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(store: Store) -> Result<Self> {
         let head = store.read(events::head)?;
+        store.write(|tx| versions::ensure_baseline(tx, "升级到带配置版本的核心前的配置"))?;
         Ok(Self {
             store,
             head: watch::Sender::new(head),
@@ -172,6 +175,7 @@ impl Engine {
                 &to_json(&room),
                 now,
             )?;
+            versions::ensure_baseline(tx, "初始配置")?;
             Ok(Some(seq))
         })?;
         if let Some(seq) = seq {

@@ -141,6 +141,7 @@ fn bot(engine: &Engine, command: BotCommand, out: &mut impl Write) -> Result<()>
             let room = room.map(|wanted| find_room(engine, &wanted)).transpose()?;
             let bot =
                 engine.create_harness_bot(&name, tier, &persona, harness, &harness_command)?;
+            engine.record_version("you", &format!("新建了 Bot「{}」", bot.name))?;
             writeln!(out, "已新建 {}（{}）", bot.name, bot.id)?;
             if let Some(room) = room {
                 engine.add_room_member(&room.id, &bot.id)?;
@@ -182,6 +183,7 @@ fn bot(engine: &Engine, command: BotCommand, out: &mut impl Write) -> Result<()>
                 ..Default::default()
             };
             let updated = engine.update_bot(&target.id, patch)?;
+            engine.record_version("you", &format!("改了 Bot「{}」", updated.name))?;
             let off = if updated.enabled { "" } else { "，已停用" };
             writeln!(
                 out,
@@ -193,6 +195,7 @@ fn bot(engine: &Engine, command: BotCommand, out: &mut impl Write) -> Result<()>
         BotCommand::Rm { bot } => {
             let target = find_bot(engine, &bot)?;
             engine.delete_bot(&target.id)?;
+            engine.record_version("you", &format!("删除了 Bot「{}」", target.name))?;
             writeln!(out, "已删除 {}", target.name)?;
         }
         BotCommand::Export { bots, room, output } => {

@@ -27,6 +27,7 @@ pub mod rules;
 pub mod sessions;
 pub mod tasks;
 pub mod usage;
+pub mod versions;
 
 pub use error::StoreError;
 pub use migrate::LATEST_SCHEMA_VERSION;
