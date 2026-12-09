@@ -1393,7 +1393,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     };
 
     // 在提交 finish_run 之前先算完观察器结论，并在同一数据库事务里原子提交 run + node + 签名。
-    let mut node_finish = if let Some((node_id, _, start_cost, _, _, _)) = node_meta {
+    let mut node_finish = if let Some((node_id, node_step_id, start_cost, _, _, _)) = node_meta {
         let node_cost = (end_cost - start_cost).max(0.0);
         let mut tool_calls = observer.observed_tool_calls();
         let mut check_outcome = None;
@@ -1419,7 +1419,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         let check_failed = check_outcome
             .as_ref()
             .is_some_and(|c| c.timed_out || c.exit_code.is_some_and(|code| code != 0));
-        let obs = crate::observer::observe(&crate::observer::ObservationInput {
+        let mut obs_input = crate::observer::ObservationInput {
             run_state: Some(outcome.state),
             report_status: outcome.report.as_ref().map(|r| r.status),
             error: outcome.error.clone(),
@@ -1431,7 +1431,38 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             changed_files: run_changed_files,
             tool_calls,
             plugin_judgements: vec![],
-        });
+        };
+        let mut obs = crate::observer::observe(&obs_input);
+        // 4. 观察器插件：拿到客观结论后再评审，只能补充意见和签名。
+        if !stopped && !cancel.is_cancelled() && !shared.plugins.registry().observers().is_empty() {
+            let (engine, task_id, title) =
+                (shared.engine.clone(), task.id.clone(), task.title.clone());
+            let goal = db(move || {
+                let plan = engine.latest_plan(&task_id)?;
+                Ok(plan
+                    .and_then(|p| {
+                        p.steps
+                            .into_iter()
+                            .find(|s| Some(&s.id) == node_step_id.as_ref())
+                    })
+                    .map(|s| s.goal)
+                    .filter(|g| !g.trim().is_empty()))
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(title);
+            let params =
+                crate::observer::judge_params(&node_id.to_string(), goal, &obs_input, &obs);
+            let judged = shared.plugins.judge(params, cancel.clone()).await;
+            if !judged.is_empty() {
+                obs_input.plugin_judgements = judged
+                    .into_iter()
+                    .map(|(plugin, result)| crate::observer::judgement_from_plugin(&plugin, result))
+                    .collect();
+                obs = crate::observer::observe(&obs_input);
+            }
+        }
         // 客观验收命令失败或被拒时，不允许任务以成功态混进验收，统一按失败落盘。
         if (check_failed || acceptance_denied) && outcome.state == RunState::Succeeded {
             outcome.state = RunState::Failed;

@@ -10,6 +10,10 @@
 //! - `--log <path>`：每收到一次 `hook/run`，向该文件追加一行 JSON 参数记录。
 //! - `--cancel-log <path>`：每收到一次 `$/cancel`，向该文件追加一行 JSON 参数记录。
 //! - `--signal <path>`：收到 `hook/run` 后立即创建该信号文件（用于测试精确同步取消时机）。
+//! - `--observer <success|failure|partial>`：握手改为声明 `observer` 能力，`observer/judge` 返回该结论。
+//! - `--observer-notes <text>` / `--observer-code <code>`：评审意见和附带的签名代码。
+//! - `--observer-crash`：收到 `observer/judge` 时直接退出进程，模拟评审插件崩溃。
+//! - `--observer-log <path>`：每收到一次 `observer/judge`，向该文件追加一行 JSON 参数记录。
 
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
@@ -61,6 +65,11 @@ fn main() {
     let log_path = arg_val(&args, "--log").map(PathBuf::from);
     let cancel_log_path = arg_val(&args, "--cancel-log").map(PathBuf::from);
     let signal_path = arg_val(&args, "--signal").map(PathBuf::from);
+    let observer_verdict = arg_val(&args, "--observer");
+    let observer_notes = arg_val(&args, "--observer-notes");
+    let observer_code = arg_val(&args, "--observer-code");
+    let observer_log = arg_val(&args, "--observer-log").map(PathBuf::from);
+    let observer_crash = args.iter().any(|a| a == "--observer-crash");
     let out_lock = Arc::new(Mutex::new(()));
     let inflight_cancel = Arc::new(AtomicBool::new(false));
 
@@ -83,6 +92,11 @@ fn main() {
                 if delay_init_ms > 0 {
                     std::thread::sleep(Duration::from_millis(delay_init_ms));
                 }
+                let capabilities = if observer_verdict.is_some() {
+                    json!({ "observer": {} })
+                } else {
+                    json!({ "hook": { "events": events } })
+                };
                 if let Some(id) = id {
                     send(
                         &out_lock,
@@ -92,9 +106,7 @@ fn main() {
                             "result": {
                                 "protocol": "1.0",
                                 "plugin": { "name": "fake-hook-plugin", "version": "1.0.0" },
-                                "capabilities": {
-                                    "hook": { "events": events }
-                                }
+                                "capabilities": capabilities
                             }
                         }),
                     );
@@ -184,6 +196,33 @@ fn main() {
                             &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                         );
                     }
+                }
+            }
+            "observer/judge" => {
+                if observer_crash {
+                    std::process::exit(3);
+                }
+                let params = val.get("params").cloned().unwrap_or_else(|| json!({}));
+                if let Some(path) = &observer_log {
+                    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+                        let _ = writeln!(f, "{params}");
+                    }
+                }
+                let signatures: Vec<Value> = observer_code
+                    .iter()
+                    .map(|code| json!({ "code": code, "detail": "fake observer signature" }))
+                    .collect();
+                let result = json!({
+                    "verdict": observer_verdict.clone().unwrap_or_else(|| "success".into()),
+                    "signatures": signatures,
+                    "score": 0.5,
+                    "notes": observer_notes.clone(),
+                });
+                if let Some(id) = id {
+                    send(
+                        &out_lock,
+                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                    );
                 }
             }
             "shutdown" => {
