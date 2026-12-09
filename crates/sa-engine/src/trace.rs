@@ -226,7 +226,12 @@ impl TraceRecorder {
         }
         let tmp = path.with_extension("jsonl.tmp");
         {
-            let mut file = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            // 轨迹里有工具的输入输出，只给当前用户读写。
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = std::io::BufWriter::new(options.open(&tmp)?);
             for record in self.records.lock().unwrap().iter() {
                 serde_json::to_writer(&mut file, record)?;
                 file.write_all(b"\n")?;
@@ -430,5 +435,11 @@ mod tests {
         assert_eq!(records[2]["state"], "cancelled");
         assert_eq!(records[3]["type"], "feedback");
         assert_eq!(records[3]["i"], 3);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 }
