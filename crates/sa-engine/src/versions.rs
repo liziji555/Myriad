@@ -314,6 +314,17 @@ fn activate_in_tx(
             changed_bots.push(bot);
         }
     }
+    // 名字唯一是数据库约束：要改名的 Bot 先挪到临时名字，互换名字时中间不会撞车。
+    for mut bot in bots::list(tx)? {
+        let target = team
+            .get(bot.id.as_str())
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str);
+        if target.is_some_and(|name| name != bot.name) {
+            bot.name = format!("\u{1}restoring-{}", bot.id);
+            bots::update(tx, &bot)?;
+        }
+    }
     for (key, profile) in &team {
         let persona = prompts
             .get(key)
@@ -709,6 +720,33 @@ mod tests {
         rename(&coder.id, "tmp");
         rename(&alice.id, "coder");
         rename(&coder.id, "alice");
+        engine.record_version("you", "互换名字").unwrap();
+
+        engine.activate_version(&before.id).unwrap();
+        assert_eq!(engine.get_bot(&coder.id).unwrap().name, "Coder");
+        assert_eq!(engine.get_bot(&alice.id).unwrap().name, "Alice");
+    }
+
+    #[test]
+    fn bots_that_swapped_names_exactly_can_be_rolled_back() {
+        let engine = engine();
+        let rename = |id: &BotId, name: &str| {
+            let patch = BotPatch {
+                name: Some(name.into()),
+                ..Default::default()
+            };
+            engine.update_bot(id, patch).unwrap();
+        };
+        let coder = engine
+            .create_bot("Coder", sa_protocol::ModelTier::Mid, "")
+            .unwrap();
+        let alice = engine
+            .create_bot("Alice", sa_protocol::ModelTier::Mid, "")
+            .unwrap();
+        let before = engine.record_version("you", "两个 Bot").unwrap().unwrap();
+        rename(&coder.id, "tmp");
+        rename(&alice.id, "Coder");
+        rename(&coder.id, "Alice");
         engine.record_version("you", "互换名字").unwrap();
 
         engine.activate_version(&before.id).unwrap();
