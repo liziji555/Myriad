@@ -4006,6 +4006,7 @@ name = "sa-plugin"
 version = "2.1.1"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "hex",
  "jsonschema",
  "sa-protocol",

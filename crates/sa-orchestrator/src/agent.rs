@@ -127,13 +127,18 @@ impl Tool for AgentTool {
         let mut sub_ctx = ToolCtx::new(ctx.fence.clone());
         sub_ctx.cancel = ctx.cancel.clone();
         sub_ctx.allow_private_network = ctx.allow_private_network;
+        sub_ctx.artifacts = ctx.artifacts.clone();
+        let mut sub_tools = ToolRegistry::read_only();
+        if let Some(store) = ctx.artifacts.clone() {
+            sub_tools.register(sa_tools::ArtifactReadTool { store });
+        }
         let mut inbox = Once(Some(prompt.to_string()));
         let observer = Quiet(self);
         let provider = crate::budget::guard(shared, model.provider.clone(), self.task_id.clone());
         let outcome = run_turn(
             &mut transcript,
             provider.as_ref(),
-            &ToolRegistry::read_only(),
+            &sub_tools,
             &sub_ctx,
             &config,
             &mut inbox,

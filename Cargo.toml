@@ -31,6 +31,7 @@ fs4 = { version = "0.13", default-features = false, features = ["sync"] }
 futures-util = "0.3"
 globset = "0.4"
 hex = "0.4"
+base64 = "0.22"
 hmac = "0.12"
 html5ever = "0.40"
 markup5ever_rcdom = "0.40"

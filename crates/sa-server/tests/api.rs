@@ -2017,6 +2017,45 @@ async fn reflexes_guard_tools_and_remind_on_results() {
 }
 
 #[tokio::test]
+async fn artifacts_are_read_in_pages_over_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = dir.path().join("artifacts");
+    let (app, _) = app_with(|state| {
+        state.orchestrator().use_artifacts(artifacts.clone());
+        state
+    });
+    let stored = sa_tools::ArtifactStore::new(&artifacts)
+        .put("0123456789".as_bytes())
+        .unwrap();
+
+    let page: serde_json::Value = json(
+        app.clone()
+            .oneshot(get(&format!(
+                "/api/artifacts/{}?offset=3&limit=4",
+                stored.id
+            )))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page["content"], "3456");
+    assert_eq!(page["total_size"], 10);
+    assert_eq!(page["eof"], false);
+
+    let bad = app
+        .clone()
+        .oneshot(get("/api/artifacts/..%2Fsecret"))
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let missing = app
+        .oneshot(get(&format!("/api/artifacts/a_{}", "0".repeat(64))))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn node_trace_and_trace_search_endpoints_work_over_http() {
     let (app, engine) = app();
     let dir = tempfile::tempdir().unwrap();

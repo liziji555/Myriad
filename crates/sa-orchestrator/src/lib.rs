@@ -205,6 +205,8 @@ pub(crate) struct Shared {
     pub checkpoints: Mutex<Option<Arc<sa_tools::CheckpointStore>>>,
     /// 节点轨迹放在哪个目录（`traces/<任务>/<节点>.jsonl`）；没设时不写轨迹。
     pub traces: Mutex<Option<std::path::PathBuf>>,
+    /// 产物库：超长的工具结果全文存在这里（04 第 2 节）。
+    pub artifacts: Mutex<Option<Arc<sa_tools::ArtifactStore>>>,
     /// 插件宿主（统一管理标准 v1.0 插件与兼容内置钩子 / 我的技能 / `[mcp.*]` 插件，Layer 5 → Layer 4）。
     pub plugins: Arc<sa_plugin::PluginHost>,
     /// 后台长耗时命令管理器（服务关闭时统一清理进程树）。
@@ -352,6 +354,7 @@ impl Orchestrator {
                 memory: Mutex::default(),
                 checkpoints: Mutex::default(),
                 traces: Mutex::default(),
+                artifacts: Mutex::default(),
                 plugins,
                 bg_shell: sa_tools::BgShellManager::new(),
                 acp_pool: harness::AcpPool::default(),

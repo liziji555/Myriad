@@ -229,6 +229,7 @@ pub fn router(state: AppState) -> Router {
         .route("/nodes/{node_id}", get(routes::get_node))
         .route("/nodes/{node_id}/trace", get(routes::node_trace))
         .route("/trace/search", get(routes::search_traces))
+        .route("/artifacts/{artifact}", get(routes::get_artifact))
         .route("/tasks/{task_id}/resume", post(routes::resume_task))
         .route("/tasks/{task_id}/accept", post(routes::accept_task))
         .route("/tasks/{task_id}/reject", post(routes::reject_task))

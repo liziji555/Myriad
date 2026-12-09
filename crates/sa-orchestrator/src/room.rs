@@ -1024,6 +1024,8 @@ async fn turn(
             let mut ctx = ToolCtx::new(shared.settings.fence.clone());
             ctx.cancel = cancel.clone();
             ctx.allow_private_network = shared.settings.allow_private_network;
+            ctx.artifacts = shared.artifacts.lock().unwrap().clone();
+            let artifact_store = ctx.artifacts.clone();
             if share.is_none() && !leading {
                 if let Some(store) = shared.checkpoints.lock().unwrap().clone() {
                     ctx.checkpoint = Some(store.begin_turn(
@@ -1055,6 +1057,9 @@ async fn turn(
                 };
                 if let Some(tool) = skill_tool {
                     tools.register(tool);
+                }
+                if let Some(store) = artifact_store.clone() {
+                    tools.register(sa_tools::ArtifactReadTool { store });
                 }
                 tools.register(crate::reflex::ReflexTool {
                     engine: shared.engine.clone(),

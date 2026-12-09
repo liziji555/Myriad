@@ -9,6 +9,7 @@ license.workspace = true
 async-trait.workspace = true
 hex.workspace = true
 jsonschema.workspace = true
+base64.workspace = true
 sa-protocol.workspace = true
 sa-tools.workspace = true
 serde.workspace = true
