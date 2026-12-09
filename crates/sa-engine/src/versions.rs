@@ -645,6 +645,42 @@ mod tests {
     }
 
     #[test]
+    fn an_old_rule_a_running_node_still_uses_does_not_count_toward_the_new_one() {
+        let engine = engine();
+        let observe = |pattern: &str| SaveReflexRequest {
+            pattern: Some(pattern.into()),
+            mode: Some(ReflexMode::Observe),
+            ..guard("别删")
+        };
+        let rule = engine.create_reflex(observe("rm -rf")).unwrap();
+        engine.record_version("you", "加规则").unwrap();
+        engine.update_reflex(&rule.id, observe("drop")).unwrap();
+        engine.record_version("you", "改规则").unwrap();
+        start_node(&engine);
+        let scope = |started_at| crate::ReflexScope {
+            room_id: engine.list_rooms().unwrap().remove(0).id,
+            bot_id: master(&engine).id,
+            session: "s1".into(),
+            started_at,
+        };
+        let running = scope(Some(crate::now_ms()));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+
+        engine.activate_version("v2").unwrap();
+        for _ in 0..3 {
+            engine
+                .reflex_guard(&running, "shell", "drop table")
+                .unwrap();
+        }
+        engine.reflex_guard(&scope(None), "shell", "ls").unwrap();
+        let rule = engine.get_reflex(&rule.id).unwrap().unwrap();
+        assert_eq!(
+            (rule.pattern.as_deref(), rule.mode),
+            (Some("rm -rf"), ReflexMode::Observe)
+        );
+    }
+
+    #[test]
     fn rolling_back_turns_off_rules_and_bots_the_version_did_not_have() {
         let engine = engine();
         let rule = engine.create_reflex(guard("别删")).unwrap();

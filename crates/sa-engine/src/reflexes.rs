@@ -771,6 +771,9 @@ struct Eval {
     hits: Vec<(ReflexId, &'static str)>,
     /// 判断模型这次否了的传感器。
     vetoed: HashSet<ReflexId>,
+    /// 用的是切换前的旧规则、和现在库里那条已经不一样的规则：只给这个节点判断，
+    /// 不写共享的永久状态，也不记命中，免得算到新规则头上。
+    stale: HashSet<ReflexId>,
 }
 
 impl Eval {
@@ -780,13 +783,19 @@ impl Eval {
         if !reflexes.iter().any(|r| r.enabled && in_scope(r, scope)) {
             return Ok(None);
         }
+        let current: HashMap<ReflexId, Reflex> = store::list(tx)?
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        let stale = reflexes
+            .iter()
+            .filter(|r| current.get(&r.id) != Some(*r))
+            .map(|r| r.id.clone())
+            .collect();
         let states = store::states(tx, &[scope.session.as_str(), PERMANENT_SCOPE])?;
-        Ok(Some(Self::new(
-            scope,
-            reflexes,
-            states,
-            store::next_seq(tx)?,
-        )))
+        let mut eval = Self::new(scope, reflexes, states, store::next_seq(tx)?);
+        eval.stale = stale;
+        Ok(Some(eval))
     }
 
     fn new(
@@ -814,6 +823,7 @@ impl Eval {
             notes: vec![],
             hits: vec![],
             vetoed: HashSet::new(),
+            stale: HashSet::new(),
         }
     }
 
@@ -1045,6 +1055,9 @@ impl Eval {
 
     fn save(&self, tx: &Transaction<'_>) -> Result<()> {
         for key in &self.dirty {
+            if key.0 == PERMANENT_SCOPE && self.stale.contains(&key.1) {
+                continue;
+            }
             let state = self.states[key];
             if state == ReflexState::default() {
                 store::clear_state(tx, &key.0, &key.1)?;
@@ -1053,7 +1066,7 @@ impl Eval {
             }
         }
         let now = now_ms();
-        for (id, outcome) in &self.hits {
+        for (id, outcome) in self.hits.iter().filter(|(id, _)| !self.stale.contains(id)) {
             store::record_hit(
                 tx,
                 id,
