@@ -1741,22 +1741,6 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         HashMap::new()
     };
 
-    // 提交前最后一次检查：若在快照 diff 期间收到停止/看门狗/关机信号，同样对账为取消/中断，不交付进 Review。
-    if !matches!(outcome.state, RunState::Cancelled | RunState::Interrupted)
-        && (cancel.is_cancelled()
-            || shared.works.stopped.lock().unwrap().contains(&task.id)
-            || shared.works.halted.lock().unwrap().contains_key(&task.id))
-    {
-        reconcile_late_cancel(
-            shared,
-            &task.id,
-            &mut stopped,
-            &mut outcome,
-            node_finish.as_mut().map(|(_, finish)| finish),
-        );
-        file_diffs.clear();
-    }
-
     if let (Some((recorder, path)), Some((_, finish))) = (trace.as_ref(), node_finish.as_mut()) {
         recorder.settle();
         recorder.push(
@@ -1781,6 +1765,41 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             Ok(Ok(())) => finish.trajectory_path = path.display().to_string(),
             Ok(Err(error)) => tracing::warn!(task = %task.id, "轨迹没写成：{error}"),
             Err(error) => tracing::warn!(task = %task.id, "轨迹没写成：{error}"),
+        }
+    }
+
+    // 提交前最后一次检查：若在快照 diff 期间收到停止/看门狗/关机信号，同样对账为取消/中断，不交付进 Review。
+    if !matches!(outcome.state, RunState::Cancelled | RunState::Interrupted)
+        && (cancel.is_cancelled()
+            || shared.works.stopped.lock().unwrap().contains(&task.id)
+            || shared.works.halted.lock().unwrap().contains_key(&task.id))
+    {
+        reconcile_late_cancel(
+            shared,
+            &task.id,
+            &mut stopped,
+            &mut outcome,
+            node_finish.as_mut().map(|(_, finish)| finish),
+        );
+        file_diffs.clear();
+        // 轨迹在这之前已经写好：补一条对账后的结论，以它为准。
+        if let Some((_, finish)) = node_finish
+            .as_ref()
+            .filter(|(_, f)| !f.trajectory_path.is_empty())
+        {
+            let fields = serde_json::json!({
+                "state": finish.state,
+                "verdict": finish.verdict,
+                "note": finish.verdict_note,
+                "signatures": finish.signatures,
+            });
+            if let Err(error) = sa_engine::append_trace(
+                std::path::Path::new(&finish.trajectory_path),
+                "verdict",
+                fields,
+            ) {
+                tracing::warn!(task = %task.id, "轨迹没补上：{error}");
+            }
         }
     }
 
