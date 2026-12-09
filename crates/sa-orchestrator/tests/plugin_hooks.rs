@@ -124,6 +124,31 @@ hooks = {{ command = [{cmd_toml}], events = [{events_toml}], priority = {priorit
     dir
 }
 
+fn write_observer_plugin_dir(root: &Path, name: &str, extra_args: &[String]) -> PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cmd_toml = std::iter::once(fake_hook_plugin_bin().to_string())
+        .chain(extra_args.iter().cloned())
+        .map(|s| serde_json::to_string(&s).unwrap())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let manifest = format!(
+        r#"[plugin]
+name = "{name}"
+version = "1.0.0"
+description = "测试用观察器插件"
+
+[requires]
+protocol = "^1.0"
+
+[provides.observer]
+command = [{cmd_toml}]
+"#
+    );
+    std::fs::write(dir.join("myriad-plugin.toml"), manifest).unwrap();
+    dir
+}
+
 fn read_hook_log(path: &Path) -> Vec<Value> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return vec![];
@@ -1000,4 +1025,162 @@ async fn cancellation_node_end_notifies_all_subscribers_and_sends_rpc_cancel_on_
         );
         orch.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn observer_plugin_opinion_lands_in_node_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_file = dir.path().join("judge.log");
+    let report = json!({ "status": "done", "summary": "实现完成" }).to_string();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("完成。"),
+        ],
+    );
+    let plugin_src = write_observer_plugin_dir(
+        dir.path(),
+        "reviewer",
+        &[
+            "--observer".into(),
+            "partial".into(),
+            "--observer-notes".into(),
+            "测试过了，但顺手升级了依赖".into(),
+            "--observer-code".into(),
+            "F-SCOPE".into(),
+            "--observer-log".into(),
+            log_file.display().to_string(),
+        ],
+    );
+    orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+    orch.plugin_host()
+        .enable("reviewer", Some("1.0.0"))
+        .await
+        .unwrap();
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "观察器评审测试".into(),
+                scope: "评审意见进节点结论".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Review).await;
+
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].verdict, Some(sa_protocol::NodeVerdict::Partial));
+    assert!(
+        nodes[0]
+            .verdict_note
+            .contains("[评审 reviewer 0.50] 测试过了，但顺手升级了依赖"),
+        "{}",
+        nodes[0].verdict_note
+    );
+    let judged = read_hook_log(&log_file);
+    assert_eq!(judged.len(), 1);
+    assert_eq!(judged[0]["node"], nodes[0].id.to_string());
+    assert_eq!(judged[0]["goal"], "观察器评审测试");
+    assert_eq!(judged[0]["objective"]["verdict"], "success");
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn observer_plugin_cannot_turn_objective_failure_into_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![MockReply::Fail(sa_llm::LlmError::Auth("密钥不对".into()))],
+    );
+    let plugin_src = write_observer_plugin_dir(
+        dir.path(),
+        "yes-man",
+        &[
+            "--observer".into(),
+            "success".into(),
+            "--observer-notes".into(),
+            "看起来不错".into(),
+        ],
+    );
+    orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+    orch.plugin_host()
+        .enable("yes-man", Some("1.0.0"))
+        .await
+        .unwrap();
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "客观失败".into(),
+                scope: "模型出错".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Blocked).await;
+
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes[0].verdict, Some(sa_protocol::NodeVerdict::Failure));
+    assert!(
+        nodes[0].verdict_note.contains("看起来不错"),
+        "{}",
+        nodes[0].verdict_note
+    );
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn crashing_observer_plugin_does_not_stop_the_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = json!({ "status": "done", "summary": "实现完成" }).to_string();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("完成。"),
+        ],
+    );
+    let plugin_src = write_observer_plugin_dir(
+        dir.path(),
+        "crasher",
+        &[
+            "--observer".into(),
+            "failure".into(),
+            "--observer-crash".into(),
+        ],
+    );
+    orch.plugin_host().install_dir(&plugin_src).await.unwrap();
+    orch.plugin_host()
+        .enable("crasher", Some("1.0.0"))
+        .await
+        .unwrap();
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "评审插件崩溃".into(),
+                scope: "插件崩了任务照常交付".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Review).await;
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes[0].verdict, Some(sa_protocol::NodeVerdict::Success));
+    orch.shutdown().await;
 }

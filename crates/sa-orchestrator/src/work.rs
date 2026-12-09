@@ -1393,15 +1393,17 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     };
 
     // 在提交 finish_run 之前先算完观察器结论，并在同一数据库事务里原子提交 run + node + 签名。
-    let mut node_finish = if let Some((node_id, _, start_cost, _, _, _)) = node_meta {
+    let mut node_finish = if let Some((node_id, node_step_id, start_cost, _, _, _)) = node_meta {
         let node_cost = (end_cost - start_cost).max(0.0);
         let mut tool_calls = observer.observed_tool_calls();
         let mut check_outcome = None;
         let mut acceptance_denied = false;
+        let mut denied_command = None;
         match acceptance_run {
             Some(AcceptanceRun::Outcome(c)) => check_outcome = Some(c),
             Some(AcceptanceRun::Denied { command }) => {
                 acceptance_denied = true;
+                denied_command = Some(command.clone());
                 tool_calls.push(crate::observer::ObservedToolCall {
                     tool: "shell".into(),
                     input_key: crate::observer::canonical_arg_fingerprint(&format!(
@@ -1419,7 +1421,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         let check_failed = check_outcome
             .as_ref()
             .is_some_and(|c| c.timed_out || c.exit_code.is_some_and(|code| code != 0));
-        let obs = crate::observer::observe(&crate::observer::ObservationInput {
+        let mut obs_input = crate::observer::ObservationInput {
             run_state: Some(outcome.state),
             report_status: outcome.report.as_ref().map(|r| r.status),
             error: outcome.error.clone(),
@@ -1431,7 +1433,42 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             changed_files: run_changed_files,
             tool_calls,
             plugin_judgements: vec![],
-        });
+        };
+        let mut obs = crate::observer::observe(&obs_input);
+        // 4. 观察器插件：拿到客观结论后再评审，只能补充意见和签名。
+        if !stopped && !cancel.is_cancelled() && !shared.plugins.registry().observers().is_empty() {
+            let (engine, task_id, title) =
+                (shared.engine.clone(), task.id.clone(), task.title.clone());
+            let goal = db(move || {
+                let plan = engine.latest_plan(&task_id)?;
+                Ok(plan
+                    .and_then(|p| {
+                        p.steps
+                            .into_iter()
+                            .find(|s| Some(&s.id) == node_step_id.as_ref())
+                    })
+                    .map(|s| s.goal)
+                    .filter(|g| !g.trim().is_empty()))
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(title);
+            let mut params =
+                crate::observer::judge_params(&node_id.to_string(), goal, &obs_input, &obs);
+            if acceptance_denied {
+                params.check = denied_command;
+                params.objective.verdict = sa_protocol::plugin::ObserverVerdict::Failure;
+            }
+            let judged = shared.plugins.judge(params, cancel.clone()).await;
+            if !judged.is_empty() {
+                obs_input.plugin_judgements = judged
+                    .into_iter()
+                    .map(|(plugin, result)| crate::observer::judgement_from_plugin(&plugin, result))
+                    .collect();
+                obs = crate::observer::observe(&obs_input);
+            }
+        }
         // 客观验收命令失败或被拒时，不允许任务以成功态混进验收，统一按失败落盘。
         if (check_failed || acceptance_denied) && outcome.state == RunState::Succeeded {
             outcome.state = RunState::Failed;
@@ -1490,6 +1527,20 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             .hooks_for_event(sa_protocol::plugin::HookEvent::NodeEnd)
             .is_empty()
         {
+            let already_cancelled = cancel.is_cancelled()
+                || matches!(outcome.state, RunState::Cancelled | RunState::Interrupted);
+            // 节点结束前（比如等评审插件时）收到停止：先对账成取消再通知订阅者，免得通知和落盘不一致。
+            if already_cancelled
+                && !matches!(outcome.state, RunState::Cancelled | RunState::Interrupted)
+            {
+                reconcile_late_cancel(
+                    shared,
+                    &task.id,
+                    &mut stopped,
+                    &mut outcome,
+                    Some(&mut *finish),
+                );
+            }
             let params = sa_protocol::plugin::HookRunParams {
                 event: sa_protocol::plugin::HookEvent::NodeEnd,
                 room: Some(task.room_id.to_string()),
@@ -1504,8 +1555,6 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     "note": finish.verdict_note,
                 })),
             };
-            let already_cancelled = cancel.is_cancelled()
-                || matches!(outcome.state, RunState::Cancelled | RunState::Interrupted);
             if already_cancelled {
                 // 节点在派发 node_end 前已处于取消/中断态：用仅通知模式按 priority 通知全部订阅者
                 //（绝不因某个订阅者返回 block 而跳过后续清理订阅者），并通过定时触发取消令牌

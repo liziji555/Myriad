@@ -6,6 +6,9 @@
 //! 4. 观察器插件（P2-9 接入点，只能补充意见，不能推翻第 1 步客观失败）
 
 use sa_engine::make_failure_signature;
+use sa_protocol::plugin::{
+    ObjectiveSummary, ObserverJudgeParams, ObserverJudgeResult, ObserverVerdict,
+};
 use sa_protocol::{
     FailureCode, FailureSignature, NodeVerdict, ReportStatus, RunState, StepState, ToolStep,
 };
@@ -446,6 +449,77 @@ pub fn observe(input: &ObservationInput) -> ObservationResult {
         verdict,
         signatures,
         note,
+    }
+}
+
+/// 观察器插件的请求：客观结论取前三步算出的结论。
+pub fn judge_params(
+    node: &str,
+    goal: String,
+    input: &ObservationInput,
+    objective: &ObservationResult,
+) -> ObserverJudgeParams {
+    ObserverJudgeParams {
+        node: node.to_string(),
+        goal,
+        check: input.check.as_ref().map(|c| c.command.clone()),
+        objective: ObjectiveSummary {
+            verdict: match objective.verdict {
+                NodeVerdict::Success => ObserverVerdict::Success,
+                NodeVerdict::Failure => ObserverVerdict::Failure,
+                NodeVerdict::Partial => ObserverVerdict::Partial,
+            },
+            exit_code: input.check.as_ref().and_then(|c| c.exit_code),
+            tests: None,
+        },
+        diff: None,
+        trace: None,
+    }
+}
+
+/// 插件给的签名代码不是 14 种之一时记成 `F-OTHER`，细节里留下插件名和原代码。
+pub fn judgement_from_plugin(plugin: &str, result: ObserverJudgeResult) -> ObserverPluginJudgement {
+    let verdict = match result.verdict {
+        ObserverVerdict::Failure => NodeVerdict::Failure,
+        ObserverVerdict::Partial => NodeVerdict::Partial,
+        // 看不懂的结论不影响节点结论。
+        ObserverVerdict::Success | ObserverVerdict::Other => NodeVerdict::Success,
+    };
+    let signatures = result
+        .signatures
+        .iter()
+        .map(|sig| match FailureCode::parse(sig.code.trim()) {
+            // 用户退回、预算、模型服务错误决定主控是否重试，只认核心自己观察到的。
+            Some(code)
+                if !matches!(
+                    code,
+                    FailureCode::UserReject | FailureCode::Budget | FailureCode::Model
+                ) =>
+            {
+                make_failure_signature(code, &sig.detail)
+            }
+            _ => make_failure_signature(
+                FailureCode::Other,
+                &format!("{plugin}：{} {}", sig.code, sig.detail),
+            ),
+        })
+        .collect();
+    let notes = result
+        .notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        // 结论里出现钩子否决标记会被交付当成真否决，插件意见里去掉它。
+        .map(|n| n.replace(sa_engine::NODE_END_VETO_PREFIX, ""))
+        .map(|n| match result.score {
+            Some(score) => format!("[评审 {plugin} {score:.2}] {n}"),
+            None => format!("[评审 {plugin}] {n}"),
+        })
+        .unwrap_or_default();
+    ObserverPluginJudgement {
+        verdict,
+        signatures,
+        notes,
     }
 }
 
@@ -1147,6 +1221,66 @@ mod tests {
         assert_eq!(res.verdict, NodeVerdict::Failure);
         assert!(has_code(&res, FailureCode::Test));
         assert!(res.note.contains("代码风格很好"));
+    }
+
+    #[test]
+    fn plugin_result_maps_codes_and_labels_notes() {
+        let judged = judgement_from_plugin(
+            "lint",
+            ObserverJudgeResult {
+                verdict: ObserverVerdict::Partial,
+                signatures: vec![
+                    sa_protocol::plugin::ObserverSignature {
+                        code: "F-SCOPE".into(),
+                        detail: "改了 Cargo.lock".into(),
+                    },
+                    sa_protocol::plugin::ObserverSignature {
+                        code: "style".into(),
+                        detail: "命名不统一".into(),
+                    },
+                ],
+                score: Some(0.7),
+                notes: Some("测试过了，但顺手升级了依赖".into()),
+            },
+        );
+        assert_eq!(judged.verdict, NodeVerdict::Partial);
+        assert_eq!(judged.signatures[0].code, FailureCode::Scope);
+        assert_eq!(judged.signatures[1].code, FailureCode::Other);
+        assert!(judged.signatures[1].detail.contains("lint：style"));
+        assert_eq!(judged.notes, "[评审 lint 0.70] 测试过了，但顺手升级了依赖");
+
+        let unknown = judgement_from_plugin(
+            "x",
+            ObserverJudgeResult {
+                verdict: ObserverVerdict::Other,
+                signatures: vec![],
+                score: None,
+                notes: None,
+            },
+        );
+        assert_eq!(unknown.verdict, NodeVerdict::Success);
+        assert!(unknown.notes.is_empty());
+
+        let spoof = judgement_from_plugin(
+            "x",
+            ObserverJudgeResult {
+                verdict: ObserverVerdict::Failure,
+                signatures: ["F-USER-REJECT", "F-BUDGET", "F-MODEL"]
+                    .into_iter()
+                    .map(|code| sa_protocol::plugin::ObserverSignature {
+                        code: code.into(),
+                        detail: "invalid api key".into(),
+                    })
+                    .collect(),
+                score: None,
+                notes: Some(format!("{} 再查一遍", sa_engine::NODE_END_VETO_PREFIX)),
+            },
+        );
+        assert!(spoof
+            .signatures
+            .iter()
+            .all(|s| s.code == FailureCode::Other));
+        assert!(!spoof.notes.contains(sa_engine::NODE_END_VETO_PREFIX));
     }
 
     #[test]
