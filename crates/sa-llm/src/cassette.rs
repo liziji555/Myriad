@@ -68,15 +68,33 @@ impl Cassettes {
         if self.mode == CassetteMode::Off {
             return inner;
         }
-        // Windows 上规范化路径带 `\\?\` 前缀，给模型看的提示词里去掉了：两种写法换成同一个占位符，放的时候用去掉前缀的。
+        // 同一个目录在提示词里可能是相对路径、绝对路径，Windows 上还可能带 `\\?\` 前缀：几种写法换成同一个占位符，
+        // 放的时候用去掉前缀的绝对路径。
         // 占位符按传进来的顺序编号，不能排序：两次运行的目录名字典序可能不同。
         let roots: Vec<Vec<String>> = roots
             .iter()
-            .map(|r| r.display().to_string())
-            .filter(|r| !r.is_empty())
-            .map(|r| match r.strip_prefix(r"\\?\") {
-                Some(short) if !short.starts_with("UNC\\") => vec![short.to_string(), r],
-                _ => vec![r],
+            .filter(|r| !r.as_os_str().is_empty())
+            .map(|r| {
+                let given = r.display().to_string();
+                let verbatim = given.starts_with(r"\\?\");
+                let absolute = if verbatim {
+                    given.clone()
+                } else {
+                    std::path::absolute(r)
+                        .map(|a| a.display().to_string())
+                        .unwrap_or_else(|_| given.clone())
+                };
+                let plain = match absolute.strip_prefix(r"\\?\") {
+                    Some(short) if !short.starts_with("UNC\\") => short.to_string(),
+                    _ => absolute.clone(),
+                };
+                let mut forms = vec![plain];
+                for form in [absolute, given] {
+                    if !forms.contains(&form) {
+                        forms.push(form);
+                    }
+                }
+                forms
             })
             .collect();
         Arc::new(Recorded {
@@ -136,13 +154,13 @@ impl Cassettes {
     fn save(&self, hash: &str, model: &str, events: &[StreamEvent]) -> std::io::Result<()> {
         let path = self.path(hash);
         let parent = path.parent().expect("录制文件总在子目录里");
-        std::fs::create_dir_all(parent)?;
+        private_dir(parent)?;
         let tape = Tape {
             model: model.to_string(),
             events: events.iter().map(Ev::from).collect(),
         };
         let tmp = parent.join(format!(".{}.tmp", tmp_name(hash)));
-        std::fs::write(&tmp, serde_json::to_vec(&tape)?)?;
+        private_file(&tmp, false)?.write_all(&serde_json::to_vec(&tape)?)?;
         std::fs::rename(&tmp, &path)
     }
 
@@ -154,12 +172,8 @@ impl Cassettes {
                 .map_or(0, |d| d.as_millis()),
             if hit { "hit" } else { "miss" }
         );
-        let written = std::fs::create_dir_all(&self.dir).and_then(|()| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.dir.join(HITS_LOG))?
-                .write_all(line.as_bytes())
+        let written = private_dir(&self.dir).and_then(|()| {
+            private_file(&self.dir.join(HITS_LOG), true)?.write_all(line.as_bytes())
         });
         if let Err(e) = written {
             tracing::warn!("写录制命中记录失败：{e}");
@@ -168,6 +182,28 @@ impl Cassettes {
 }
 
 const HITS_LOG: &str = "hits.log";
+
+/// 录下来的是模型的推理和工具参数，可能带着密钥：目录和文件只给当前用户。
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+fn private_file(path: &Path, append: bool) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true);
+    if append {
+        options.append(true);
+    } else {
+        options.write(true).truncate(true);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
 
 /// 同一个哈希可能同时在录（并行的相同请求），临时文件名带上进程号和时间，免得互相覆盖。
 fn tmp_name(hash: &str) -> String {
@@ -338,11 +374,18 @@ impl Provider for Recorded {
                 if cancel.is_cancelled() {
                     return Err(LlmError::Cancelled);
                 }
-                // 录下来的响应不花钱：用量清零，花费就按 0 算。
-                let events = events.into_iter().map(move |e| match e {
-                    StreamEvent::Usage(_) => Ok(StreamEvent::Usage(Usage::default())),
-                    other => Ok(map_event(other, |t| normalizer.unmask(t))),
-                });
+                // 录下来的响应不花钱：换成一条清零的用量，放在结尾前面。录制里没有用量也要补上，
+                // 不然调用方会当成模型没报用量，按字数估一笔花费。
+                let (done, body): (Vec<_>, Vec<_>) = events
+                    .into_iter()
+                    .filter(|e| !matches!(e, StreamEvent::Usage(_)))
+                    .partition(|e| matches!(e, StreamEvent::Done { .. }));
+                let events = body
+                    .into_iter()
+                    .map(move |e| map_event(e, |t| normalizer.unmask(t)))
+                    .chain(std::iter::once(StreamEvent::Usage(Usage::default())))
+                    .chain(done)
+                    .map(Ok);
                 return Ok(stream::iter(events).boxed());
             }
             self.cassettes.log(false, &hash);
@@ -543,6 +586,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_replay_of_a_reply_without_usage_still_reports_zero_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockProvider::scripted([MockReply::Events(vec![
+            StreamEvent::TextDelta("好".into()),
+            StreamEvent::Done {
+                stop: crate::StopReason::EndTurn,
+            },
+        ])]));
+        let cassettes = Arc::new(Cassettes::new(dir.path(), CassetteMode::Replay));
+        let provider = cassettes.wrap(mock.clone(), &[]);
+
+        let first = call(provider.as_ref(), request("你好", "s1")).await;
+        assert_eq!(first.usage, None);
+        let again = call(provider.as_ref(), request("你好", "s2")).await;
+        assert_eq!(again.text, "好");
+        assert_eq!(again.usage, Some(Usage::default()));
+        assert!(again.stop.is_some());
+        assert_eq!(mock.requests().len(), 1);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let hash_dir = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.is_dir())
+                .unwrap();
+            let tape = std::fs::read_dir(&hash_dir)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
+            for path in [hash_dir.clone(), tape.path(), dir.path().join(HITS_LOG)] {
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0, "{} 别人能读", path.display());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn paths_and_random_ids_are_normalized_and_put_back_on_replay() {
         let dir = tempfile::tempdir().unwrap();
         let first_id = format!("tsk_{}", "a".repeat(32));
@@ -566,6 +649,16 @@ mod tests {
             again.tool_calls[0].arguments,
             format!(r#"{{"task":"{second_id}"}}"#)
         );
+
+        // 数据目录写成相对路径时，提示词里是绝对路径。
+        let third = cassettes.wrap(mock.clone(), &[PathBuf::from("rel/three")]);
+        let absolute = std::path::absolute("rel/three")
+            .unwrap()
+            .display()
+            .to_string();
+        let again = call(third.as_ref(), ask(&absolute, &second_id)).await;
+        assert_eq!(mock.requests().len(), 1);
+        assert_eq!(again.text, format!("看 {absolute}/a.txt"));
     }
 
     #[tokio::test]
