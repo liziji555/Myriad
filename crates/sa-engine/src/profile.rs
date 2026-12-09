@@ -99,9 +99,10 @@ pub(crate) fn estimate_step(
     conn: &Connection,
     bot_id: &BotId,
     bot: Option<&Bot>,
+    tier: ModelTier,
     step: &PlanStep,
 ) -> sa_store::Result<StepEstimate> {
-    let key = key_for(bot_id, bot, TASK_RUN_TIER, Some(step));
+    let key = key_for(bot_id, bot, tier, Some(step));
     if let Some(entry) = profile::get(conn, &key)?.filter(|e| e.n >= MIN_SAMPLES) {
         let totals = Totals {
             n: entry.n,
@@ -146,7 +147,13 @@ pub(crate) fn estimate_plan(
     let owner = owner.unwrap_or_else(|| BotId::from(String::new()));
     let mut estimates = Vec::with_capacity(remaining.len());
     for step in &remaining {
-        estimates.push(estimate_step(conn, &owner, bot.as_ref(), step)?);
+        estimates.push(estimate_step(
+            conn,
+            &owner,
+            bot.as_ref(),
+            TASK_RUN_TIER,
+            step,
+        )?);
     }
     let by_id: HashMap<&str, (&PlanStep, &StepEstimate)> = remaining
         .iter()
@@ -270,11 +277,16 @@ impl Engine {
         })?)
     }
 
-    /// 把 `step` 交给 `bot` 做的预估，路由给候选打分用。
-    pub fn estimate_step(&self, bot: &Bot, step: &PlanStep) -> Result<StepEstimate> {
+    /// 把 `step` 交给 `bot` 用 `tier` 档位做的预估，路由给候选打分用。
+    pub fn estimate_step(
+        &self,
+        bot: &Bot,
+        tier: ModelTier,
+        step: &PlanStep,
+    ) -> Result<StepEstimate> {
         Ok(self
             .store
-            .read(|conn| estimate_step(conn, &bot.id, Some(bot), step))?)
+            .read(|conn| estimate_step(conn, &bot.id, Some(bot), tier, step))?)
     }
 }
 
@@ -451,7 +463,9 @@ mod tests {
         assert_eq!(profile.entries[0].model, "cheap");
 
         // 默认按强档位跑，便宜档位的成绩不算这一格的。
-        let estimate = engine.estimate_step(&bot, &step("s1", &[])).unwrap();
+        let estimate = engine
+            .estimate_step(&bot, TASK_RUN_TIER, &step("s1", &[]))
+            .unwrap();
         assert_eq!(estimate.basis, EstimateBasis::Form);
     }
 

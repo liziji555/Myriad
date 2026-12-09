@@ -1148,7 +1148,8 @@ pub(crate) fn rank_by_profile(
     let mut scored: Vec<(f64, Bot, Value)> = room_bots
         .iter()
         .map(|bot| {
-            let Ok(e) = engine.estimate_step(bot, step) else {
+            // 换 Bot 重试时按它自己配置的档位跑，所以按这个档位的画像打分。
+            let Ok(e) = engine.estimate_step(bot, bot.tier, step) else {
                 return (0.0, bot.clone(), json!({ "bot": bot.id }));
             };
             let score = e.success - COST_WEIGHT * e.cost;
@@ -1597,7 +1598,7 @@ mod tests {
                         step_id: Some("s1".into()),
                         bot_id: bot.id.clone(),
                         version_id: String::new(),
-                        model_tier: None,
+                        model_tier: Some(bot.tier),
                         retry_of: None,
                         state: NodeState::Running,
                     })
