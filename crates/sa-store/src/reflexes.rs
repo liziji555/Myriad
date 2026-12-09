@@ -3,12 +3,13 @@
 use crate::{Result, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use sa_protocol::{
-    BotId, Millis, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexOp, RoomId,
+    BotId, Millis, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexMode, ReflexOp,
+    RoomId,
 };
 use std::collections::HashMap;
 
 const COLUMNS: &str = "id, name, kind, bot_id, room_id, event, tool, pattern, op, inputs_json, \
-                       inhibitors_json, message, lifespan, enabled, created_at, updated_at, judge";
+                       inhibitors_json, message, lifespan, enabled, created_at, updated_at, judge, mode";
 
 /// 永久保持的规则的状态放在这个范围里，所有会话共用。
 pub const PERMANENT_SCOPE: &str = "*";
@@ -26,7 +27,7 @@ pub fn insert(conn: &Connection, reflex: &Reflex) -> Result<()> {
     conn.execute(
         &format!(
             "INSERT INTO reflexes ({COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
         ),
         params![
             reflex.id.as_str(),
@@ -46,6 +47,7 @@ pub fn insert(conn: &Connection, reflex: &Reflex) -> Result<()> {
             reflex.created_at,
             reflex.updated_at,
             reflex.judge,
+            reflex.mode.as_str(),
         ],
     )?;
     Ok(())
@@ -56,7 +58,7 @@ pub fn update(conn: &Connection, reflex: &Reflex) -> Result<bool> {
     let changed = conn.execute(
         "UPDATE reflexes SET name = ?2, kind = ?3, bot_id = ?4, room_id = ?5, event = ?6, tool = ?7,
                 pattern = ?8, op = ?9, inputs_json = ?10, inhibitors_json = ?11, message = ?12,
-                lifespan = ?13, enabled = ?14, updated_at = ?15, judge = ?16
+                lifespan = ?13, enabled = ?14, updated_at = ?15, judge = ?16, mode = ?17
          WHERE id = ?1",
         params![
             reflex.id.as_str(),
@@ -75,6 +77,7 @@ pub fn update(conn: &Connection, reflex: &Reflex) -> Result<bool> {
             reflex.enabled,
             reflex.updated_at,
             reflex.judge,
+            reflex.mode.as_str(),
         ],
     )?;
     Ok(changed > 0)
@@ -266,6 +269,18 @@ pub fn hit_counts(conn: &Connection) -> Result<HashMap<(ReflexId, String), u32>>
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// 一条规则从 `since` 起各种结果各几次。
+pub fn hits_since(conn: &Connection, id: &ReflexId, since: Millis) -> Result<HashMap<String, u32>> {
+    let mut stmt = conn.prepare(
+        "SELECT outcome, COUNT(*) FROM reflex_hits
+         WHERE reflex_id = ?1 AND created_at >= ?2 GROUP BY outcome",
+    )?;
+    let rows = stmt.query_map(params![id.as_str(), since], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn ids_json(ids: &[ReflexId]) -> String {
     serde_json::to_string(ids).expect("ID 列表总能序列化")
 }
@@ -276,6 +291,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Reflex>> {
     let event: Option<String> = row.get(5)?;
     let op: String = row.get(8)?;
     let lifespan: String = row.get(12)?;
+    let mode: String = row.get(17)?;
     let corrupt = |what: &str| {
         Ok(Err(StoreError::Corrupt(format!(
             "反射规则 {id} 的{what}未知"
@@ -292,6 +308,9 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Reflex>> {
     let (Some(op), Some(lifespan)) = (ReflexOp::parse(&op), ReflexLifespan::parse(&lifespan))
     else {
         return corrupt("组合方式或保持时长");
+    };
+    let Some(mode) = ReflexMode::parse(&mode) else {
+        return corrupt("拦截方式");
     };
     let ids = |i| -> rusqlite::Result<Result<Vec<ReflexId>>> {
         let text: String = row.get(i)?;
@@ -322,6 +341,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Reflex>> {
         message: row.get(11)?,
         lifespan,
         enabled: row.get(13)?,
+        mode,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
     }))
@@ -349,6 +369,7 @@ mod tests {
             message: "先解决冲突".into(),
             lifespan,
             enabled: true,
+            mode: ReflexMode::Observe,
             created_at: 1,
             updated_at: 2,
         }

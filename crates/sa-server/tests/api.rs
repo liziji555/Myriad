@@ -1916,7 +1916,7 @@ async fn reflexes_guard_tools_and_remind_on_results() {
         .clone()
         .oneshot(post(
             "/api/reflexes",
-            r#"{"name":"别删","kind":"guard","tool":"shell","pattern":"rm -rf","message":"不许删"}"#,
+            r#"{"name":"别删","kind":"guard","mode":"enforce","tool":"shell","pattern":"rm -rf","message":"不许删"}"#,
         ))
         .await
         .unwrap();

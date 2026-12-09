@@ -24,7 +24,7 @@ impl ModelRouter for Models {
     }
 }
 
-const GUARD: &str = r#"{"action":"create","name":"读前先想","kind":"guard","tool":"read","message":"读文件前先想清楚要找什么"}"#;
+const GUARD: &str = r#"{"action":"create","name":"读前先想","kind":"guard","tool":"read","mode":"enforce","message":"读文件前先想清楚要找什么"}"#;
 
 #[tokio::test]
 async fn a_bot_builds_a_guard_only_after_seeing_what_it_would_have_blocked() {
@@ -130,6 +130,104 @@ async fn a_bot_builds_a_guard_only_after_seeing_what_it_would_have_blocked() {
         .all(|e| e.actor == AuditActor::Bot && e.actor_name == bot.name));
 }
 
+fn settings(data: &std::path::Path, workspace: &std::path::Path) -> Settings {
+    Settings {
+        sessions_dir: data.join("sessions"),
+        fence: Fence::new(workspace, &[data.to_path_buf()]).unwrap(),
+        prompt: None,
+        max_steps: 10,
+        max_parallel_bots: 3,
+        max_parallel_harness: sa_orchestrator::DEFAULT_MAX_PARALLEL_HARNESS,
+        allow_private_network: false,
+        approval_timeout: Duration::from_secs(600),
+        work_dir: data.join("work"),
+        github: None,
+        budget: Default::default(),
+        watchdog: Default::default(),
+        routines: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn a_new_guard_watches_before_it_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, workspace) = (dir.path().join("data"), dir.path().join("ws"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("说明.md"), "项目代号海豚").unwrap();
+    let engine = Arc::new(Engine::new(Store::open(&data.join("state.db")).unwrap()).unwrap());
+    engine.ensure_defaults().unwrap();
+    let room = engine.list_rooms().unwrap().pop().unwrap().id;
+    let watching = GUARD.replace(r#""mode":"enforce","#, "");
+    let read = r#"{"path":"说明.md"}"#;
+    let mock = Arc::new(MockProvider::scripted(vec![
+        MockReply::tool_calls("", &[("c1", "reflex", &watching)]),
+        MockReply::tool_calls("", &[("c2", "read", read)]),
+        MockReply::tool_calls("", &[("c3", "read", read)]),
+        MockReply::tool_calls("", &[("c4", "read", read)]),
+        MockReply::tool_calls("", &[("c5", "read", read)]),
+        MockReply::text("好了。"),
+    ]));
+    let orchestrator = Orchestrator::new(
+        engine.clone(),
+        Arc::new(Models(mock.clone())),
+        settings(&data, &workspace),
+    );
+    orchestrator
+        .post_message(&room, "给自己定条规矩，再读说明".into())
+        .await
+        .unwrap();
+    for _ in 0..400 {
+        let page = engine.list_messages(&room, None, 100).unwrap();
+        if page
+            .messages
+            .last()
+            .is_some_and(|m| m.state == MessageState::Complete && m.content == "好了。")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let requests = mock.requests();
+    let result = |id: &str| {
+        requests
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some(id))
+            .map(|m| m.content.clone())
+            .unwrap_or_else(|| panic!("没有 {id} 的结果"))
+    };
+    assert!(result("c1").contains("建好了规则「读前先想」"));
+    // 观察期：照常读到，只提醒本来会拦。
+    for id in ["c2", "c3", "c4"] {
+        let seen = result(id);
+        assert!(
+            seen.contains("项目代号海豚") && seen.contains("观察中，这次没拦"),
+            "{seen}"
+        );
+    }
+    let blocked = result("c5");
+    assert!(
+        blocked.contains("读文件前先想清楚要找什么")
+            && blocked.contains("观察期满")
+            && !blocked.contains("项目代号海豚"),
+        "{blocked}"
+    );
+    let promoted = engine
+        .list_audit(
+            &AuditFilter {
+                action: Some("reflex.promoted".into()),
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap();
+    assert_eq!(promoted.entries.len(), 1);
+}
+
 /// 主 Bot 和判断模型各用各的假模型：便宜档给判断模型。
 struct Split {
     main: Arc<MockProvider>,
@@ -176,6 +274,7 @@ async fn the_judge_only_sees_regex_hits_and_its_failure_falls_back_to_the_regex(
             message: Some("部署前先跑测试".into()),
             lifespan: Some(ReflexLifespan::Turn),
             enabled: None,
+            mode: None,
         })
         .unwrap();
     let main = Arc::new(MockProvider::scripted(

@@ -83,6 +83,7 @@ export type { ReflexEvent } from "./generated/ReflexEvent";
 export type { ReflexId } from "./generated/ReflexId";
 export type { ReflexKind } from "./generated/ReflexKind";
 export type { ReflexLifespan } from "./generated/ReflexLifespan";
+export type { ReflexMode } from "./generated/ReflexMode";
 export type { ReflexOp } from "./generated/ReflexOp";
 export type { Report } from "./generated/Report";
 export type { ReportStatus } from "./generated/ReportStatus";
