@@ -83,7 +83,7 @@ async fn run(shared: &Arc<Shared>, task: &Task, feedback: Option<String>) {
                 (request, feedback.clone())
             })
             .collect();
-        kept += save_rules(shared, task, requests).await;
+        kept += save_rules(shared, requests).await;
     }
     let distilled = distill(shared, task).await;
     if kept + distilled == 0 {
@@ -129,24 +129,19 @@ async fn keep_user_rules(shared: &Arc<Shared>, task: &Task) -> usize {
             requests.push((request, message.content.clone()));
         }
     }
-    save_rules(shared, task, requests).await
+    save_rules(shared, requests).await
 }
 
 /// 你定的规矩按任务所在的项目存：整段话里没说「所有项目」「全局」的，只在这个项目里算数。
 /// 每条带上它出自的整段话，和对话里「记住」的建议按同一段话定范围。
-async fn save_rules(
-    shared: &Arc<Shared>,
-    task: &Task,
-    requests: Vec<(SaveExperienceRequest, String)>,
-) -> usize {
+/// 任务总是在服务自己的工作目录里开独立目录干活（不用共享目录），所以项目就是这个工作目录。
+async fn save_rules(shared: &Arc<Shared>, requests: Vec<(SaveExperienceRequest, String)>) -> usize {
     if requests.is_empty() {
         return 0;
     }
-    let (engine, room) = (shared.engine.clone(), task.room_id.clone());
-    let root = shared.settings.fence.root_display();
+    let engine = shared.engine.clone();
+    let project = crate::project_scope(&shared.settings.fence.root_display(), None);
     db(move || {
-        let share = engine.get_room(&room)?.share;
-        let project = crate::project_scope(&root, share.as_deref());
         let mut saved = 0;
         for (request, said) in requests {
             let scope = match sa_engine::rule_scope(&said, Some(&project)) {
