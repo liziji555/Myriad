@@ -856,16 +856,23 @@ pub(crate) async fn handle_failed_task_node(
             .map(|b| b.id.clone())
             .unwrap_or_else(|| node.bot_id.clone());
 
-        let experiences = node
-            .signatures
-            .first()
-            .and_then(|sig| {
-                engine
-                    .experiences_for_failure(sig.code, &sig.detail_hash, FAILURE_EXPERIENCE_LIMIT)
-                    .map_err(|error| tracing::warn!(task = %tid, "查经验失败：{error}"))
-                    .ok()
-            })
-            .unwrap_or_default();
+        // 每个失败签名都查；精确签名命中的排在同代码的前面。
+        let mut experiences: Vec<Experience> = vec![];
+        for sig in &node.signatures {
+            match engine.experiences_for_failure(sig.code, &sig.detail_hash, FAILURE_EXPERIENCE_LIMIT)
+            {
+                Ok(found) => {
+                    for e in found {
+                        if !experiences.iter().any(|x| x.id == e.id) {
+                            experiences.push(e);
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(task = %tid, "查经验失败：{error}"),
+            }
+        }
+        experiences.sort_by_key(|e| e.detail_hash.is_none());
+        experiences.truncate(FAILURE_EXPERIENCE_LIMIT as usize);
         let lessons: Vec<String> = experiences
             .iter()
             .map(|e| format!("经验库（成绩 {:.2}）：{}", e.score, e.body))
