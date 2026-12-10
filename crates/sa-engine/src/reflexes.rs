@@ -772,7 +772,7 @@ struct Eval {
     /// 判断模型这次否了的传感器。
     vetoed: HashSet<ReflexId>,
     /// 用的是切换前的旧规则、和现在库里那条已经不一样的规则：只给这个节点判断，
-    /// 不写共享的永久状态，也不记命中，免得算到新规则头上。
+    /// 不写状态，也不记命中，免得算到新规则头上。
     stale: HashSet<ReflexId>,
 }
 
@@ -1055,7 +1055,8 @@ impl Eval {
 
     fn save(&self, tx: &Transaction<'_>) -> Result<()> {
         for key in &self.dirty {
-            if key.0 == PERMANENT_SCOPE && self.stale.contains(&key.1) {
+            // 旧规则的状态不落库：会话状态会被同会话的下一个节点拿去配新规则，删掉的规则还会撞外键。
+            if self.stale.contains(&key.1) {
                 continue;
             }
             let state = self.states[key];
