@@ -252,12 +252,15 @@ pub fn text_similarity(a: &str, b: &str) -> f64 {
     shared / (a.len() as f64 + b.len() as f64 - shared)
 }
 
+const SENTENCE_MARKS: &str = "，。、！？；：,.!?;:…\"'“”‘’「」『』（）()";
+
 fn body_key(kind: ExperienceKind, body: &str) -> String {
     match kind {
         ExperienceKind::Skill => body.trim().to_string(),
+        // 只去掉空白和断句标点；`+`、`#` 这类符号是内容（`C` 和 `C++` 是两回事）。
         ExperienceKind::Strategy | ExperienceKind::Antibody => body
             .chars()
-            .filter(|c| c.is_alphanumeric())
+            .filter(|c| !c.is_whitespace() && !SENTENCE_MARKS.contains(*c))
             .flat_map(char::to_lowercase)
             .collect(),
     }
@@ -523,6 +526,17 @@ mod tests {
             engine.get_experience(&first.id).unwrap().state,
             ExperienceState::Candidate
         );
+    }
+
+    #[test]
+    fn rules_you_set_are_deduplicated_word_for_word() {
+        let engine = engine();
+        let c = engine.save_experience(strategy("以后都用 C 写")).unwrap();
+        let cpp = engine.save_experience(strategy("以后都用 C++ 写")).unwrap();
+        assert_ne!(c.id, cpp.id);
+        assert_eq!(cpp.body, "以后都用 C++ 写");
+        let again = engine.save_experience(strategy("以后都用 C 写")).unwrap();
+        assert_eq!(again.id, c.id);
     }
 
     #[test]

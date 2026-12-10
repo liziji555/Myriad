@@ -148,8 +148,8 @@ fn user_rules(text: &str) -> Vec<String> {
             current.push(c);
         }
         // 英文标点后面紧跟着字的（`!important`、`a?b`）不算句子结束。
-        let ascii_end = matches!(c, '!' | '?' | ';')
-            && chars.peek().is_none_or(|next| next.is_whitespace());
+        let ascii_end =
+            matches!(c, '!' | '?' | ';') && chars.peek().is_none_or(|next| next.is_whitespace());
         if ascii_end || matches!(c, '\n' | '。' | '！' | '？' | '；') {
             sentences.push(std::mem::take(&mut current));
         }
