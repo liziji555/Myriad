@@ -7,8 +7,8 @@ use sa_engine::Engine;
 use sa_llm::{MockProvider, MockReply};
 use sa_orchestrator::{Budget, ModelRouter, Orchestrator, ResolvedModel, Settings};
 use sa_protocol::{
-    CreateTaskRequest, MasterActionKind, MessageKind, ModelTier, NodeState, NodeVerdict,
-    PermissionMode, TaskState, UpdateRoomRequest,
+    CreateTaskRequest, ExperienceKind, FailureCode, MasterActionKind, MessageKind, ModelTier,
+    NodeState, NodeVerdict, PermissionMode, SaveExperienceRequest, TaskState, UpdateRoomRequest,
 };
 use sa_store::Store;
 use sa_tools::Fence;
@@ -496,6 +496,128 @@ async fn draft_question_answer_delivers_question_options_and_reply_to_assigned_b
     assert!(
         combined.contains("选项 2"),
         "执行 Bot 首轮应看到用户的回答，实际：{combined}"
+    );
+
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_step_retries_with_the_experience_for_its_signature_and_scores_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = json!({
+        "reason": "单步，验收看文件内容",
+        "steps": [
+            {
+                "id": "s1",
+                "goal": "让验收通过",
+                "role": "开发",
+                "needs": [],
+                "effect": "write",
+                "touches": ["attempt.txt"],
+                "check": "sh -c 'grep -q fixed attempt.txt || { echo \"test result: FAILED\"; exit 1; }'",
+                "fallback": "改用反向排查法重新检查输入",
+                "status": "running"
+            }
+        ]
+    })
+    .to_string();
+    let write_bad = json!({ "path": "attempt.txt", "content": "try 1\n" }).to_string();
+    let write_fixed = json!({ "path": "attempt.txt", "content": "fixed\n" }).to_string();
+    let report_done = json!({ "status": "done", "summary": "已修好" }).to_string();
+    let replies = vec![
+        MockReply::tool_calls("", &[("a1_p", "plan_update", &plan)]),
+        MockReply::tool_calls("", &[("a1_w", "write", &write_bad)]),
+        MockReply::tool_calls("", &[("a1_r", "report", &report_done)]),
+        MockReply::text("首次尝试结束。"),
+        MockReply::tool_calls("", &[("a2_w", "write", &write_fixed)]),
+        MockReply::tool_calls("", &[("a2_r", "report", &report_done)]),
+        MockReply::text("按经验重试结束。"),
+    ];
+    let (engine, orch, mock) = boot_with_budget(dir.path(), replies, Budget::default());
+    let room = engine.list_rooms().unwrap().remove(0);
+    engine
+        .edit_room(
+            &room.id,
+            &UpdateRoomRequest {
+                permission: Some(PermissionMode::Full),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let master_bot = engine.list_bots().unwrap().remove(0);
+    let lesson = "测试失败时先把 attempt.txt 写成 fixed 再跑验收";
+    let exp = engine
+        .save_experience(SaveExperienceRequest {
+            kind: ExperienceKind::Strategy,
+            body: lesson.into(),
+            origin: None,
+            state: None,
+            code: Some(FailureCode::Test),
+            detail_hash: None,
+            source_task: None,
+            evidence: None,
+        })
+        .unwrap();
+
+    let task = orch
+        .create_task(
+            &room.id,
+            CreateTaskRequest {
+                title: "按经验重试".into(),
+                scope: "第一次失败后按经验库里的做法重试".into(),
+                acceptance: Some("验收命令返回 0".into()),
+                owner_bot_id: Some(master_bot.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut scored = None;
+    for _ in 0..400 {
+        let current = engine.get_experience(&exp.id).unwrap();
+        if current.uses > 0 {
+            scored = Some(current);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let scored = scored.unwrap_or_else(|| {
+        panic!(
+            "按经验重试的节点跑完后，经验要记一次成绩：{:#?} {:#?} {:?}",
+            engine.list_task_nodes(&task.id).unwrap(),
+            engine.list_master_decisions(&task.id).unwrap(),
+            engine.get_task(&task.id).unwrap().state
+        )
+    });
+    assert_eq!((scored.uses, scored.wins), (1, 1));
+
+    let nodes = engine.list_task_nodes(&task.id).unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].verdict, Some(NodeVerdict::Failure));
+    assert_eq!(nodes[0].signatures[0].code, FailureCode::Test);
+    assert_eq!(nodes[1].verdict, Some(NodeVerdict::Success));
+    assert_eq!(nodes[1].retry_of.as_ref(), Some(&nodes[0].id));
+
+    let retry = engine
+        .list_master_decisions(&task.id)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.action == MasterActionKind::Retry)
+        .expect("应该有一次重试");
+    assert!(
+        retry.approach_note.contains(lesson),
+        "{}",
+        retry.approach_note
+    );
+    assert_eq!(
+        sa_orchestrator::master::experience_in_key(&retry.approach_key),
+        Some(exp.id.clone())
+    );
+    assert!(
+        mock.requests()
+            .iter()
+            .any(|r| format!("{r:?}").contains(&format!("按经验换做法：{lesson}"))),
+        "重试输入里要写明按哪条经验换的做法"
     );
 
     orch.shutdown().await;

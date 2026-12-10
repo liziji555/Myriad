@@ -1829,6 +1829,12 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             && !matches!(outcome.state, RunState::Cancelled | RunState::Interrupted)
     });
 
+    let scored_node = node_finish
+        .as_ref()
+        .filter(|_| {
+            !stopped && !matches!(outcome.state, RunState::Cancelled | RunState::Interrupted)
+        })
+        .map(|(nid, _)| nid.clone());
     let (engine, run_id) = (shared.engine.clone(), run.id.clone());
     let currency = if shared.settings.budget.currency.trim().is_empty() {
         sa_engine::DEFAULT_CURRENCY.to_string()
@@ -1858,6 +1864,9 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     Some(fence.root()),
                 )
                 .await;
+            }
+            if let Some(nid) = scored_node {
+                crate::master::score_experience(shared, nid).await;
             }
             if let Some(nid) = failed_node_for_master {
                 let engine = shared.engine.clone();
