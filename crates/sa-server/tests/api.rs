@@ -2233,6 +2233,83 @@ async fn the_self_profile_starts_empty() {
     assert_eq!(profile["calibration"], serde_json::json!([]));
 }
 
+#[tokio::test]
+async fn a_rule_said_in_chat_is_suggested_saved_and_undone_over_http() {
+    let (app, engine) = app();
+    let call = |request| app.clone().oneshot(request);
+    let room = engine.list_rooms().unwrap().pop().unwrap();
+
+    let sent = call(post(
+        &format!("/api/rooms/{}/messages", room.id),
+        r#"{"content":"以后都用 pnpm 装依赖"}"#,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(sent.status(), StatusCode::CREATED);
+    let sent: Message = json(sent).await;
+    settled(&app, &room, 2).await;
+
+    let mut suggestion = None;
+    for _ in 0..100 {
+        suggestion = engine
+            .events_after(0, 10_000)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == EventKind::ExperienceSuggested);
+        if suggestion.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let suggestion = suggestion.expect("没有发出规矩建议");
+    assert_eq!(suggestion.room_id.as_ref(), Some(&room.id));
+    assert_eq!(suggestion.payload["message_id"], sent.id.as_str());
+    assert_eq!(suggestion.payload["body"], "以后都用 pnpm 装依赖");
+    let scope = suggestion.payload["scope"].as_str().unwrap().to_string();
+    assert!(scope.starts_with("dir:"), "{scope}");
+    // 没点「记住」之前什么都不存。
+    assert_eq!(engine.user_rules_block(Some(&scope)).unwrap(), "");
+
+    let saved = call(post(
+        "/api/experiences/quick-save",
+        &serde_json::json!({
+            "body": suggestion.payload["body"],
+            "scope": scope,
+            "message_id": sent.id,
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(saved.status(), StatusCode::CREATED);
+    let saved: serde_json::Value = json(saved).await;
+    assert_eq!(
+        (saved["origin"].as_str(), saved["state"].as_str()),
+        (Some("user"), Some("active"))
+    );
+    assert!(engine
+        .user_rules_block(Some(&scope))
+        .unwrap()
+        .contains("以后都用 pnpm 装依赖"));
+    assert_eq!(engine.user_rules_block(Some("dir:/别的项目")).unwrap(), "");
+
+    let id = saved["id"].as_str().unwrap();
+    let undone = call(delete(&format!("/api/experiences/{id}")))
+        .await
+        .unwrap();
+    assert_eq!(undone.status(), StatusCode::NO_CONTENT);
+    assert_eq!(engine.user_rules_block(Some(&scope)).unwrap(), "");
+    let again = call(delete(&format!("/api/experiences/{id}")))
+        .await
+        .unwrap();
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
+
+    let empty = call(post("/api/experiences/quick-save", r#"{"body":"  "}"#))
+        .await
+        .unwrap();
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+}
+
 #[cfg(feature = "evolution")]
 #[tokio::test]
 async fn experiences_and_knowledge_pages_round_trip_over_http() {

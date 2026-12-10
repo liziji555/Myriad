@@ -1,10 +1,11 @@
 //! P5-1 经验库（03 自进化 第 3 节）：策略、技能、抗体和知识页的存取与检索。
 //! 你写的经验直接生效，别的来源先当候选；同一条经验再提一次只并证据，不重复存。
 
-use crate::{now_ms, Engine, EngineError, Result};
+use crate::{now_ms, Audit, Engine, EngineError, Result};
 use sa_protocol::{
-    Experience, ExperienceId, ExperienceKind, ExperienceOrigin, ExperienceState, FailureCode,
-    KnowledgeId, KnowledgePage, SaveExperienceRequest, SaveKnowledgeRequest,
+    EventKind, Experience, ExperienceId, ExperienceKind, ExperienceOrigin, ExperienceState,
+    ExperienceSuggestion, FailureCode, KnowledgeId, KnowledgePage, Message, MessageState,
+    QuickSaveExperienceRequest, SaveExperienceRequest, SaveKnowledgeRequest, Sender,
 };
 use sa_store::experiences as store;
 
@@ -24,10 +25,69 @@ const MAX_LIMIT: u32 = 200;
 pub const DUPLICATE_SIMILARITY: f64 = 0.9;
 /// 找重复时最多和同一签名下最近这么多条比。
 const DUPLICATE_SCAN: u32 = 200;
+/// 对话里提炼出的规矩草稿最多这么多字。
+pub const MAX_SUGGESTION_CHARS: usize = 120;
+const MAX_SCOPE_CHARS: usize = 500;
+/// 系统提示词里最多放这么多条你定的规矩。
+const MAX_PROMPT_RULES: u32 = 30;
+/// 看前面几条消息，判断这句话是不是紧跟在一次被停下的回复后面。
+const INTERRUPT_LOOKBACK: u32 = 5;
+
+/// 一看就是在定规矩的说法。
+const RULE_MARKERS: &[&str] = &[
+    "以后都",
+    "以后一律",
+    "以后别",
+    "以后不要",
+    "以后记得",
+    "以后请",
+    "不要再",
+    "别再",
+    "记住",
+    "永远不要",
+    "永远别",
+    "下次别",
+    "下次不要",
+    "下次记得",
+    "每次都要",
+    "一律",
+    "从现在起",
+    "always use",
+    "always ",
+    "never do",
+    "never ",
+    "from now on",
+    "remember to",
+    "don't ever",
+];
+/// 紧跟在被停下的回复后面时，这些纠正的说法也算。
+const CORRECTION_MARKERS: &[&str] = &[
+    "不要", "别", "不对", "应该", "改用", "换成", "don't", "do not", "instead", "should",
+];
+/// 说了这些就是对所有项目都算数。
+const GLOBAL_MARKERS: &[&str] = &[
+    "所有项目",
+    "每个项目",
+    "任何项目",
+    "全局",
+    "all projects",
+    "every project",
+    "globally",
+];
 
 impl Engine {
     /// 写一条经验；同种类里内容相同的已经有了，就把新证据并进去，返回原来那条。
     pub fn save_experience(&self, req: SaveExperienceRequest) -> Result<Experience> {
+        self.save_scoped_experience(req, None)
+    }
+
+    /// 和 [`Engine::save_experience`] 一样，另外限定只在 `scope` 这个项目里算数（空是全局）。
+    pub fn save_scoped_experience(
+        &self,
+        req: SaveExperienceRequest,
+        scope: Option<String>,
+    ) -> Result<Experience> {
+        let scope = clean_scope(scope)?;
         let body = req.body.trim().to_string();
         let max = match req.kind {
             ExperienceKind::Skill => MAX_SKILL_CHARS,
@@ -63,12 +123,7 @@ impl Engine {
             .filter(|h| !h.is_empty());
         // 同一句话针对不同的失败签名算两条，各自按签名查得到。
         // 按 JSON 数组拼：哈希或脚本里带分隔符也不会和别的条目撞上。
-        let key = serde_json::json!([
-            req.code.map(FailureCode::as_str).unwrap_or(""),
-            detail_hash.as_deref().unwrap_or(""),
-            content,
-        ])
-        .to_string();
+        let key = experience_key(req.code, detail_hash.as_deref(), &content, scope.as_deref());
         Ok(self.store.write(|tx| {
             let now = now_ms();
             let mut existing = store::find_by_key(tx, req.kind, &key)?;
@@ -86,7 +141,9 @@ impl Engine {
                 )?
                 .into_iter()
                 .find(|e| {
-                    text_similarity(&body_key(e.kind, &e.body), &content) >= DUPLICATE_SIMILARITY
+                    e.scope == scope
+                        && text_similarity(&body_key(e.kind, &e.body), &content)
+                            >= DUPLICATE_SIMILARITY
                 });
             }
             if let Some(existing) = existing {
@@ -121,10 +178,134 @@ impl Engine {
                 score: 0.5,
                 created_at: now,
                 updated_at: now,
+                scope,
             };
             store::insert(tx, &experience, &key)?;
             Ok(experience)
         })?)
+    }
+
+    /// 人刚在房间里说了一句话：像在定规矩，就发一条 `experience.suggested`，等人点「记住」。
+    /// 只用本地规则判断，不调模型；同样的规矩已经记住了就不再提。`project` 是这个房间的项目。
+    pub fn suggest_experience(
+        &self,
+        message: &Message,
+        project: Option<&str>,
+    ) -> Result<Option<ExperienceSuggestion>> {
+        // 只认自己在界面里说的话；Telegram、GitHub 进来的别人的话不算。
+        if !matches!(message.sender, Sender::User) || message.origin.is_some() {
+            return Ok(None);
+        }
+        let after_interrupt = self
+            .list_messages(&message.room_id, Some(message.seq), INTERRUPT_LOOKBACK)?
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.sender, Sender::Bot { .. }))
+            .is_some_and(|m| {
+                matches!(m.state, MessageState::Cancelled | MessageState::Interrupted)
+            });
+        let Some(body) = suggest_rule(&message.content, after_interrupt) else {
+            return Ok(None);
+        };
+        let lower = message.content.to_lowercase();
+        let scope = if GLOBAL_MARKERS.iter().any(|m| lower.contains(m)) {
+            None
+        } else {
+            clean_scope(project.map(str::to_string))?
+        };
+        let key = experience_key(
+            None,
+            None,
+            &body_key(ExperienceKind::Strategy, &body),
+            scope.as_deref(),
+        );
+        let known = self
+            .store
+            .read(|conn| store::find_by_key(conn, ExperienceKind::Strategy, &key))?
+            .is_some_and(|e| e.state == ExperienceState::Active);
+        if known {
+            return Ok(None);
+        }
+        let suggestion = ExperienceSuggestion {
+            room_id: message.room_id.clone(),
+            message_id: message.id.clone(),
+            body,
+            scope,
+        };
+        let payload = serde_json::to_value(&suggestion)
+            .map_err(|e| EngineError::Invalid(format!("规矩建议无法序列化：{e}")))?;
+        let seq = self.store.write(|tx| {
+            sa_store::events::append(
+                tx,
+                Some(&message.room_id),
+                EventKind::ExperienceSuggested,
+                &payload,
+                now_ms(),
+            )
+        })?;
+        self.publish(seq);
+        Ok(Some(suggestion))
+    }
+
+    /// 点了「记住」：按你说的存成一条马上生效的策略。
+    pub fn quick_save_experience(&self, req: QuickSaveExperienceRequest) -> Result<Experience> {
+        let evidence = req
+            .message_id
+            .map(|id| vec![format!("message:{id}")])
+            .unwrap_or_default();
+        let experience = self.save_scoped_experience(
+            SaveExperienceRequest {
+                kind: ExperienceKind::Strategy,
+                body: req.body,
+                origin: Some(ExperienceOrigin::User),
+                state: Some(ExperienceState::Active),
+                code: None,
+                detail_hash: None,
+                source_task: None,
+                evidence: Some(evidence),
+            },
+            req.scope,
+        )?;
+        self.audit(Audit::user(
+            "experience.saved",
+            format!("记住了一条规矩：{}", experience.body),
+        ));
+        Ok(experience)
+    }
+
+    /// 你在对话里定下的规矩（全局的加上 `project` 这个项目的），拼成接在系统提示词后面的一段；没有就是空的。
+    pub fn user_rules_block(&self, project: Option<&str>) -> Result<String> {
+        let rules = self
+            .store
+            .read(|conn| store::user_rules(conn, project, MAX_PROMPT_RULES))?;
+        if rules.is_empty() {
+            return Ok(String::new());
+        }
+        let mut block = String::from("用户定下的规矩（一定要遵守）：\n");
+        for rule in rules {
+            block.push_str(&format!("- {}\n", rule.body));
+        }
+        Ok(block)
+    }
+
+    /// 删掉一条经验，马上就搜不到、也不再用。
+    pub fn delete_experience(&self, id: &ExperienceId) -> Result<()> {
+        let removed = self.store.write(|tx| {
+            let found = store::get(tx, id)?;
+            if found.is_some() {
+                store::delete(tx, id)?;
+            }
+            Ok(found)
+        })?;
+        let Some(experience) = removed else {
+            return Err(EngineError::NotFound(format!("没有经验 {id}")));
+        };
+        self.audit(Audit::user(
+            "experience.deleted",
+            format!("删掉了一条经验：{}", experience.body),
+        ));
+        Ok(())
     }
 
     pub fn get_experience(&self, id: &ExperienceId) -> Result<Experience> {
@@ -248,6 +429,97 @@ pub fn text_similarity(a: &str, b: &str) -> f64 {
     }
     let shared = a.intersection(&b).count() as f64;
     shared / (a.len() as f64 + b.len() as f64 - shared)
+}
+
+/// 一句话像不像在定规矩：像就提炼成不超过 [`MAX_SUGGESTION_CHARS`] 字的草稿。纯本地规则，不调模型。
+/// `after_interrupt` 表示紧跟在一次被停下的回复后面，这时「不要」「应该」这类纠正也算。
+pub fn suggest_rule(text: &str, after_interrupt: bool) -> Option<String> {
+    let text = crate::redact_secrets(text.trim());
+    let hit = |sentence: &str, markers: &[&str]| {
+        let lower = sentence.to_lowercase();
+        markers.iter().any(|m| lower.contains(m))
+    };
+    // 「以后这个项目都用 pnpm」「下次改代码前记得跑测试」：时间词和要求词中间隔着几个字也算。
+    let rule_hit = |sentence: &str| {
+        hit(sentence, RULE_MARKERS)
+            || ["以后", "下次", "今后"].iter().any(|when| {
+                sentence.find(when).is_some_and(|at| {
+                    let rest = &sentence[at + when.len()..];
+                    ["都", "一律", "别", "不要", "记得", "必须", "务必"]
+                        .iter()
+                        .any(|must| rest.contains(must))
+                })
+            })
+    };
+    let sentences = text
+        .split(['。', '！', '!', '？', '?', '\n', '；', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut found = None;
+    for sentence in sentences {
+        if rule_hit(sentence) || (after_interrupt && hit(sentence, CORRECTION_MARKERS)) {
+            found = Some(sentence);
+            break;
+        }
+    }
+    let sentence = found?;
+    // 问句不是规矩（「你记住了吗？」）。
+    let end = text[text.find(sentence)? + sentence.len()..].chars().next();
+    if matches!(end, Some('？' | '?')) || sentence.ends_with('吗') {
+        return None;
+    }
+    let body = sentence
+        .trim_start_matches(|c: char| c.is_whitespace() || is_punctuation(c))
+        .trim_start_matches("请")
+        .trim_start_matches("记住")
+        .trim_start_matches(|c: char| c.is_whitespace() || is_punctuation(c))
+        .trim();
+    // 光说「记住」没有内容，或者全是标点。
+    if body.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+        return None;
+    }
+    let body = if body.chars().count() > MAX_SUGGESTION_CHARS {
+        let mut cut: String = body.chars().take(MAX_SUGGESTION_CHARS - 1).collect();
+        cut.push('…');
+        cut
+    } else {
+        body.to_string()
+    };
+    Some(body)
+}
+
+/// 找重复用的键：同一句话针对不同的失败签名、不同的项目算不同的条目。
+/// 按 JSON 数组拼：哈希或脚本里带分隔符也不会和别的条目撞上。全局的不带作用域，和以前存的键一样。
+fn experience_key(
+    code: Option<FailureCode>,
+    detail_hash: Option<&str>,
+    content: &str,
+    scope: Option<&str>,
+) -> String {
+    let mut key = vec![
+        code.map(FailureCode::as_str).unwrap_or(""),
+        detail_hash.unwrap_or(""),
+        content,
+    ];
+    if let Some(scope) = scope {
+        key.push(scope);
+    }
+    serde_json::json!(key).to_string()
+}
+
+fn clean_scope(scope: Option<String>) -> Result<Option<String>> {
+    let scope = scope
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if scope
+        .as_ref()
+        .is_some_and(|s| s.chars().count() > MAX_SCOPE_CHARS)
+    {
+        return Err(EngineError::Invalid(format!(
+            "作用域最多 {MAX_SCOPE_CHARS} 个字"
+        )));
+    }
+    Ok(scope)
 }
 
 const ASCII_SYMBOLS: &str = "+#*/\\<>=&|%$@~^_-";
@@ -661,5 +933,185 @@ mod tests {
             }),
             Err(EngineError::Invalid(_))
         ));
+    }
+
+    fn engine_with_room() -> (Engine, sa_protocol::RoomId) {
+        let engine = engine();
+        engine.ensure_defaults().unwrap();
+        let room = engine.list_rooms().unwrap().remove(0);
+        (engine, room.id)
+    }
+
+    fn suggestions(engine: &Engine) -> Vec<ExperienceSuggestion> {
+        engine
+            .events_after(0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == EventKind::ExperienceSuggested)
+            .map(|e| serde_json::from_value(e.payload).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn rule_like_sentences_become_short_drafts() {
+        assert_eq!(
+            suggest_rule("好的。以后这个项目都用 pnpm，别用 npm。", false).as_deref(),
+            Some("以后这个项目都用 pnpm，别用 npm")
+        );
+        assert_eq!(
+            suggest_rule("记住：别自动改 Cargo.lock", false).as_deref(),
+            Some("别自动改 Cargo.lock")
+        );
+        assert_eq!(
+            suggest_rule("From now on run cargo fmt before committing", false).as_deref(),
+            Some("From now on run cargo fmt before committing")
+        );
+        assert_eq!(
+            suggest_rule("Never do force pushes on main", false).as_deref(),
+            Some("Never do force pushes on main")
+        );
+        // 普通的话、问句、只有「记住」两个字都不算。
+        assert_eq!(suggest_rule("帮我看看这个测试为什么挂了", false), None);
+        assert_eq!(suggest_rule("你记住了吗？", false), None);
+        assert_eq!(suggest_rule("以后都这样吗", false), None);
+        assert_eq!(suggest_rule("记住！", false), None);
+        // 「不要」只在刚停下一次回复之后才算纠正。
+        assert_eq!(suggest_rule("不要改 README", false), None);
+        assert_eq!(
+            suggest_rule("不要改 README", true).as_deref(),
+            Some("不要改 README")
+        );
+    }
+
+    #[test]
+    fn drafts_are_clipped_and_redacted() {
+        let long = format!("以后都{}", "很".repeat(300));
+        let draft = suggest_rule(&long, false).unwrap();
+        assert_eq!(draft.chars().count(), MAX_SUGGESTION_CHARS);
+        assert!(draft.ends_with('…'));
+        let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
+        let draft = suggest_rule(&format!("以后都用这个 key：{secret}"), false).unwrap();
+        assert!(!draft.contains(secret), "{draft}");
+    }
+
+    #[test]
+    fn a_correction_suggests_a_rule_and_quick_save_makes_it_searchable() {
+        let (engine, room) = engine_with_room();
+        let plain = engine.post_user_message(&room, "帮我跑一下测试").unwrap();
+        assert_eq!(
+            engine.suggest_experience(&plain, Some("dir:/w")).unwrap(),
+            None
+        );
+
+        let said = engine
+            .post_user_message(&room, "以后都用 pnpm 装依赖")
+            .unwrap();
+        let suggestion = engine
+            .suggest_experience(&said, Some("dir:/w"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(suggestion.body, "以后都用 pnpm 装依赖");
+        assert_eq!(suggestion.scope.as_deref(), Some("dir:/w"));
+        assert_eq!(suggestion.message_id, said.id);
+        assert_eq!(suggestions(&engine), vec![suggestion.clone()]);
+        // 建议不会自己生效。
+        assert!(engine.search_experiences("pnpm", 10).unwrap().is_empty());
+
+        let saved = engine
+            .quick_save_experience(QuickSaveExperienceRequest {
+                body: suggestion.body.clone(),
+                scope: suggestion.scope.clone(),
+                message_id: Some(said.id.clone()),
+            })
+            .unwrap();
+        assert_eq!(saved.origin, ExperienceOrigin::User);
+        assert_eq!(saved.state, ExperienceState::Active);
+        assert_eq!(saved.scope.as_deref(), Some("dir:/w"));
+        assert_eq!(saved.evidence, vec![format!("message:{}", said.id)]);
+        assert_eq!(engine.get_experience(&saved.id).unwrap(), saved);
+        assert_eq!(
+            engine.search_experiences("pnpm", 10).unwrap(),
+            vec![saved.clone()]
+        );
+
+        // 已经记住的同一句不再提。
+        let again = engine
+            .post_user_message(&room, "以后都用 pnpm 装依赖")
+            .unwrap();
+        assert_eq!(
+            engine.suggest_experience(&again, Some("dir:/w")).unwrap(),
+            None
+        );
+
+        engine.delete_experience(&saved.id).unwrap();
+        assert!(engine.search_experiences("pnpm", 10).unwrap().is_empty());
+        assert!(matches!(
+            engine.get_experience(&saved.id),
+            Err(EngineError::NotFound(_))
+        ));
+        assert!(matches!(
+            engine.delete_experience(&saved.id),
+            Err(EngineError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn global_wording_drops_the_project_scope() {
+        let (engine, room) = engine_with_room();
+        let said = engine
+            .post_user_message(&room, "所有项目以后都别自动改 Cargo.lock")
+            .unwrap();
+        let suggestion = engine
+            .suggest_experience(&said, Some("dir:/w"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(suggestion.scope, None);
+    }
+
+    #[test]
+    fn a_correction_right_after_a_stopped_reply_counts() {
+        let (engine, room) = engine_with_room();
+        let bot = engine.list_rooms().unwrap()[0].host_bot_id.clone().unwrap();
+        engine.post_user_message(&room, "改一下 README").unwrap();
+        let reply = engine.begin_bot_message(&room, &bot, 0).unwrap();
+        engine
+            .finish_message(&reply.id, MessageState::Cancelled, None)
+            .unwrap();
+        let said = engine
+            .post_user_message(&room, "不要动 README 的标题")
+            .unwrap();
+        let suggestion = engine.suggest_experience(&said, None).unwrap().unwrap();
+        assert_eq!(suggestion.body, "不要动 README 的标题");
+        assert_eq!(suggestion.scope, None);
+
+        // 回复正常说完的话，「不要」就只是一句普通的话。
+        let reply = engine.begin_bot_message(&room, &bot, 0).unwrap();
+        engine
+            .finish_message(&reply.id, MessageState::Complete, None)
+            .unwrap();
+        let said = engine
+            .post_user_message(&room, "不要动 README 的标题")
+            .unwrap();
+        assert_eq!(engine.suggest_experience(&said, None).unwrap(), None);
+    }
+
+    #[test]
+    fn the_same_rule_in_two_projects_is_two_entries() {
+        let engine = engine();
+        let save = |scope: Option<&str>| {
+            engine
+                .quick_save_experience(QuickSaveExperienceRequest {
+                    body: "以后都用 pnpm".into(),
+                    scope: scope.map(str::to_string),
+                    message_id: None,
+                })
+                .unwrap()
+        };
+        let a = save(Some("dir:/a"));
+        let b = save(Some("dir:/b"));
+        let global = save(None);
+        assert_ne!(a.id, b.id);
+        assert_ne!(a.id, global.id);
+        assert_eq!(save(Some("dir:/a")).id, a.id);
     }
 }

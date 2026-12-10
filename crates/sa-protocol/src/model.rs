@@ -2266,6 +2266,25 @@ pub struct Experience {
     pub created_at: Millis,
     #[ts(type = "number")]
     pub updated_at: Millis,
+    /// 只在哪个项目里算数（`dir:<工作目录>` 或 `share:<共享目录名>`）；空是全局。
+    #[serde(default)]
+    #[ts(optional)]
+    pub scope: Option<String>,
+}
+
+/// 人在对话里说了句像规矩的话（「以后都用 pnpm」）：本地规则提炼出的一句草稿，点了「记住」才生效。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ExperienceSuggestion {
+    pub room_id: RoomId,
+    /// 人说的那句话。
+    pub message_id: MessageId,
+    /// 提炼好的一句话规矩，最多 120 个字。
+    pub body: String,
+    /// 只在这个项目里算数；空是全局。
+    #[serde(default)]
+    #[ts(optional)]
+    pub scope: Option<String>,
 }
 
 /// 知识页：现象、根因、证据和适用范围。

@@ -8,6 +8,8 @@ import type { RoomChat } from "../api/chat";
 import { safeUrl, sourceName, splitEvent } from "../api/links";
 import { shownTriggers, triggerTitle } from "../api/routines";
 import { hueOf } from "../api/avatar";
+import { api } from "../api/client";
+import { offered, ruleBar, type RuleAction } from "../api/ruleSuggestions";
 import { repliesOf, type Reply } from "../api/replies";
 import { steersOf, type Steer } from "../api/steer";
 import { isLatestDelivery, type TaskBoard } from "../api/tasks";
@@ -17,6 +19,7 @@ import type {
   ApprovalId,
   Bot,
   CheckpointInfo,
+  ExperienceSuggestion,
   Message,
   RewindReport,
   Task,
@@ -57,7 +60,10 @@ interface Props {
   /** 按消息 ID 索引的轮次级文件检查点（用于消息下方挂载回滚按钮）。 */
   checkpoints?: ReadonlyMap<string, CheckpointInfo>;
   /** 回滚指定轮次检查点改动。 */
-  onRewindCheckpoint?(checkpointId: string, force: boolean): Promise<RewindReport>;
+  onRewindCheckpoint?(
+    checkpointId: string,
+    force: boolean,
+  ): Promise<RewindReport>;
   /** 空房间里点了一句示例：把它填进输入框，由人自己决定发不发。 */
   onExample(text: string): void;
   /** 切到协作视图时主线藏起来；藏着的时候滚不动，回来时补滚一次。 */
@@ -286,6 +292,7 @@ export function Timeline({
               chain={chain.get(message.id)}
               steer={steers.get(message.id)}
               reply={replies.get(message.id)}
+              suggestion={chat?.suggestions?.[message.id]}
               work={
                 message.kind === "run"
                   ? {
@@ -626,6 +633,77 @@ function TaskMessage({
   );
 }
 
+/** 「💡 记住这条规矩」那一行：点了「记住」才存，存了马上生效，也能撤销。 */
+function RuleSuggestion({ suggestion }: { suggestion: ExperienceSuggestion }) {
+  const [bar, setBar] = useState(offered);
+  const act = (action: RuleAction) =>
+    setBar((current) => ruleBar(current, action));
+  const failed = (error: unknown) =>
+    act({
+      type: "failed",
+      error: error instanceof Error ? error.message : String(error),
+    });
+  const save = () => {
+    if (bar.phase !== "offered") return;
+    act({ type: "save" });
+    api
+      .quickSaveExperience({
+        body: suggestion.body,
+        scope: suggestion.scope,
+        message_id: suggestion.message_id,
+      })
+      .then((saved) => act({ type: "saved", id: saved.id }), failed);
+  };
+  const undo = () => {
+    if (bar.phase !== "saved") return;
+    act({ type: "undo" });
+    api.deleteExperience(bar.id).then(() => act({ type: "undone" }), failed);
+  };
+  if (bar.phase === "ignored") return null;
+  const error = "error" in bar ? bar.error : undefined;
+  return (
+    <p className="sa-msg-note sa-rule-suggestion" role="status">
+      {bar.phase === "saved" || bar.phase === "undoing" ? (
+        <>
+          <span>✓ 已记住</span>
+          <button
+            type="button"
+            className="sa-link"
+            onClick={undo}
+            disabled={bar.phase === "undoing"}
+          >
+            撤销
+          </button>
+        </>
+      ) : (
+        <>
+          <span>
+            💡 记住这条规矩：「{suggestion.body}」
+            {suggestion.scope ? "" : "（所有项目）"}
+          </span>
+          <button
+            type="button"
+            className="sa-link"
+            onClick={save}
+            disabled={bar.phase === "saving"}
+          >
+            记住
+          </button>
+          <button
+            type="button"
+            className="sa-link"
+            onClick={() => act({ type: "ignore" })}
+            disabled={bar.phase === "saving"}
+          >
+            忽略
+          </button>
+        </>
+      )}
+      {error && <span className="sa-msg-error">{error}</span>}
+    </p>
+  );
+}
+
 function MessageItem({
   message,
   bots,
@@ -636,18 +714,24 @@ function MessageItem({
   chain,
   steer,
   reply,
+  suggestion,
 }: {
   message: Message;
   bots: readonly Bot[];
   onDecide: Decide;
   checkpoint?: CheckpointInfo;
-  onRewindCheckpoint?(checkpointId: string, force: boolean): Promise<RewindReport>;
+  onRewindCheckpoint?(
+    checkpointId: string,
+    force: boolean,
+  ): Promise<RewindReport>;
   work?: Work;
   chain?: ChainPart;
   /** 这句话是在 Bot 回复的中途插进去的。 */
   steer?: Steer;
   /** 人说的这句话有没有 Bot 接。 */
   reply?: Reply;
+  /** 这句话像在定规矩：问人要不要记住。 */
+  suggestion?: ExperienceSuggestion;
 }) {
   const [stopping, setStopping] = useState(false);
   const { sender, state } = message;
@@ -786,6 +870,7 @@ function MessageItem({
           {steeredBot}没有停下，下一次想之前会看到这句话
         </p>
       )}
+      {suggestion && <RuleSuggestion suggestion={suggestion} />}
       {state === "cancelled" && <p className="sa-msg-note">已停止</p>}
       {state === "interrupted" && (
         <p className="sa-msg-note">
@@ -842,7 +927,10 @@ function CheckpointBar({
   const fileListTitle = checkpoint.files.join("\n");
 
   return (
-    <div className="sa-checkpoint-bar" data-open={confirming || Boolean(conflict)}>
+    <div
+      className="sa-checkpoint-bar"
+      data-open={confirming || Boolean(conflict)}
+    >
       <div className="sa-checkpoint-row">
         <span className="sa-checkpoint-meta" title={fileListTitle}>
           <Icon name="undo" size={13} />
@@ -871,7 +959,8 @@ function CheckpointBar({
       {confirming && !summary && (
         <div className="sa-checkpoint-confirm">
           <p className="sa-checkpoint-desc">
-            将以下 {checkpoint.files.length} 个文件恢复到本轮对话修改之前的状态（本轮新建的文件会被删除）：
+            将以下 {checkpoint.files.length}{" "}
+            个文件恢复到本轮对话修改之前的状态（本轮新建的文件会被删除）：
           </p>
           <ul className="sa-checkpoint-files">
             {checkpoint.files.map((file) => (

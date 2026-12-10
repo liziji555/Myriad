@@ -1,4 +1,7 @@
 import type {
+  Experience,
+  ExperienceId,
+  QuickSaveExperienceRequest,
   Handoff,
   HandoffId,
   EditQueuedRequest,
@@ -91,7 +94,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(path, init);
   } catch {
-    throw new ApiRequestError(0, "network", "连不上本机服务，请确认 sa serve 正在运行");
+    throw new ApiRequestError(
+      0,
+      "network",
+      "连不上本机服务，请确认 sa serve 正在运行",
+    );
   }
   if (!response.ok) {
     const body: Partial<ApiError> = await response.json().catch(() => ({}));
@@ -131,13 +138,17 @@ export const api = {
   updateRoom: (roomId: RoomId, body: UpdateRoomRequest) =>
     postJson<Room>(`/api/rooms/${encodeURIComponent(roomId)}`, body, "PATCH"),
   deleteRoom: (roomId: RoomId) =>
-    request<void>(`/api/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE" }),
+    request<void>(`/api/rooms/${encodeURIComponent(roomId)}`, {
+      method: "DELETE",
+    }),
   addMember: (roomId: RoomId, botId: BotId) =>
     request<Room>(memberPath(roomId, botId), { method: "PUT" }),
   removeMember: (roomId: RoomId, botId: BotId) =>
     request<Room>(memberPath(roomId, botId), { method: "DELETE" }),
   roomContext: (roomId: RoomId) =>
-    request<ContextUsage | null>(`/api/rooms/${encodeURIComponent(roomId)}/context`),
+    request<ContextUsage | null>(
+      `/api/rooms/${encodeURIComponent(roomId)}/context`,
+    ),
   listDesks: (roomId: RoomId) =>
     request<HarnessDesk[]>(`/api/rooms/${encodeURIComponent(roomId)}/desks`),
   closeDesk: (roomId: RoomId, botId: BotId, how: "accept" | "discard") =>
@@ -149,24 +160,40 @@ export const api = {
   updateBot: (botId: BotId, body: UpdateBotRequest) =>
     postJson<Bot>(`/api/bots/${encodeURIComponent(botId)}`, body, "PATCH"),
   deleteBot: (botId: BotId) =>
-    request<void>(`/api/bots/${encodeURIComponent(botId)}`, { method: "DELETE" }),
+    request<void>(`/api/bots/${encodeURIComponent(botId)}`, {
+      method: "DELETE",
+    }),
   /** 房间里 `before`（某条消息的 seq）之前的一页消息；不给就是最新的一页。 */
   listMessages: (roomId: RoomId, before?: number) =>
     request<MessagePage>(
       `/api/rooms/${encodeURIComponent(roomId)}/messages${before === undefined ? "" : `?before=${before}`}`,
     ),
   postMessage: (roomId: RoomId, content: string) =>
-    postJson<Message>(`/api/rooms/${encodeURIComponent(roomId)}/messages`, { content }),
+    postJson<Message>(`/api/rooms/${encodeURIComponent(roomId)}/messages`, {
+      content,
+    }),
   listQueue: (roomId: RoomId) =>
     request<RoomQueue>(`/api/rooms/${encodeURIComponent(roomId)}/queue`),
   /** 排到待发队列最后：房间里的 Bot 都说完了再按顺序发出去。 */
   queueMessage: (roomId: RoomId, content: string) =>
-    postJson<RoomQueue>(`/api/rooms/${encodeURIComponent(roomId)}/queue`, { content }),
+    postJson<RoomQueue>(`/api/rooms/${encodeURIComponent(roomId)}/queue`, {
+      content,
+    }),
   /** 改字或挪一位。已经发出去的会失败。 */
   editQueued: (id: QueuedId, body: EditQueuedRequest) =>
     postJson<RoomQueue>(`/api/queue/${encodeURIComponent(id)}`, body, "PATCH"),
   cancelQueued: (id: QueuedId) =>
-    request<RoomQueue>(`/api/queue/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    request<RoomQueue>(`/api/queue/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  /** 对话里的规矩建议点了「记住」：马上生效。 */
+  quickSaveExperience: (body: QuickSaveExperienceRequest) =>
+    postJson<Experience>("/api/experiences/quick-save", body),
+  /** 撤销记住的规矩。 */
+  deleteExperience: (id: ExperienceId) =>
+    request<void>(`/api/experiences/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   stopReply: (roomId: RoomId) =>
     postJson<StopResponse>(`/api/rooms/${encodeURIComponent(roomId)}/stop`, {}),
   /** 只停房间里的一个 Bot：它正在说的这一轮和排着的队，别的 Bot 照常。 */
@@ -177,8 +204,11 @@ export const api = {
     ),
   /** 答复一张审批卡。卡片已经处理过或过期时抛出 `approval_closed`。 */
   decideApproval: (id: ApprovalId, decision: ApprovalDecision) =>
-    postJson<void>(`/api/approvals/${encodeURIComponent(id)}/decide`, { decision }),
-  listTasks: (roomId: RoomId) => request<Task[]>(`/api/rooms/${encodeURIComponent(roomId)}/tasks`),
+    postJson<void>(`/api/approvals/${encodeURIComponent(id)}/decide`, {
+      decision,
+    }),
+  listTasks: (roomId: RoomId) =>
+    request<Task[]>(`/api/rooms/${encodeURIComponent(roomId)}/tasks`),
   /** 房间里全部已建计划任务的最新一版计划（含已完成任务），一次批量拉取。 */
   listRoomPlans: (roomId: RoomId) =>
     request<PlanRevision[]>(`/api/rooms/${encodeURIComponent(roomId)}/plans`),
@@ -191,20 +221,26 @@ export const api = {
   /** 一个任务的全部节点与观察器结论。 */
   taskNodes: (taskId: TaskId) => request<Node[]>(taskPath(taskId, "nodes")),
   /** 一个任务最新生成的结构化结果卡（01 主控与执行 第 6 节）。 */
-  taskResult: (taskId: TaskId) => request<ResultCard | null>(taskPath(taskId, "result")),
+  taskResult: (taskId: TaskId) =>
+    request<ResultCard | null>(taskPath(taskId, "result")),
   /** 查看任务独立目录里某个改动文件的 Unified Diff。 */
   taskDiff: (taskId: TaskId, path: string) =>
-    request<DeskDiff>(`${taskPath(taskId, "diff")}?path=${encodeURIComponent(path)}`),
+    request<DeskDiff>(
+      `${taskPath(taskId, "diff")}?path=${encodeURIComponent(path)}`,
+    ),
   /** 单个节点详情（结论、失败签名、花费等）。 */
-  getNode: (nodeId: NodeId) => request<Node>(`/api/nodes/${encodeURIComponent(nodeId)}`),
+  getNode: (nodeId: NodeId) =>
+    request<Node>(`/api/nodes/${encodeURIComponent(nodeId)}`),
   /** 让草稿、等回答、卡住的任务继续；任务正在做时只把 `note` 带给它。 */
   resumeTask: (taskId: TaskId, body: TaskActionRequest) =>
     postJson<Task>(taskPath(taskId, "resume"), body),
   /** 验收通过。改动带不回工作目录时抛出 `conflict`，任务留在等验收。 */
-  acceptTask: (taskId: TaskId) => postJson<Task>(taskPath(taskId, "accept"), {}),
+  acceptTask: (taskId: TaskId) =>
+    postJson<Task>(taskPath(taskId, "accept"), {}),
   rejectTask: (taskId: TaskId, note: string) =>
     postJson<Task>(taskPath(taskId, "reject"), { note }),
-  stopTask: (taskId: TaskId) => postJson<StopResponse>(taskPath(taskId, "stop"), {}),
+  stopTask: (taskId: TaskId) =>
+    postJson<StopResponse>(taskPath(taskId, "stop"), {}),
   /** 取消任务。`note` 是原因，可以为空。 */
   cancelTask: (taskId: TaskId, note: string) =>
     postJson<Task>(taskPath(taskId, "cancel"), { note }),
@@ -215,10 +251,12 @@ export const api = {
   dismissNotice: (id: NoticeId) =>
     postJson<Notice>(`/api/notices/${encodeURIComponent(id)}/dismiss`, {}),
   listRoutines: () => request<Routine[]>("/api/routines"),
-  createRoutine: (body: CreateRoutineRequest) => postJson<Routine>("/api/routines", body),
+  createRoutine: (body: CreateRoutineRequest) =>
+    postJson<Routine>("/api/routines", body),
   updateRoutine: (id: RoutineId, body: UpdateRoutineRequest) =>
     postJson<Routine>(routinePath(id), body, "PATCH"),
-  deleteRoutine: (id: RoutineId) => request<void>(routinePath(id), { method: "DELETE" }),
+  deleteRoutine: (id: RoutineId) =>
+    request<void>(routinePath(id), { method: "DELETE" }),
   /** 现在就做一次。马上返回；做完之后结果由事件流送来。房间里正在对话时抛出 `conflict`。 */
   runRoutine: (id: RoutineId) => postJson<Routine>(routinePath(id, "run"), {}),
   /** 这个房间的团队写成的模板文件：成员、谁是入口、房间叫什么。 */
@@ -240,21 +278,26 @@ export const api = {
   reflexStats: () => request<ReflexStats[]>("/api/reflexes/stats"),
   /** 只开关一条规则，别的字段不动。 */
   setReflexEnabled: (id: ReflexId, enabled: boolean) =>
-    postJson<Reflex>(`/api/reflexes/${encodeURIComponent(id)}/enabled`, { enabled }),
+    postJson<Reflex>(`/api/reflexes/${encodeURIComponent(id)}/enabled`, {
+      enabled,
+    }),
   /** 告诉程序这条拦截这次拦错了；攒够 3 次自动停用。 */
   overrideReflex: (id: ReflexId) =>
     postJson<Reflex>(`/api/reflexes/${encodeURIComponent(id)}/override`, {}),
   /** 持久记忆之间常一起读的关联，分量大的在前。 */
   memoryLinks: () => request<MemoryLink[]>("/api/memory/links"),
   /** 审计日志的一页，新的在前。 */
-  audit: (query: AuditQuery) => request<AuditPage>(`/api/audit${auditSearch(query)}`),
+  audit: (query: AuditQuery) =>
+    request<AuditPage>(`/api/audit${auditSearch(query)}`),
   /** 现在有哪些技能、哪些外部 MCP 服务。 */
   extensions: () => request<Extensions>("/api/extensions"),
   /** 热重载 config.toml 中的外部 MCP 服务、钩子并重新扫描技能（无需重启服务）。 */
   reloadExtensions: () => postJson<Extensions>("/api/extensions/reload", {}),
   models: () => request<ModelSettings>("/api/models"),
-  saveModels: (body: SaveModelsRequest) => postJson<ModelSettings>("/api/models", body, "PUT"),
-  testModel: (body: TestModelRequest) => postJson<TestModelResult>("/api/models/test", body),
+  saveModels: (body: SaveModelsRequest) =>
+    postJson<ModelSettings>("/api/models", body, "PUT"),
+  testModel: (body: TestModelRequest) =>
+    postJson<TestModelResult>("/api/models/test", body),
   listShares: () => request<Share[]>("/api/shares"),
   listLinks: () => request<Link[]>("/api/links"),
   /** 把一个 GitHub 仓库连到房间。 */
@@ -287,19 +330,29 @@ export const api = {
     if (dir) q.set("dir", dir);
     if (desk) q.set("desk", desk);
     const qs = q.toString();
-    return request<WorkspaceEntry[]>(`/api/rooms/${encodeURIComponent(roomId)}/files${qs ? `?${qs}` : ""}`);
+    return request<WorkspaceEntry[]>(
+      `/api/rooms/${encodeURIComponent(roomId)}/files${qs ? `?${qs}` : ""}`,
+    );
   },
   /** 读取工作目录（或指定 harness 工位）里的单个文本文件。 */
   readFile: (roomId: RoomId, path: string, desk?: BotId) => {
     const q = new URLSearchParams({ path });
     if (desk) q.set("desk", desk);
-    return request<WorkspaceFile>(`/api/rooms/${encodeURIComponent(roomId)}/files/content?${q.toString()}`);
+    return request<WorkspaceFile>(
+      `/api/rooms/${encodeURIComponent(roomId)}/files/content?${q.toString()}`,
+    );
   },
   /** 列出房间内置 Bot 产生的轮次级文件检查点（最新在前）。 */
   listCheckpoints: (roomId: RoomId) =>
-    request<CheckpointInfo[]>(`/api/rooms/${encodeURIComponent(roomId)}/checkpoints`),
+    request<CheckpointInfo[]>(
+      `/api/rooms/${encodeURIComponent(roomId)}/checkpoints`,
+    ),
   /** 回滚到指定检查点（还原修改前文件、删除新建文件）。 */
-  rewindCheckpoint: (roomId: RoomId, checkpointId: string, body: RewindRequest = {}) =>
+  rewindCheckpoint: (
+    roomId: RoomId,
+    checkpointId: string,
+    body: RewindRequest = {},
+  ) =>
     postJson<RewindReport>(
       `/api/rooms/${encodeURIComponent(roomId)}/checkpoints/${encodeURIComponent(checkpointId)}/rewind`,
       body,
@@ -311,19 +364,38 @@ export const api = {
     postJson<PluginInstallPreview>("/api/plugins", body),
   /** 安装第二步：确认权限后正式落盘并启用。 */
   confirmPluginInstall: (name: string, body: ConfirmPluginInstallRequest) =>
-    postJson<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/confirm`, body),
+    postJson<PluginSummary>(
+      `/api/plugins/${encodeURIComponent(name)}/confirm`,
+      body,
+    ),
   enablePlugin: (name: string, body: EnablePluginRequest = {}) =>
-    postJson<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/enable`, body),
+    postJson<PluginSummary>(
+      `/api/plugins/${encodeURIComponent(name)}/enable`,
+      body,
+    ),
   disablePlugin: (name: string) =>
-    request<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/disable`, { method: "POST" }),
+    request<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/disable`, {
+      method: "POST",
+    }),
   switchPluginVersion: (name: string, body: SwitchPluginVersionRequest) =>
-    postJson<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/version`, body),
+    postJson<PluginSummary>(
+      `/api/plugins/${encodeURIComponent(name)}/version`,
+      body,
+    ),
   restartPlugin: (name: string) =>
-    request<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/restart`, { method: "POST" }),
+    request<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/restart`, {
+      method: "POST",
+    }),
   updatePluginConfig: (name: string, body: UpdatePluginConfigRequest) =>
-    postJson<PluginSummary>(`/api/plugins/${encodeURIComponent(name)}/config`, body, "PUT"),
+    postJson<PluginSummary>(
+      `/api/plugins/${encodeURIComponent(name)}/config`,
+      body,
+      "PUT",
+    ),
   pluginLogs: (name: string) =>
-    request<PluginLogsResponse>(`/api/plugins/${encodeURIComponent(name)}/logs`),
+    request<PluginLogsResponse>(
+      `/api/plugins/${encodeURIComponent(name)}/logs`,
+    ),
   deletePlugin: (name: string, keepData = true) =>
     request<void>(
       `/api/plugins/${encodeURIComponent(name)}?keep_data=${keepData ? "true" : "false"}`,

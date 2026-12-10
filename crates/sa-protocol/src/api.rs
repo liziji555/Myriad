@@ -794,6 +794,21 @@ pub struct SaveExperienceRequest {
     pub evidence: Option<Vec<String>>,
 }
 
+/// 对话里的规矩建议点了「记住」：按你写的存成策略，马上生效。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QuickSaveExperienceRequest {
+    pub body: String,
+    /// 只在这个项目里算数；不给就是全局。
+    #[serde(default)]
+    #[ts(optional)]
+    pub scope: Option<String>,
+    /// 从哪句话来的，记成证据。
+    #[serde(default)]
+    #[ts(optional)]
+    pub message_id: Option<crate::MessageId>,
+}
+
 /// 改一条经验的状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
