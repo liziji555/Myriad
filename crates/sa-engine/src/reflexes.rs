@@ -690,10 +690,15 @@ fn validate(tx: &Connection, reflex: &Reflex) -> Result<()> {
             return Err(EngineError::Invalid("没有这个房间".into()));
         }
     }
-    let mut all: HashMap<ReflexId, Reflex> = store::list(tx)?
+    let all: HashMap<ReflexId, Reflex> = store::list(tx)?
         .into_iter()
         .map(|r| (r.id.clone(), r))
         .collect();
+    check_links(all, reflex)
+}
+
+/// 查 `reflex` 的输入和抑制项都在 `all` 里、不是拦截、不成环。
+pub(crate) fn check_links(mut all: HashMap<ReflexId, Reflex>, reflex: &Reflex) -> Result<()> {
     for id in reflex.inputs.iter().chain(&reflex.inhibitors) {
         if *id == reflex.id {
             return Err(EngineError::Invalid("规则不能引用自己".into()));
@@ -716,7 +721,7 @@ fn validate(tx: &Connection, reflex: &Reflex) -> Result<()> {
     Ok(())
 }
 
-fn references(reflex: &Reflex, id: &ReflexId) -> bool {
+pub(crate) fn references(reflex: &Reflex, id: &ReflexId) -> bool {
     reflex.inputs.contains(id) || reflex.inhibitors.contains(id)
 }
 

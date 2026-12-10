@@ -3,16 +3,16 @@
 //! 候选不会成为 `HEAD`，现在的配置一点不动；后面的四道门和分级上线再决定它的去留。
 
 use crate::audit::{audit_in_tx, Audit};
-use crate::reflexes::{build, request_of};
+use crate::reflexes::{build, check_links, references, request_of};
 use crate::team::{check_harness, check_role};
 use crate::versions::{hash_of, load_tree, write_tree, Tree};
 use crate::{now_ms, to_json, Engine, EngineError, Result};
-use sa_protocol::{ConfigVersion, Harness, ModelTier, Reflex};
+use sa_protocol::{ConfigVersion, Harness, ModelTier, Reflex, ReflexId};
 use sa_store::candidates::{self, Candidate};
-use sa_store::{versions, Transaction};
+use sa_store::{rooms, versions, Transaction};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// 职务写成这个的 Bot 在任务里多两个工具：读工作副本、提交候选。
 pub const EVOLUTION_ROLE: &str = "进化";
@@ -159,13 +159,7 @@ fn normalize(
             })))
         }
         "strategies" => {
-            let mut full = value.clone();
-            let fields = full.as_object_mut().expect("object");
-            fields.insert("enabled".into(), json!(true));
-            fields.insert("created_at".into(), json!(0));
-            fields.insert("updated_at".into(), json!(0));
-            let parsed: Reflex =
-                serde_json::from_value(full).map_err(|e| invalid(format!("规则读不出来：{e}")))?;
+            let parsed = rule_of(value)?;
             let mut reflex = build(parsed.id.clone(), request_of(&parsed), 0, 0)?;
             reflex.mode = parsed.mode;
             if reflex.id.as_str() != entry {
@@ -187,6 +181,47 @@ fn normalize(
             CANDIDATE_ITEMS.join("、")
         ))),
     }
+}
+
+fn rule_of(value: &Value) -> Result<Reflex> {
+    let mut full = value.clone();
+    let fields = full
+        .as_object_mut()
+        .ok_or_else(|| invalid("规则要写成一个 JSON 对象"))?;
+    fields.insert("enabled".into(), json!(true));
+    fields.insert("created_at".into(), json!(0));
+    fields.insert("updated_at".into(), json!(0));
+    serde_json::from_value(full).map_err(|e| invalid(format!("规则读不出来：{e}")))
+}
+
+/// 改完后的整套规则还要连得上：引用的 Bot、房间和规则都在，去掉的规则没人引用。
+fn check_rules(tx: &Transaction<'_>, rules: &Tree, team: &Tree, entry: &str) -> Result<()> {
+    let mut all = HashMap::new();
+    for value in rules.values() {
+        let rule = rule_of(value)?;
+        all.insert(rule.id.clone(), rule);
+    }
+    let id = ReflexId::from(entry.to_string());
+    let Some(rule) = all.remove(&id) else {
+        if let Some(user) = all.values().find(|r| references(r, &id)) {
+            return Err(invalid(format!(
+                "规则 {entry} 还被「{}」引用，不能单独去掉",
+                user.name
+            )));
+        }
+        return Ok(());
+    };
+    if let Some(bot) = &rule.bot_id {
+        if !team.contains_key(bot.as_str()) {
+            return Err(invalid(format!("父版本的编制里没有 Bot {bot}")));
+        }
+    }
+    if let Some(room) = &rule.room_id {
+        if rooms::get(tx, room)?.is_none() {
+            return Err(invalid(format!("没有房间 {room}")));
+        }
+    }
+    check_links(all, &rule)
 }
 
 fn submit_in_tx(tx: &Transaction<'_>, new: &NewCandidate) -> Result<Candidate> {
@@ -230,6 +265,9 @@ fn submit_in_tx(tx: &Transaction<'_>, new: &NewCandidate) -> Result<Candidate> {
         Some(value) => tree.insert(entry.to_string(), value.clone()),
         None => tree.remove(entry),
     };
+    if item == "strategies" {
+        check_rules(tx, &tree, &team, entry)?;
+    }
     let mut hashes = parent.items.clone();
     hashes.insert(item.to_string(), write_tree(tx, &tree)?);
     let pending = versions::list(tx)?
@@ -575,6 +613,33 @@ mod tests {
             .version_item(&candidate.version_id, "strategies")
             .unwrap();
         assert_eq!(rules["r_new"]["pattern"], json!("FAILED"));
+    }
+
+    #[test]
+    fn a_rule_others_depend_on_cannot_be_removed_alone() {
+        let engine = engine();
+        let mut guard = sensor("r_guard", "");
+        guard["kind"] = json!("guard");
+        guard["event"] = json!(null);
+        guard["pattern"] = json!(null);
+        guard["tool"] = json!("shell");
+        guard["inputs"] = json!(["r_missing"]);
+        assert!(engine
+            .submit_candidate(&rule_change("r_guard", Some(guard.clone())))
+            .is_err());
+        let base = engine
+            .submit_candidate(&rule_change("r_sense", Some(sensor("r_sense", "FAILED"))))
+            .unwrap();
+        engine.activate_version(&base.version_id).unwrap();
+        guard["inputs"] = json!(["r_sense"]);
+        let with_guard = engine
+            .submit_candidate(&rule_change("r_guard", Some(guard)))
+            .unwrap();
+        engine.activate_version(&with_guard.version_id).unwrap();
+        let err = engine
+            .submit_candidate(&rule_change("r_sense", None))
+            .unwrap_err();
+        assert!(err.to_string().contains("引用"), "{err}");
     }
 
     #[test]
