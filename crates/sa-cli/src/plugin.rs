@@ -6,6 +6,7 @@
 //!     再通过 `/api/plugins…` 在线热操作（实时推送 `plugin.updated` 事件）；在线连不上时明确报错，
 //!     绝不绕过运行中的服务直接删改磁盘插件文件。
 
+use crate::live::{encode_segment, sanitize_terminal_text, LiveClient};
 use crate::paths::DataDir;
 use crate::scaffold::{create_plugin_project, prepare_dir_for_compat_test, PluginKind, PluginLang};
 use anyhow::{anyhow, bail, Context, Result};
@@ -13,22 +14,17 @@ use sa_plugin::{
     test_plugin_directory, CompatReport, HostConfig, PendingInstallManager, PluginHost,
 };
 use sa_protocol::{
-    ApiError, ConfirmPluginInstallRequest, EnablePluginRequest, Health, PluginApiState,
-    PluginInstallPreview, PluginLogsResponse, PluginPermissionView, PluginSummary,
-    PreparePluginInstallRequest, SwitchPluginVersionRequest, UpdatePluginConfigRequest,
+    ConfirmPluginInstallRequest, EnablePluginRequest, PluginApiState, PluginInstallPreview,
+    PluginLogsResponse, PluginPermissionView, PluginSummary, PreparePluginInstallRequest,
+    SwitchPluginVersionRequest, UpdatePluginConfigRequest,
 };
-use serde::de::DeserializeOwned;
-use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
-use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-/// 默认单次在线 API 请求超时。
-const LIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// 安装预检与确认超时（需覆盖服务端 60 秒 Git clone + 拷贝校验 + 握手预算）。
 const LIVE_INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -117,174 +113,6 @@ pub fn run(data_dir: &DataDir, command: PluginCommand) -> Result<ExitCode> {
     let mut stdout = std::io::stdout();
     runtime.block_on(execute(data_dir, command, &mut reader, &mut stdout))?;
     Ok(ExitCode::SUCCESS)
-}
-
-struct LiveClient {
-    base: String,
-    token: String,
-    http: reqwest::Client,
-}
-
-impl LiveClient {
-    /// 仅在确认 `serve.lock` 已被运行中进程持有后调用：读取该数据目录写出的实际监听地址，
-    /// 先以无鉴权 `/api/health` 确认对端确实是 Myriad，再携带令牌连接。
-    async fn connect_locked_server(data_dir: &DataDir) -> Result<Self> {
-        let addr_path = data_dir.server_addr();
-        let raw_addr = std::fs::read_to_string(&addr_path).map_err(|_| {
-            anyhow!(
-                "数据目录正被另一个 sa 进程占用，但未发现运行中的 HTTP 服务监听地址（{}）；\
-                 若正在运行 sa chat/sa task 请先退出后再操作插件，或确认 sa serve 已正常启动。",
-                addr_path.display()
-            )
-        })?;
-        let addr: SocketAddr = raw_addr.trim().parse().map_err(|_| {
-            anyhow!(
-                "监听地址文件 {} 内容无效，无法连接运行中的 sa serve。",
-                addr_path.display()
-            )
-        })?;
-        let token_path = data_dir.token();
-        let token = std::fs::read_to_string(&token_path)
-            .with_context(|| format!("读取服务访问令牌 {} 失败", token_path.display()))?
-            .trim()
-            .to_string();
-        if token.len() < 32 {
-            bail!("访问令牌无效，无法连接运行中的 sa serve。");
-        }
-        let base = format!("http://{addr}");
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(2))
-            .build()
-            .context("初始化 HTTP 客户端失败")?;
-
-        // 先无鉴权核对 `/api/health`，确认对端确实是 Myriad 服务后再发送 Bearer 令牌。
-        let health_resp = http
-            .get(format!("{base}/api/health"))
-            .timeout(Duration::from_secs(3))
-            .send()
-            .await
-            .with_context(|| format!("无法连接运行中的 sa serve（{base}）"))?;
-        if !health_resp.status().is_success() {
-            bail!(
-                "运行中的服务健康检查失败（HTTP {}），拒绝发送访问令牌或回退离线修改。",
-                health_resp.status().as_u16()
-            );
-        }
-        let health: Health = health_resp
-            .json()
-            .await
-            .context("目标端口响应不是有效的 Myriad /api/health，拒绝发送访问令牌")?;
-        if health.status != "ok" {
-            bail!(
-                "Myriad 服务状态异常（{}），拒绝发送访问令牌。",
-                health.status
-            );
-        }
-
-        Ok(Self { base, token, http })
-    }
-
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let resp = self
-            .http
-            .get(format!("{}{}", self.base, path))
-            .timeout(LIVE_REQUEST_TIMEOUT)
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("请求本机服务失败")?;
-        decode_response(resp).await
-    }
-
-    async fn post_with_timeout<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &B,
-        timeout: Duration,
-    ) -> Result<T> {
-        let resp = self
-            .http
-            .post(format!("{}{}", self.base, path))
-            .timeout(timeout)
-            .bearer_auth(&self.token)
-            .json(body)
-            .send()
-            .await
-            .context("请求本机服务失败")?;
-        decode_response(resp).await
-    }
-
-    async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
-        self.post_with_timeout(path, body, LIVE_REQUEST_TIMEOUT)
-            .await
-    }
-
-    async fn post_empty<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let resp = self
-            .http
-            .post(format!("{}{}", self.base, path))
-            .timeout(LIVE_REQUEST_TIMEOUT)
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("请求本机服务失败")?;
-        decode_response(resp).await
-    }
-
-    async fn put<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
-        let resp = self
-            .http
-            .put(format!("{}{}", self.base, path))
-            .timeout(LIVE_REQUEST_TIMEOUT)
-            .bearer_auth(&self.token)
-            .json(body)
-            .send()
-            .await
-            .context("请求本机服务失败")?;
-        decode_response(resp).await
-    }
-
-    async fn delete(&self, path: &str) -> Result<()> {
-        let resp = self
-            .http
-            .delete(format!("{}{}", self.base, path))
-            .timeout(LIVE_REQUEST_TIMEOUT)
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("请求本机服务失败")?;
-        if resp.status().is_success() {
-            return Ok(());
-        }
-        Err(extract_error(resp).await)
-    }
-}
-
-async fn decode_response<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
-    if resp.status().is_success() {
-        return resp.json::<T>().await.context("解析服务返回的 JSON 失败");
-    }
-    Err(extract_error(resp).await)
-}
-
-async fn extract_error(resp: reqwest::Response) -> anyhow::Error {
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    if let Ok(err) = serde_json::from_str::<ApiError>(&text) {
-        anyhow!(
-            "{}（HTTP {}）",
-            sanitize_terminal_text(&err.message),
-            status.as_u16()
-        )
-    } else if !text.trim().is_empty() {
-        anyhow!(
-            "{}（HTTP {}）",
-            sanitize_terminal_text(text.trim()),
-            status.as_u16()
-        )
-    } else {
-        anyhow!("请求失败（HTTP {}）", status.as_u16())
-    }
 }
 
 async fn execute(
@@ -695,25 +523,6 @@ async fn execute_offline(
     res
 }
 
-/// 转义终端控制字符与 Unicode 双向覆盖字符，防止恶意插件清单利用 ANSI/CSI/CR 序列伪造或隐藏权限提示。
-fn sanitize_terminal_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        let is_bidi = matches!(
-            ch,
-            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-        );
-        if ch.is_control() || is_bidi {
-            for esc in ch.escape_default() {
-                out.push(esc);
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 fn state_label(state: PluginApiState) -> &'static str {
     match state {
         PluginApiState::Installed => "已安装",
@@ -929,18 +738,6 @@ fn parse_config_assignments(pairs: &[String]) -> Result<Value> {
         obj.insert(key.to_string(), val);
     }
     Ok(Value::Object(obj))
-}
-
-fn encode_segment(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

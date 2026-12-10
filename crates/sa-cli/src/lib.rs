@@ -11,6 +11,7 @@ mod doctor;
 mod evolve;
 mod extensions;
 mod link;
+mod live;
 mod models;
 mod paths;
 mod plugin;

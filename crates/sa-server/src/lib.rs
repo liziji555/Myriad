@@ -7,6 +7,8 @@
 mod assets;
 mod auth;
 mod error;
+#[cfg(feature = "evolution")]
+mod evolve;
 #[cfg(feature = "adapters")]
 mod hooks;
 mod plugins;
@@ -29,6 +31,10 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 pub use assets::frontend_is_embedded;
+#[cfg(feature = "evolution")]
+pub use evolve::{
+    CandidateDetail, RejectCandidateRequest, SaveReplayRequest, SubmitCandidateRequest, ROLE_HEADER,
+};
 
 /// 界面里的「模型」页背后的东西：看、改、试模型服务和档位。失败时返回给人看的原因。
 pub trait ModelAdmin: Send + Sync {
@@ -71,6 +77,9 @@ pub struct AppState {
     pub(crate) extensions_admin: Option<Arc<dyn ExtensionsAdmin>>,
     /// 两阶段插件安装暂存管理器（预检权限 → 确认落盘）。
     pub(crate) plugin_installer: Arc<sa_plugin::PendingInstallManager>,
+    /// 留出集所在的受保护目录。没有时留出集的接口报错。
+    #[cfg(feature = "evolution")]
+    pub(crate) protected_dir: Option<Arc<std::path::PathBuf>>,
     /// 置为 `true` 表示服务正在关闭：长连接（SSE）据此主动结束，否则优雅关闭会一直等它们。
     pub(crate) closing: watch::Sender<bool>,
 }
@@ -91,6 +100,8 @@ impl AppState {
             updater: None,
             extensions_admin: None,
             plugin_installer: Arc::new(sa_plugin::PendingInstallManager::new()),
+            #[cfg(feature = "evolution")]
+            protected_dir: None,
             closing: watch::Sender::new(false),
         }
     }
@@ -117,6 +128,13 @@ impl AppState {
         self
     }
 
+    /// 留出集所在的受保护目录（数据目录下的 `protected/`）。
+    #[cfg(feature = "evolution")]
+    pub fn with_protected_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.protected_dir = Some(Arc::new(dir.into()));
+        self
+    }
+
     /// 打开 `/hooks/github`：用 `secret` 验签名。
     #[cfg(feature = "adapters")]
     pub fn with_github_hook(mut self, secret: &str, options: github_events::Options) -> Self {
@@ -134,7 +152,7 @@ pub(crate) struct GithubHook {
     pub options: github_events::Options,
 }
 
-/// 轨迹、画像、经验库这些自进化接口只在带 `evolution` 特性的版本里有。
+/// 轨迹、画像、经验库、进化候选、回放这些自进化接口只在带 `evolution` 特性的版本里有。
 fn evolution_routes() -> Router<AppState> {
     let router = Router::new();
     #[cfg(feature = "evolution")]
@@ -150,7 +168,20 @@ fn evolution_routes() -> Router<AppState> {
         .route(
             "/experiences/{id}/state",
             post(routes::set_experience_state),
-        );
+        )
+        .route(
+            "/evolve/candidates",
+            get(evolve::list_candidates).post(evolve::submit_candidate),
+        )
+        .route("/evolve/candidates/{id}", get(evolve::get_candidate))
+        .route(
+            "/evolve/candidates/{id}/reject",
+            post(evolve::reject_candidate),
+        )
+        .route("/replay/tasks", get(evolve::list_replay_tasks))
+        .route("/replay/save", post(evolve::save_replay))
+        .route("/replay/runs", get(evolve::list_replay_runs))
+        .route("/replay/compare", get(evolve::compare_replay));
     router
 }
 

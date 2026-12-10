@@ -130,6 +130,10 @@ pub fn serve_until(
             if let Some(models) = &app.models {
                 state = state.with_models(models.clone());
             }
+            #[cfg(feature = "evolution")]
+            {
+                state = state.with_protected_dir(data_dir.protected());
+            }
             // 外面的连接都是可选的：没设对应的环境变量就不开；极简内核下提示安装渠道插件或启用 adapters 特性。
             #[cfg(feature = "adapters")]
             {

@@ -2294,3 +2294,203 @@ async fn experiences_and_knowledge_pages_round_trip_over_http() {
     let missing = call(get("/api/experiences/exp_none")).await.unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
+
+#[cfg(feature = "evolution")]
+#[tokio::test]
+async fn evolve_candidates_are_listed_submitted_and_rejected_over_http() {
+    let (app, engine) = app();
+    let master = engine.list_bots().unwrap().remove(0);
+
+    let unauthorized = app
+        .clone()
+        .oneshot(
+            Request::get("/api/evolve/candidates")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+    let empty: Vec<sa_engine::Candidate> = json(
+        app.clone()
+            .oneshot(get("/api/evolve/candidates"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(empty.is_empty());
+
+    let body = serde_json::json!({
+        "method": "文本梯度",
+        "item": "prompts",
+        "entry": master.id.to_string(),
+        "value": { "persona": "改完先跑测试。" },
+        "note": "失败轨迹里它总忘了先跑测试，人设里加一句",
+    })
+    .to_string();
+    let created = app
+        .clone()
+        .oneshot(post("/api/evolve/candidates", &body))
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let candidate: sa_engine::Candidate = json(created).await;
+    assert_eq!(candidate.created_by, "you");
+    assert_ne!(engine.list_bots().unwrap()[0].persona, "改完先跑测试。");
+
+    let duplicate = app
+        .clone()
+        .oneshot(post("/api/evolve/candidates", &body))
+        .await
+        .unwrap();
+    assert!(duplicate.status().is_client_error());
+
+    let neither = serde_json::json!({
+        "method": "文本梯度",
+        "item": "prompts",
+        "entry": master.id.to_string(),
+        "note": "没给改成什么",
+    })
+    .to_string();
+    let neither = app
+        .clone()
+        .oneshot(post("/api/evolve/candidates", &neither))
+        .await
+        .unwrap();
+    assert_eq!(neither.status(), StatusCode::BAD_REQUEST);
+
+    let detail: sa_server::CandidateDetail = json(
+        app.clone()
+            .oneshot(get(&format!("/api/evolve/candidates/{}", candidate.id)))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(detail.candidate.id, candidate.id);
+    assert!(!detail.diff.items.is_empty());
+
+    let rejected = app
+        .clone()
+        .oneshot(post(
+            &format!("/api/evolve/candidates/{}/reject", candidate.id),
+            r#"{"reason":"没用"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::OK);
+    let rejected: sa_engine::Candidate = json(rejected).await;
+    assert_eq!(rejected.reason, "没用");
+    assert_ne!(rejected.state, candidate.state);
+
+    let missing = app
+        .clone()
+        .oneshot(get("/api/evolve/candidates/no-such-candidate"))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[cfg(feature = "evolution")]
+#[tokio::test]
+async fn replay_tasks_runs_and_comparisons_are_read_over_http() {
+    let (app, engine) = app();
+
+    let unauthorized = app
+        .clone()
+        .oneshot(
+            Request::get("/api/replay/tasks")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+    let tasks: Vec<sa_engine::ReplayTask> =
+        json(app.clone().oneshot(get("/api/replay/tasks")).await.unwrap()).await;
+    assert!(tasks.is_empty());
+    let baseline: Vec<sa_engine::ReplayTask> = json(
+        app.clone()
+            .oneshot(get("/api/replay/tasks?suite=baseline"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(baseline.is_empty());
+    let holdout = app
+        .clone()
+        .oneshot(get("/api/replay/tasks?suite=holdout"))
+        .await
+        .unwrap();
+    assert_eq!(holdout.status(), StatusCode::BAD_REQUEST);
+
+    let runs: Vec<sa_engine::ReplayRun> =
+        json(app.clone().oneshot(get("/api/replay/runs")).await.unwrap()).await;
+    assert!(runs.is_empty());
+
+    let missing_task = app
+        .clone()
+        .oneshot(post("/api/replay/save", r#"{"task":"no-such-task"}"#))
+        .await
+        .unwrap();
+    assert!(missing_task.status().is_client_error());
+
+    let room = engine.list_rooms().unwrap().remove(0);
+    let task = engine
+        .create_task(sa_engine::NewTask {
+            room_id: room.id.clone(),
+            title: "还没验收".into(),
+            scope: "没验收的任务存不成回放任务".into(),
+            acceptance: String::new(),
+            owner_bot_id: None,
+            created_by: sa_protocol::Sender::User,
+            workspace: String::new(),
+        })
+        .unwrap();
+    let save = serde_json::json!({ "task": task.id.to_string() }).to_string();
+    let not_done = app
+        .clone()
+        .oneshot(post("/api/replay/save", &save))
+        .await
+        .unwrap();
+    assert_eq!(not_done.status(), StatusCode::BAD_REQUEST);
+    for state in [
+        sa_protocol::TaskState::Open,
+        sa_protocol::TaskState::Working,
+        sa_protocol::TaskState::Review,
+        sa_protocol::TaskState::Done,
+    ] {
+        engine.move_task(&task.id, state, "").unwrap();
+    }
+    let not_saved = app
+        .clone()
+        .oneshot(post("/api/replay/save", &save))
+        .await
+        .unwrap();
+    assert_eq!(not_saved.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let error: ApiError = json(not_saved).await;
+    assert!(error.message.starts_with("存不了："), "{}", error.message);
+
+    let head = engine.head_version().unwrap().unwrap();
+    let no_pairs = app
+        .clone()
+        .oneshot(get(&format!("/api/replay/compare?a={head}&b={head}")))
+        .await
+        .unwrap();
+    assert!(no_pairs.status().is_client_error());
+    let missing_query = app
+        .clone()
+        .oneshot(get("/api/replay/compare"))
+        .await
+        .unwrap();
+    assert_eq!(missing_query.status(), StatusCode::BAD_REQUEST);
+    let holdout_without_dir = app
+        .clone()
+        .oneshot(get(&format!(
+            "/api/replay/compare?a={head}&b={head}&suite=holdout"
+        )))
+        .await
+        .unwrap();
+    assert_eq!(holdout_without_dir.status(), StatusCode::BAD_REQUEST);
+}
