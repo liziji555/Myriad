@@ -339,6 +339,12 @@ impl Engine {
                     candidate.state
                 ))));
             }
+            if versions::head(tx)?.as_deref() == Some(candidate.version_id.as_str()) {
+                return Ok(Err(invalid(format!(
+                    "候选 {id} 的版本 {} 正在用，先切回别的版本再淘汰",
+                    candidate.version_id
+                ))));
+            }
             let now = now_ms();
             candidates::set_state(tx, &id, CANDIDATE_REJECTED, &reason, now)?;
             versions::set_state(tx, &candidate.version_id, CANDIDATE_REJECTED)?;
@@ -548,5 +554,19 @@ mod tests {
         let version = engine.get_version(&candidate.version_id).unwrap();
         assert_eq!(version.state, CANDIDATE_REJECTED);
         assert!(engine.reject_candidate(&candidate.id, "").is_err());
+        assert!(engine.activate_version(&candidate.version_id).is_err());
+    }
+
+    #[test]
+    fn a_candidate_in_use_cannot_be_rejected() {
+        let engine = engine();
+        let head = engine.head_version().unwrap().unwrap();
+        let candidate = engine
+            .submit_candidate(&persona_change(&engine, "改完先跑测试。"))
+            .unwrap();
+        engine.activate_version(&candidate.version_id).unwrap();
+        assert!(engine.reject_candidate(&candidate.id, "不好").is_err());
+        engine.activate_version(&head).unwrap();
+        engine.reject_candidate(&candidate.id, "不好").unwrap();
     }
 }

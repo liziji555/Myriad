@@ -309,6 +309,11 @@ fn activate_in_tx(
     let Some(mut version) = versions::get(tx, id)? else {
         return Ok(Err(EngineError::NotFound(format!("没有版本 {id}"))));
     };
+    if version.state == crate::CANDIDATE_REJECTED {
+        return Ok(Err(EngineError::Invalid(format!(
+            "版本 {id} 是淘汰的候选，不能切过去"
+        ))));
+    }
     // 正在跑的节点不受这次切换影响：切换前的规则存一份给它们用，它们都结束后清掉。
     match sa_store::nodes::oldest_active_start(tx)? {
         Some(oldest) => {
