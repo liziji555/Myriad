@@ -142,11 +142,15 @@ fn user_rule(task: &Task, rule: String, evidence: String) -> SaveExperienceReque
 fn user_rules(text: &str) -> Vec<String> {
     let mut sentences = Vec::new();
     let mut current = String::new();
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         if c != '\n' {
             current.push(c);
         }
-        if matches!(c, '\n' | '。' | '！' | '!' | '？' | '?' | '；' | ';') {
+        // 英文标点后面紧跟着字的（`!important`、`a?b`）不算句子结束。
+        let ascii_end = matches!(c, '!' | '?' | ';')
+            && chars.peek().is_none_or(|next| next.is_whitespace());
+        if ascii_end || matches!(c, '\n' | '。' | '！' | '？' | '；') {
             sentences.push(std::mem::take(&mut current));
         }
     }
@@ -535,6 +539,10 @@ mod tests {
         let rules = user_rules("先这样吧。以后都先跑测试再提交！\n别再往 main 上直接推\n好的");
         assert_eq!(rules, ["以后都先跑测试再提交！", "别再往 main 上直接推"]);
         assert!(user_rules("这个任务做完了").is_empty());
+        assert_eq!(
+            user_rules("以后都别用 !important 覆盖样式。"),
+            ["以后都别用 !important 覆盖样式。"]
+        );
         assert!(user_rules(&format!("以后都{}", "长".repeat(300))).is_empty());
     }
 
