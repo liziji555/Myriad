@@ -1060,6 +1060,28 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_rules_reach_the_prompt_when_there_are_too_many() {
+        let (engine, _room) = engine_with_room();
+        for n in 0..=MAX_PROMPT_RULES {
+            engine
+                .quick_save_experience(QuickSaveExperienceRequest {
+                    body: format!("规矩第 {n} 条"),
+                    scope: None,
+                    message_id: None,
+                })
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let block = engine.user_rules_block(None).unwrap();
+        assert!(
+            block.contains(&format!("规矩第 {MAX_PROMPT_RULES} 条")),
+            "{block}"
+        );
+        assert!(!block.contains("规矩第 0 条"), "{block}");
+        assert!(block.find("规矩第 1 条").unwrap() < block.find("规矩第 2 条").unwrap());
+    }
+
+    #[test]
     fn global_wording_drops_the_project_scope() {
         let (engine, room) = engine_with_room();
         let said = engine

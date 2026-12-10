@@ -93,16 +93,18 @@ pub fn list_scope(
     rows.map(|row| row?).collect()
 }
 
-/// 你亲口定下、现在生效的规矩：全局的和这个项目的，先定的在前。
+/// 你亲口定下、现在生效的规矩：全局的和这个项目的，取最新的 `limit` 条，先定的在前。
 pub fn user_rules(conn: &Connection, scope: Option<&str>, limit: u32) -> Result<Vec<Experience>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM experiences
          WHERE kind = 'strategy' AND origin = 'user' AND state = 'active' AND code IS NULL
            AND (scope IS NULL OR scope = ?1)
-         ORDER BY created_at ASC LIMIT ?2"
+         ORDER BY created_at DESC, id DESC LIMIT ?2"
     ))?;
     let rows = stmt.query_map(params![scope, limit], read)?;
-    rows.map(|row| row?).collect()
+    let mut rules = rows.map(|row| row?).collect::<Result<Vec<_>>>()?;
+    rules.reverse();
+    Ok(rules)
 }
 
 /// 按状态列出，成绩好的、新的在前。
