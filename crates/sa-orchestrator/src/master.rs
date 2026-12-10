@@ -1028,13 +1028,18 @@ pub(crate) async fn handle_failed_task_node(
         let available_switch_tiers =
             compute_distinct_switch_tiers(models.as_ref(), current_bot, used_tier);
 
+        // 经验编号不算做法的一部分：同一句做法换个经验编号，或和步骤兜底同一句，都不算换了做法。
+        let tried_approaches: Vec<String> = tried_keys
+            .iter()
+            .map(|k| approach_base(k).to_string())
+            .collect();
         let planned = pick_next_action(
             &brief,
             &node,
             used_tier,
             &available_switch_tiers,
             &room_bots,
-            &tried_keys,
+            &tried_approaches,
             &tried_notes,
             attempt_count,
             DEFAULT_MAX_STEP_RETRIES,
@@ -1194,12 +1199,24 @@ pub fn prefer_experience(
     if !matches!(planned, PlannedMasterAction::Retry(_)) {
         return planned;
     }
+    let tried: Vec<String> = tried_keys
+        .iter()
+        .map(|k| approach_base(k).to_string())
+        .collect();
     experiences
         .iter()
         .map(|e| experience_plan(e, failed_node, bot_name, current_tier))
-        .find(|p| validate_retry_approach(tried_keys, &p.approach_key, max_retries).is_ok())
+        .find(|p| {
+            validate_retry_approach(&tried, approach_base(&p.approach_key), max_retries).is_ok()
+        })
         .map(PlannedMasterAction::Retry)
         .unwrap_or(planned)
+}
+
+/// 去掉经验编号后的做法标识。
+fn approach_base(key: &str) -> &str {
+    key.split_once(EXPERIENCE_KEY_TAG)
+        .map_or(key, |(base, _)| base)
 }
 
 /// 做法标识里带的经验编号。
@@ -1876,6 +1893,20 @@ mod tests {
                 evidence: None,
             })
             .unwrap();
+        let same_body = engine
+            .save_experience(sa_protocol::SaveExperienceRequest {
+                kind: sa_protocol::ExperienceKind::Strategy,
+                body: exp.body.clone(),
+                origin: None,
+                state: None,
+                code: Some(FailureCode::Test),
+                detail_hash: None,
+                source_task: None,
+                evidence: None,
+            })
+            .unwrap();
+        assert_ne!(same_body.id, exp.id);
+        let found = [exp.clone(), same_body];
         let bots = vec![sample_bot("bot_master", "主控", ModelTier::Strong)];
         let brief = sample_brief(1.0, 2.0);
         let node = sample_failed_node("bot_master", FailureCode::Test);
@@ -1892,7 +1923,7 @@ mod tests {
                     attempt,
                     DEFAULT_MAX_STEP_RETRIES,
                 ),
-                std::slice::from_ref(&exp),
+                &found,
                 &node,
                 "主控",
                 ModelTier::Strong,
