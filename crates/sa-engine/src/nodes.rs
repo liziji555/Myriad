@@ -142,11 +142,20 @@ impl Engine {
         sig: &FailureSignature,
     ) -> Result<FailureSignatureRecord> {
         let now = now_ms();
+        // 回放时不累计：否则下一次真失败一出现就够了起草的次数。
+        if !self.learning() {
+            return Ok(FailureSignatureRecord {
+                code: sig.code,
+                detail_hash: sig.detail_hash.clone(),
+                detail: sig.detail.clone(),
+                first_seen: now,
+                last_seen: now,
+                count: 0,
+            });
+        }
         Ok(self.store.write(|tx| {
             let record = nodes::record_signature(tx, sig, now)?;
-            if self.learning() {
-                crate::antigens::after_failure(tx, sig, now);
-            }
+            crate::antigens::after_failure(tx, sig, now);
             Ok(record)
         })?)
     }
@@ -194,7 +203,7 @@ impl Engine {
 }
 
 /// 在现有写事务内原子完成节点收尾、写入失败签名并追加 `node.updated` 事件。
-/// `learn` 为假时（回放）不起草免疫规则、不给规则记「拦了还失败」、不算进画像。
+/// `learn` 为假时（回放）不累计失败签名、不起草免疫规则、不给规则记「拦了还失败」、不算进画像。
 pub(crate) fn finish_node_in_tx(
     tx: &sa_store::Transaction<'_>,
     id: &NodeId,
@@ -230,13 +239,11 @@ pub(crate) fn finish_node_in_tx(
         node.trajectory_path = finish.trajectory_path.clone();
     }
     nodes::update(tx, &node)?;
-    for sig in &node.signatures {
-        nodes::record_signature(tx, sig, now)?;
-        if learn {
+    if learn {
+        for sig in &node.signatures {
+            nodes::record_signature(tx, sig, now)?;
             crate::antigens::after_failure(tx, sig, now);
         }
-    }
-    if learn {
         crate::retire::after_node_failed(tx, &node, now)?;
         crate::profile::after_node_finished(tx, &node, now)?;
     }

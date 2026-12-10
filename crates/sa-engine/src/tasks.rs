@@ -296,8 +296,8 @@ impl Engine {
                         detail,
                     );
                     let now = now_ms();
-                    sa_store::nodes::record_signature(tx, &sig, now)?;
                     if self.learning() {
+                        sa_store::nodes::record_signature(tx, &sig, now)?;
                         crate::antigens::after_failure(tx, &sig, now);
                     }
                 }

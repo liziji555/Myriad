@@ -443,6 +443,10 @@ mod tests {
         engine.record_failure_signature(&sig).unwrap();
         engine.record_failure_signature(&sig).unwrap();
         assert!(drafts(&engine).is_empty());
+        // 回放时的失败不累计：之后第一次真失败还不够起草。
+        engine.set_learning(true);
+        engine.record_failure_signature(&sig).unwrap();
+        assert!(drafts(&engine).is_empty());
     }
 
     #[test]

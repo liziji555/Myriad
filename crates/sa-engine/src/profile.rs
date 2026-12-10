@@ -604,5 +604,10 @@ mod tests {
         engine.set_learning(true);
         run(&engine, &task, &bot, "s1", false);
         assert_eq!(engine.self_profile().unwrap().entries.len(), 1);
+        assert!(engine
+            .list_reflexes()
+            .unwrap()
+            .iter()
+            .all(|r| !r.name.starts_with("免疫·")));
     }
 }
