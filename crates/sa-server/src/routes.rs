@@ -7,15 +7,16 @@ use axum::http::StatusCode;
 use axum::Json;
 use sa_engine::{AuditFilter, BotPatch, BotProfileOptions, Engine, EngineError, RoutinePatch};
 use sa_protocol::{
-    ApprovalId, AuditPage, Bot, BotId, CheckpointInfo, CreateBotRequest, CreateLinkRequest,
-    CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest, DecideApprovalRequest,
-    EditQueuedRequest, Extensions, HarnessDesk, Health, ImportReport, ImportTemplateRequest, Link,
-    LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice, NoticeId, Pairing,
-    PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, ReflexStats, RewindReport,
-    RewindRequest, Room, RoomId, RoomQueue, Routine, RoutineId, RuleId, SaveModelsRequest,
-    SaveReflexRequest, Share, ShareCall, SharePoll, ShareReply, StopResponse, Task,
-    TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile, TestModelRequest,
-    TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest, UsageSummary,
+    ApprovalId, AuditPage, Bot, BotId, CheckpointInfo, ConfigVersion, CreateBotRequest,
+    CreateLinkRequest, CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest,
+    DecideApprovalRequest, EditQueuedRequest, Extensions, HarnessDesk, Health, ImportReport,
+    ImportTemplateRequest, Link, LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice,
+    NoticeId, Pairing, PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, ReflexStats,
+    RewindReport, RewindRequest, Room, RoomId, RoomQueue, Routine, RoutineId, RuleId,
+    SaveModelsRequest, SaveReflexRequest, SelfProfile, Share, ShareCall, SharePoll, ShareReply,
+    StopResponse, Task, TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile,
+    TestModelRequest, TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest,
+    UsageSummary, VersionDiff,
 };
 use serde::Deserialize;
 
@@ -309,20 +310,25 @@ pub async fn create_bot(
 ) -> Result<(StatusCode, Json<Bot>), AppError> {
     let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
     let bot = blocking(&state, move |engine| {
-        engine.create_bot_with_profile(
-            &body.name,
-            body.tier.unwrap_or(ModelTier::Mid),
-            body.persona.as_deref().unwrap_or(""),
-            body.harness.unwrap_or_default(),
-            body.harness_command.as_deref().unwrap_or(""),
-            BotProfileOptions {
-                is_master: body.is_master,
-                role: body.role,
-                avatar_shape: body.avatar_shape,
-                avatar_color: body.avatar_color,
-                avatar_image: body.avatar_image,
-            },
-        )
+        engine
+            .create_bot_with_profile(
+                &body.name,
+                body.tier.unwrap_or(ModelTier::Mid),
+                body.persona.as_deref().unwrap_or(""),
+                body.harness.unwrap_or_default(),
+                body.harness_command.as_deref().unwrap_or(""),
+                BotProfileOptions {
+                    is_master: body.is_master,
+                    role: body.role,
+                    avatar_shape: body.avatar_shape,
+                    avatar_color: body.avatar_color,
+                    avatar_image: body.avatar_image,
+                },
+            )
+            .and_then(|bot| {
+                engine.record_version("you", &format!("新建了 Bot「{}」", bot.name))?;
+                Ok(bot)
+            })
     })
     .await?;
     Ok((StatusCode::CREATED, Json(bot)))
@@ -349,7 +355,12 @@ pub async fn update_bot(
         avatar_image: body.avatar_image,
     };
     Ok(Json(
-        blocking(&state, move |engine| engine.update_bot(&bot_id, patch)).await?,
+        blocking(&state, move |engine| {
+            let bot = engine.update_bot(&bot_id, patch)?;
+            engine.record_version("you", &format!("改了 Bot「{}」", bot.name))?;
+            Ok(bot)
+        })
+        .await?,
     ))
 }
 
@@ -358,7 +369,14 @@ pub async fn delete_bot(
     State(state): State<AppState>,
     Path(bot_id): Path<BotId>,
 ) -> Result<StatusCode, AppError> {
-    blocking(&state, move |engine| engine.delete_bot(&bot_id)).await?;
+    blocking(&state, move |engine| {
+        let name = engine.get_bot(&bot_id).map(|bot| bot.name).ok();
+        engine.delete_bot(&bot_id)?;
+        let name = name.unwrap_or_else(|| bot_id.to_string());
+        engine.record_version("you", &format!("删除了 Bot「{name}」"))?;
+        Ok(())
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -603,7 +621,163 @@ pub async fn get_node(
     Ok(Json(node))
 }
 
+#[derive(Deserialize)]
+pub struct TracePageQuery {
+    #[serde(default)]
+    offset: usize,
+    limit: Option<usize>,
+}
+
+#[derive(serde::Serialize)]
+pub struct TracePage {
+    items: Vec<serde_json::Value>,
+    total: usize,
+}
+
+/// 一个节点的轨迹，分页读。
+pub async fn node_trace(
+    State(state): State<AppState>,
+    Path(node_id): Path<sa_protocol::NodeId>,
+    Query(query): Query<TracePageQuery>,
+) -> Result<Json<TracePage>, AppError> {
+    let records = blocking(&state, move |engine| engine.node_trace(&node_id)).await?;
+    let total = records.len();
+    let limit = query.limit.unwrap_or(500).clamp(1, 5000);
+    let items = records.into_iter().skip(query.offset).take(limit).collect();
+    Ok(Json(TracePage { items, total }))
+}
+
+#[derive(Deserialize)]
+pub struct TraceSearchQuery {
+    node: Option<String>,
+    task: Option<String>,
+    code: Option<String>,
+    since: Option<i64>,
+    text: Option<String>,
+    limit: Option<u32>,
+}
+
+#[derive(serde::Serialize)]
+pub struct TraceItems {
+    items: Vec<serde_json::Value>,
+}
+
+/// 按节点、任务、失败签名（如 `F-TEST`）、开始时间（毫秒）和文字查轨迹。
+pub async fn search_traces(
+    State(state): State<AppState>,
+    Query(query): Query<TraceSearchQuery>,
+) -> Result<Json<TraceItems>, AppError> {
+    let code = match query.code.as_deref() {
+        Some(raw) => Some(
+            sa_protocol::FailureCode::parse(raw)
+                .ok_or_else(|| AppError::bad_request(format!("没有这种失败签名：{raw}")))?,
+        ),
+        None => None,
+    };
+    let filter = sa_engine::TraceQuery {
+        node: query.node.map(sa_protocol::NodeId::from),
+        task: query.task.map(TaskId::from),
+        code,
+        since_ms: query.since,
+        text: query.text,
+        limit: query.limit,
+    };
+    let items = blocking(&state, move |engine| engine.search_traces(&filter)).await?;
+    Ok(Json(TraceItems { items }))
+}
+
+#[derive(serde::Serialize)]
+pub struct VersionList {
+    items: Vec<ConfigVersion>,
+}
+
+/// 全部配置版本，新的在前。
+/// 自我画像：每一格的历史成绩和每个配置版本的预估准确度（P3-4）。
+pub async fn self_profile(State(state): State<AppState>) -> Result<Json<SelfProfile>, AppError> {
+    Ok(Json(
+        blocking(&state, |engine| engine.self_profile()).await?,
+    ))
+}
+
+pub async fn list_versions(State(state): State<AppState>) -> Result<Json<VersionList>, AppError> {
+    let items = blocking(&state, |engine| engine.list_versions()).await?;
+    Ok(Json(VersionList { items }))
+}
+
+pub async fn get_version(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ConfigVersion>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.get_version(&id)).await?,
+    ))
+}
+
+pub async fn diff_versions(
+    State(state): State<AppState>,
+    Path((from, to)): Path<(String, String)>,
+) -> Result<Json<VersionDiff>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.diff_versions(&from, &to)).await?,
+    ))
+}
+
+/// 切到一个版本（回滚也用它）。
+pub async fn activate_version(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ConfigVersion>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.activate_version(&id)).await?,
+    ))
+}
+
 /// 任务操作的请求体可以不带；带了就必须是合法的 JSON。
+#[derive(Deserialize)]
+pub struct ArtifactQuery {
+    #[serde(default)]
+    offset: u64,
+    limit: Option<usize>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ArtifactPage {
+    /// 按 UTF-8 解出来的内容；切在多字节字符中间时那几个字节会变成替换符。
+    content: String,
+    total_size: u64,
+    eof: bool,
+}
+
+/// 读一个产物，按字节分段。
+pub async fn get_artifact(
+    State(state): State<AppState>,
+    Path(artifact): Path<String>,
+    Query(query): Query<ArtifactQuery>,
+) -> Result<Json<ArtifactPage>, AppError> {
+    let store = state
+        .orchestrator
+        .artifacts()
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "没有启用产物库"))?;
+    if store.locate(&artifact).is_none() {
+        return Err(AppError::bad_request(format!("{artifact} 不是产物句柄")));
+    }
+    let limit = query.limit.unwrap_or(256 * 1024).clamp(1, 4 * 1024 * 1024);
+    let slice = tokio::task::spawn_blocking(move || store.read(&artifact, query.offset, limit))
+        .await
+        .map_err(AppError::internal)?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                AppError::new(StatusCode::NOT_FOUND, "not_found", "没有这个产物")
+            }
+            _ => AppError::internal(e),
+        })?;
+    Ok(Json(ArtifactPage {
+        content: String::from_utf8_lossy(&slice.bytes).into_owned(),
+        total_size: slice.total,
+        eof: slice.eof,
+    }))
+}
+
 fn action_body(body: &Bytes) -> Result<TaskActionRequest, AppError> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(TaskActionRequest::default());

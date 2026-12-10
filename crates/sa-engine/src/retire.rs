@@ -54,6 +54,15 @@ impl Engine {
             reflex.enabled = enabled;
             reflex.updated_at = now;
             store::update(tx, &reflex)?;
+            crate::versions::record_in_tx(
+                tx,
+                "you",
+                &format!(
+                    "{}了规则「{}」",
+                    if enabled { "打开" } else { "停用" },
+                    reflex.name
+                ),
+            )?;
             audit_in_tx(
                 tx,
                 Audit::user(

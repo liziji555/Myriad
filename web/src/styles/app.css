@@ -6013,6 +6013,16 @@ button.sa-row:hover {
 .sa-plan-counts [data-status="failed"] {
   color: var(--sa-danger);
 }
+.sa-plan-estimate {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--sa-text-muted);
+}
+.sa-plan-estimate-weak {
+  color: var(--sa-warn);
+}
 .sa-plan-bar {
   height: 4px;
   border-radius: 999px;

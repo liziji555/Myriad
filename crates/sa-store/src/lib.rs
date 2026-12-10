@@ -19,6 +19,7 @@ pub mod messages;
 pub mod nodes;
 pub mod notices;
 pub mod plans;
+pub mod profile;
 pub mod queue;
 pub mod reflexes;
 pub mod rooms;
@@ -27,6 +28,7 @@ pub mod rules;
 pub mod sessions;
 pub mod tasks;
 pub mod usage;
+pub mod versions;
 
 pub use error::StoreError;
 pub use migrate::LATEST_SCHEMA_VERSION;

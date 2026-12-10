@@ -79,6 +79,9 @@ pub enum EventKind {
     /// 节点状态或观察器结论变了。payload 是完整的 [`crate::Node`]。
     #[serde(rename = "node.updated")]
     NodeUpdated,
+    /// 切换了当前配置版本（回滚也是它）。payload 是完整的 [`crate::ConfigVersion`]。
+    #[serde(rename = "version.activated")]
+    VersionActivated,
     /// 插件安装、状态变化、版本切换或卸载。payload 是 [`crate::PluginUpdatedEvent`]。
     #[serde(rename = "plugin.updated")]
     PluginUpdated,
@@ -112,6 +115,7 @@ impl EventKind {
             Self::HandoffUpdated => "handoff.updated",
             Self::PlanUpdated => "plan.updated",
             Self::NodeUpdated => "node.updated",
+            Self::VersionActivated => "version.activated",
             Self::PluginUpdated => "plugin.updated",
         }
     }
@@ -143,6 +147,7 @@ impl EventKind {
             "handoff.updated" => Some(Self::HandoffUpdated),
             "plan.updated" => Some(Self::PlanUpdated),
             "node.updated" => Some(Self::NodeUpdated),
+            "version.activated" => Some(Self::VersionActivated),
             "plugin.updated" => Some(Self::PluginUpdated),
             _ => None,
         }
@@ -202,6 +207,7 @@ mod tests {
             EventKind::HandoffUpdated,
             EventKind::PlanUpdated,
             EventKind::NodeUpdated,
+            EventKind::VersionActivated,
             EventKind::PluginUpdated,
         ] {
             assert_eq!(EventKind::parse(kind.as_str()), Some(kind));

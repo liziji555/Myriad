@@ -205,6 +205,20 @@ pub fn build_situation_brief(
 
     // 汇总与当前局面相关的经验候选：步骤 fallback + 失败签名针对性建议 + 外部经验条目，再严格裁剪到 ≤ 800 token。
     let mut raw_experiences: Vec<String> = vec![];
+    if let Some(estimate) = plan.as_ref().and_then(|p| p.estimate.as_ref()) {
+        for e in estimate
+            .steps
+            .iter()
+            .filter(|e| estimate.weak.contains(&e.step_id))
+        {
+            raw_experiences.push(format!(
+                "步骤 {} 这类活历史成功率约 {:.0}%（{} 次）：派活前先告诉用户，建议换更强的模型或拆小",
+                e.step_id,
+                e.success * 100.0,
+                e.samples
+            ));
+        }
+    }
     if let Some(p) = &plan {
         for s in &p.steps {
             if !s.fallback.trim().is_empty() && s.status != StepStatus::Done {
@@ -971,6 +985,24 @@ pub(crate) async fn handle_failed_task_node(
             .count();
         let attempt_count = chain_len.max(wave_failed_nodes).max(tried_keys.len());
 
+        let failed_step = node.step_id.as_deref().and_then(|id| {
+            engine
+                .latest_plan(&tid)
+                .ok()
+                .flatten()?
+                .steps
+                .into_iter()
+                .find(|s| s.id == id)
+        });
+        let route = rank_by_profile(
+            &engine,
+            &room_bots,
+            failed_step.as_ref(),
+            &node,
+            &tried_keys,
+        );
+        let room_bots = route.bots;
+
         let current_bot = room_bots.iter().find(|b| b.id == node.bot_id);
         let available_switch_tiers =
             compute_distinct_switch_tiers(models.as_ref(), current_bot, used_tier);
@@ -1006,6 +1038,19 @@ pub(crate) async fn handle_failed_task_node(
                 } else {
                     None
                 };
+                if !route.candidates.is_empty() {
+                    engine.append_task_trace(
+                        &tid,
+                        "route",
+                        json!({
+                            "step": node.step_id,
+                            "chosen": plan.bot_id,
+                            "change": plan.kind,
+                            "explored": route.explored,
+                            "candidates": route.candidates,
+                        }),
+                    );
+                }
                 // 原子提交：标记旧节点 Reported + 记录 Retry 决策 + 任务回到 Open（绝不重置 spend_floor，且不受 8000 字长简介阻塞）。
                 engine.queue_auto_retry(
                     &tid,
@@ -1071,6 +1116,81 @@ pub(crate) async fn handle_failed_task_node(
             tracing::warn!(task = %task_id, "主控失败处理未完成：{error}");
         }
     }
+}
+
+/// 每 10 次换 Bot 有 1 次故意不选画像分最高的，免得新 Bot 一直没有样本（01 第 3 节）。
+const EXPLORE_EVERY: u64 = 10;
+/// 画像分 = 预计成功率 − 每单位花费扣这么多分：成功率差不多时选便宜的。
+const COST_WEIGHT: f64 = 0.05;
+
+pub(crate) struct ProfileRoute {
+    /// 按画像分从高到低排好的房间 Bot，换 Bot 时按这个顺序挑。
+    pub bots: Vec<Bot>,
+    pub candidates: Vec<Value>,
+    pub explored: bool,
+}
+
+/// 用自我画像给可以接手的 Bot 排序。没有失败的步骤（还没建计划）时不排。
+pub(crate) fn rank_by_profile(
+    engine: &Engine,
+    room_bots: &[Bot],
+    step: Option<&sa_protocol::PlanStep>,
+    failed: &Node,
+    tried_keys: &[String],
+) -> ProfileRoute {
+    let Some(step) = step else {
+        return ProfileRoute {
+            bots: room_bots.to_vec(),
+            candidates: vec![],
+            explored: false,
+        };
+    };
+    let mut scored: Vec<(f64, Bot, Value)> = room_bots
+        .iter()
+        .map(|bot| {
+            let Ok(e) = engine.estimate_step(bot, step) else {
+                return (0.0, bot.clone(), json!({ "bot": bot.id }));
+            };
+            let score = e.success - COST_WEIGHT * e.cost;
+            let detail = json!({
+                "bot": bot.id,
+                "score": (score * 1000.0).round() / 1000.0,
+                "success": e.success,
+                "cost": e.cost,
+                "samples": e.samples,
+                "basis": e.basis,
+            });
+            (score, bot.clone(), detail)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let others: Vec<usize> = scored
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, b, _))| {
+            b.id != failed.bot_id
+                && b.enabled
+                && !tried_keys.contains(&sa_engine::canonical_approach_key(&b.id, b.tier, ""))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let explored =
+        others.len() >= 2 && stable_hash(failed.id.as_str()).is_multiple_of(EXPLORE_EVERY);
+    if explored {
+        scored.swap(others[0], others[1]);
+    }
+    let candidates = scored.iter().map(|(_, _, d)| d.clone()).collect();
+    ProfileRoute {
+        bots: scored.into_iter().map(|(_, b, _)| b).collect(),
+        candidates,
+        explored,
+    }
+}
+
+fn stable_hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 /// `ask_user` 主控工具（05 接口 第 6 节、01 主控与执行 第 1.3 节「问你」）：
@@ -1426,6 +1546,104 @@ mod tests {
     use sa_protocol::{
         BotKind, FailureSignature, Harness, NodeId, NodeSourceKind, RoomId, StepEffect,
     };
+
+    #[test]
+    fn switching_bots_prefers_the_one_the_profile_says_does_this_step_best() {
+        use sa_engine::{NewNode, NewTask, NodeFinish};
+        let engine = Engine::new(sa_store::Store::open_in_memory().unwrap()).unwrap();
+        let room = engine.create_room("开发").unwrap();
+        let mut bots = vec![];
+        for name in ["主控", "慢手", "快手"] {
+            let bot = engine.create_bot(name, ModelTier::Mid, "").unwrap();
+            engine.add_room_member(&room.id, &bot.id).unwrap();
+            bots.push(bot);
+        }
+        let task = engine
+            .create_task(NewTask {
+                room_id: room.id.clone(),
+                title: "画像路由".into(),
+                scope: "测试".into(),
+                acceptance: String::new(),
+                owner_bot_id: Some(bots[0].id.clone()),
+                created_by: sa_protocol::Sender::User,
+                workspace: String::new(),
+            })
+            .unwrap();
+        let step = sa_protocol::PlanStep {
+            id: "s1".into(),
+            goal: "改代码".into(),
+            role: "写代码".into(),
+            needs: vec![],
+            effect: StepEffect::Write,
+            touches: vec!["src/lib.rs".into()],
+            check: String::new(),
+            budget: None,
+            fallback: String::new(),
+            status: StepStatus::Pending,
+            outcome: String::new(),
+        };
+        engine
+            .update_plan(&task.id, vec![step.clone()], "初始计划")
+            .unwrap();
+        let mut last = None;
+        for (bot, ok) in [(&bots[1], false), (&bots[2], true), (&bots[0], false)] {
+            for _ in 0..5 {
+                let node = engine
+                    .create_node(NewNode {
+                        source_kind: NodeSourceKind::TaskRun,
+                        source_id: "run".into(),
+                        room_id: room.id.clone(),
+                        task_id: Some(task.id.clone()),
+                        step_id: Some("s1".into()),
+                        bot_id: bot.id.clone(),
+                        version_id: String::new(),
+                        retry_of: None,
+                        state: NodeState::Running,
+                    })
+                    .unwrap();
+                let (state, verdict) = if ok {
+                    (NodeState::Succeeded, NodeVerdict::Success)
+                } else {
+                    (NodeState::Failed, NodeVerdict::Failure)
+                };
+                last = Some(
+                    engine
+                        .finish_node(
+                            &node.id,
+                            NodeFinish {
+                                state,
+                                verdict,
+                                verdict_note: String::new(),
+                                signatures: vec![],
+                                cost: 0.1,
+                                trajectory_path: String::new(),
+                            },
+                        )
+                        .unwrap(),
+                );
+            }
+        }
+        let failed = last.unwrap();
+        let route = rank_by_profile(&engine, &bots, Some(&step), &failed, &[]);
+        let order: Vec<&str> = route.bots.iter().map(|b| b.name.as_str()).collect();
+        if route.explored {
+            assert_eq!(order[0], "慢手");
+        } else {
+            assert_eq!(order[0], "快手");
+        }
+        assert_eq!(route.candidates.len(), 3);
+        assert_eq!(route.candidates[0]["basis"], "exact");
+        assert!(rank_by_profile(&engine, &bots, None, &failed, &[])
+            .candidates
+            .is_empty());
+        // 只剩一个没试过的 Bot 时不探索：已经试过的 Bot 不会占掉第二名。
+        let tried: Vec<String> = bots
+            .iter()
+            .filter(|b| b.name == "快手")
+            .map(|b| sa_engine::canonical_approach_key(&b.id, b.tier, ""))
+            .collect();
+        assert!(!rank_by_profile(&engine, &bots, Some(&step), &failed, &tried).explored);
+    }
 
     fn sample_bot(id: &str, name: &str, tier: ModelTier) -> Bot {
         Bot {

@@ -5,6 +5,7 @@ import {
   isLatestDelivery,
   mergeTasks,
   planOf,
+  planEstimateLine,
   planSummary,
   resetBoard,
   runsOf,
@@ -193,6 +194,27 @@ describe("task plans", () => {
       pending: 0,
       failed: 0,
       cancelled: 0,
+    });
+  });
+
+  it("shows the estimate and names weak steps by their goal", () => {
+    expect(planEstimateLine(rev(1, "pending"))).toBeNull();
+    const plan: PlanRevision = {
+      ...rev(1, "pending"),
+      estimate: {
+        success: 0.35,
+        cost: 1.234,
+        time_ms: 14 * 60_000 + 1,
+        steps: [
+          { step_id: "s1", success: 0.7, cost: 0.6, time_ms: 1, samples: 0, basis: "default" },
+          { step_id: "s2", success: 0.5, cost: 0.634, time_ms: 1, samples: 8, basis: "exact" },
+        ],
+        weak: ["s2"],
+      },
+    };
+    expect(planEstimateLine(plan)).toEqual({
+      summary: "预计成功率约 35% · 花费约 1.23 · 约 15 分钟",
+      weak: ["第二步"],
     });
   });
 });

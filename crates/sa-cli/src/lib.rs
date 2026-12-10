@@ -2,6 +2,7 @@
 
 mod app;
 mod audit;
+mod cassette;
 mod chat;
 mod config;
 mod doctor;
@@ -10,6 +11,7 @@ mod link;
 mod models;
 mod paths;
 mod plugin;
+mod profile;
 mod remote;
 mod routine;
 mod scaffold;
@@ -18,8 +20,10 @@ mod service;
 mod share;
 mod task;
 mod team;
+mod trace;
 mod update;
 mod usage;
+mod version;
 
 pub use app::{init_logging, RunArgs};
 pub use paths::DataDir;
@@ -100,6 +104,27 @@ enum Command {
     Usage,
     /// 审计日志：谁在什么时候批准了什么、执行了什么、改了什么（不能和 sa serve 同时运行）
     Audit(audit::AuditArgs),
+    /// 节点轨迹：看一个节点做了什么，或跨节点按失败签名、时间、文字查（不能和 sa serve 同时运行）
+    Trace {
+        #[command(subcommand)]
+        command: trace::TraceCommand,
+    },
+    /// 自我画像：每类活交给哪个 Bot 做的成功率、花费、耗时，和预估准不准（不能和 sa serve 同时运行）
+    Profile {
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 录下的模型响应：录了多少条，回放命中多少次
+    Cassette {
+        #[command(subcommand)]
+        command: cassette::CassetteCommand,
+    },
+    /// 配置版本：列出、查看、比较、切换（回滚也用它）（不能和 sa serve 同时运行）
+    Version {
+        #[command(subcommand)]
+        command: version::VersionCommand,
+    },
     /// 检查配置、密钥、数据库、端口是否正常（加 --json 导出脱敏诊断报告）
     Doctor {
         /// 以脱敏 JSON 格式导出诊断报告（不含密钥或聊天内容）
@@ -139,6 +164,10 @@ pub fn run() -> ExitCode {
         Command::Task(args) => task::run(&data_dir, args),
         Command::Usage => usage::run(&data_dir),
         Command::Audit(args) => audit::run(&data_dir, args),
+        Command::Trace { command } => trace::run(&data_dir, command),
+        Command::Profile { json } => profile::run(&data_dir, json),
+        Command::Cassette { command } => cassette::run(&data_dir, command),
+        Command::Version { command } => version::run(&data_dir, command),
         Command::Doctor { json } => Ok(doctor::run_with_options(&data_dir, json)),
         Command::Update(args) => update::run(args).map(|()| ExitCode::SUCCESS),
     });

@@ -33,6 +33,17 @@ pub struct Config {
     /// 生命周期钩子（PreToolUse / PostToolUse / Stop）。老配置没有这一节，默认空。
     #[serde(default)]
     pub hooks: Vec<sa_tools::HookRule>,
+    /// 录制与回放模型响应。老配置没有这一节，默认只录不放。
+    #[serde(default)]
+    pub cassettes: Cassettes,
+}
+
+/// 模型响应的录制与回放（`<数据目录>/cassettes/`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Cassettes {
+    /// `record`：每次都调用模型并录下来；`replay`：录过的直接放、不花钱，没录过的才调用；`off`：不录。
+    pub mode: sa_llm::CassetteMode,
 }
 
 /// 房间里的对话怎么跑。
@@ -563,6 +574,29 @@ mod tests {
         );
         std::fs::write(&path, "not toml [").unwrap();
         assert!(Config::load_or_default(&path).is_err());
+    }
+
+    #[test]
+    fn cassettes_record_by_default_and_can_switch_to_replay() {
+        let config = Config::parse(DEFAULT_CONFIG_TOML).unwrap();
+        assert_eq!(config.cassettes.mode, sa_llm::CassetteMode::Record);
+        let cut = DEFAULT_CONFIG_TOML.find("[cassettes]").unwrap();
+        let end = cut
+            + DEFAULT_CONFIG_TOML[cut..]
+                .find("mode = \"record\"\n")
+                .unwrap()
+            + 16;
+        let old = format!(
+            "{}{}",
+            &DEFAULT_CONFIG_TOML[..cut],
+            &DEFAULT_CONFIG_TOML[end..]
+        );
+        assert_eq!(Config::parse(&old).unwrap().cassettes, Cassettes::default());
+        let replay = DEFAULT_CONFIG_TOML.replace("mode = \"record\"", "mode = \"replay\"");
+        assert_eq!(
+            Config::parse(&replay).unwrap().cassettes.mode,
+            sa_llm::CassetteMode::Replay
+        );
     }
 
     #[test]

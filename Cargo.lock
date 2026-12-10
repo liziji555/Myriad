@@ -2037,10 +2037,14 @@ dependencies = [
  "axum",
  "eventsource-stream",
  "futures-util",
+ "hex",
+ "regex",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -2082,6 +2086,7 @@ name = "sa-plugin"
 version = "2.1.1"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "hex",
  "jsonschema",
  "sa-protocol",

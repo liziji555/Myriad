@@ -360,6 +360,7 @@ impl Tool for PlanUpdateTool {
                     steps: validated_steps,
                     diff: vec![],
                     created_at: 0,
+                    estimate: None,
                 };
                 let target_slot = crate::scheduler::task_slot_from_plan(
                     &self.room_id,
