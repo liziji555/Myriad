@@ -22,22 +22,29 @@ pub fn frontend_is_embedded() -> bool {
 }
 
 fn accepts_gzip(headers: &HeaderMap) -> bool {
-    headers
+    let mut gzip = None;
+    let mut any = None;
+    for item in headers
         .get_all(ACCEPT_ENCODING)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-        .any(|item| {
-            let mut parts = item.split(';');
-            let coding = parts.next().unwrap_or_default().trim();
-            let refused = parts.any(|p| {
-                p.trim()
-                    .strip_prefix("q=")
-                    .and_then(|q| q.trim().parse::<f32>().ok())
-                    .is_some_and(|q| q == 0.0)
-            });
-            !refused && (coding.eq_ignore_ascii_case("gzip") || coding == "*")
-        })
+    {
+        let mut parts = item.split(';');
+        let coding = parts.next().unwrap_or_default().trim();
+        let accepted = !parts.any(|p| {
+            let p = p.trim();
+            p.get(..2).is_some_and(|k| k.eq_ignore_ascii_case("q="))
+                && p[2..].trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+        });
+        if coding.eq_ignore_ascii_case("gzip") {
+            gzip = Some(gzip.unwrap_or(false) || accepted);
+        } else if coding == "*" {
+            any = Some(any.unwrap_or(false) || accepted);
+        }
+    }
+    // 明确写了 gzip 的以它为准，没写才看通配符。
+    gzip.or(any).unwrap_or(false)
 }
 
 /// 不接受 gzip 的客户端拿到解压后的原文。
@@ -99,6 +106,12 @@ mod tests {
         assert!(!accepts_gzip(&headers));
         headers.insert(ACCEPT_ENCODING, "identity".parse().unwrap());
         assert!(!accepts_gzip(&headers));
+        headers.insert(ACCEPT_ENCODING, "gzip;q=0, *".parse().unwrap());
+        assert!(!accepts_gzip(&headers));
+        headers.insert(ACCEPT_ENCODING, "gzip; Q=0".parse().unwrap());
+        assert!(!accepts_gzip(&headers));
+        headers.insert(ACCEPT_ENCODING, "*;q=0.5".parse().unwrap());
+        assert!(accepts_gzip(&headers));
     }
 
     #[test]
