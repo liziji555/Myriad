@@ -873,10 +873,22 @@ pub(crate) fn project_scope(root: &str, share: Option<&str>) -> String {
 }
 
 /// 你定下的、在这个房间的项目里算数的规矩；读不出来只记警告，不耽误回复。
-pub(crate) async fn user_rules(shared: &Arc<Shared>, share: Option<&str>) -> String {
+/// 外链房间（Telegram / GitHub）和持久记忆一样不带，免得外面的人问出你的规矩。
+pub(crate) async fn user_rules(
+    shared: &Arc<Shared>,
+    room_id: &RoomId,
+    share: Option<&str>,
+) -> String {
     let project = project_scope(&shared.settings.fence.root_display(), share);
-    let engine = shared.engine.clone();
-    match room::db(move || engine.user_rules_block(Some(&project))).await {
+    let (engine, room) = (shared.engine.clone(), room_id.clone());
+    match room::db(move || {
+        if engine.list_links()?.iter().any(|link| link.room_id == room) {
+            return Ok(String::new());
+        }
+        engine.user_rules_block(Some(&project))
+    })
+    .await
+    {
         Ok(block) => block,
         Err(error) => {
             tracing::warn!("读不出你定的规矩：{error}");

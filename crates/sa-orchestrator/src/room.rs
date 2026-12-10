@@ -998,7 +998,7 @@ async fn turn(
                 base_system_prompt.push_str("\n\n");
                 base_system_prompt.push_str(&memory_block);
             }
-            let rules = crate::user_rules(shared, share.as_deref()).await;
+            let rules = crate::user_rules(shared, room_id, share.as_deref()).await;
             if !rules.is_empty() {
                 base_system_prompt.push_str("\n\n");
                 base_system_prompt.push_str(rules.trim_end());
@@ -1698,7 +1698,7 @@ async fn harness_turn(
                 trace.annotate(serde_json::json!({ "workdir": workdir.path }));
             }
             let resume = resume_of(bot, &desk);
-            let rules = crate::user_rules(shared, None).await;
+            let rules = crate::user_rules(shared, room_id, None).await;
             let prompt = harness_prompt(bot, &said, resume.is_some(), &workdir.path, &rules);
             let mcp_servers = shared.mcp_specs();
             let acp_scope = crate::harness::acp_scope(room_id, &bot.id);
@@ -1989,7 +1989,7 @@ async fn shared_harness(
     if let Some(trace) = &observer.trace {
         trace.annotate(serde_json::json!({ "workdir": workdir.path }));
     }
-    let rules = crate::user_rules(shared, Some(name)).await;
+    let rules = crate::user_rules(shared, room_id, Some(name)).await;
     let prompt = harness_prompt(bot, said, resume.is_some(), &workdir.path, &rules);
     let job = share_desk::Run {
         workdir,
