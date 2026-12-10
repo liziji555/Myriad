@@ -264,6 +264,10 @@ impl Engine {
                 }
             }
         }
+        // 失败都亮了，但还没有能证明不误报的成功节点：先不下结论，下个节点结束时再验。
+        if check.failures > 0 && check.caught == check.failures && check.baseline == 0 {
+            return Ok(check);
+        }
         if check.failures > 0 {
             check.passed = Some(check.caught == check.failures && check.false_alarms.is_empty());
         }
@@ -668,6 +672,25 @@ mod tests {
         assert_eq!((check.failures, check.caught), (2, 0));
         assert_eq!(check.passed, Some(false));
         assert!(!lab.engine.get_reflex(&rule.id).unwrap().unwrap().enabled);
+    }
+
+    #[test]
+    fn without_a_successful_node_the_draft_waits() {
+        let lab = lab();
+        let sig = panic_signature();
+        let output = format!("{PANIC}\ntest result: FAILED");
+        run(&lab, &output, Some(&sig));
+        run(&lab, &output, Some(&sig));
+        let rule = drafts(&lab.engine).remove(0);
+        let check = lab.engine.verify_antibodies().unwrap().remove(0);
+        assert_eq!((check.failures, check.baseline), (2, 0));
+        assert_eq!(check.passed, None);
+        assert!(!lab.engine.get_reflex(&rule.id).unwrap().unwrap().enabled);
+
+        run(&lab, "test result: ok", None);
+        let check = lab.engine.verify_antibodies().unwrap().remove(0);
+        assert_eq!(check.passed, Some(true));
+        assert!(lab.engine.get_reflex(&rule.id).unwrap().unwrap().enabled);
     }
 
     #[test]
