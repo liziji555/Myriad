@@ -211,6 +211,51 @@ pub fn any_enabled(conn: &Connection) -> Result<bool> {
     )?)
 }
 
+/// 切换版本前的规则全集存一份，切换时间记为 `at`。
+pub fn push_snapshot(conn: &Connection, at: Millis, reflexes: &[Reflex]) -> Result<()> {
+    let json = serde_json::to_string(reflexes)
+        .map_err(|e| StoreError::Corrupt(format!("规则快照无法序列化：{e}")))?;
+    conn.execute(
+        "INSERT INTO reflex_snapshots (activated_at, reflexes_json) VALUES (?1, ?2)",
+        params![at, json],
+    )?;
+    Ok(())
+}
+
+/// `since` 之后第一次切换版本前的规则全集；之后没切换过时为 `None`。
+pub fn snapshot_after(conn: &Connection, since: Millis) -> Result<Option<Vec<Reflex>>> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT reflexes_json FROM reflex_snapshots WHERE activated_at > ?1
+             ORDER BY activated_at, rowid LIMIT 1",
+            params![since],
+            |row| row.get(0),
+        )
+        .optional()?;
+    json.map(|j| {
+        serde_json::from_str(&j)
+            .map_err(|e| StoreError::Corrupt(format!("reflex_snapshots 损坏：{e}")))
+    })
+    .transpose()
+}
+
+pub fn has_snapshot_after(conn: &Connection, since: Millis) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM reflex_snapshots WHERE activated_at > ?1)",
+        params![since],
+        |row| row.get(0),
+    )?)
+}
+
+/// 去掉在 `until` 及以前切换时存的快照（之后才开始的节点用不到它们）。
+pub fn prune_snapshots(conn: &Connection, until: Millis) -> Result<()> {
+    conn.execute(
+        "DELETE FROM reflex_snapshots WHERE activated_at <= ?1",
+        params![until],
+    )?;
+    Ok(())
+}
+
 /// 这个会话里有没有等着送的提醒。
 pub fn has_pending(conn: &Connection, scope: &str) -> Result<bool> {
     Ok(conn.query_row(

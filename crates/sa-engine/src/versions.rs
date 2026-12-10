@@ -276,8 +276,8 @@ impl Engine {
     /// 发 `version.activated`。正在跑的节点不受影响，下一个节点用这个版本的配置。
     pub fn activate_version(&self, id: &str) -> Result<ConfigVersion> {
         let id = id.trim().to_string();
-        let now = now_ms();
         let (version, seq) = self.store.write(|tx| {
+            let now = now_ms();
             // 中途发现恢复不了（比如重名）要整个撤回：`write` 只在返回存储错误时回滚，这里用保存点自己撤。
             tx.execute_batch("SAVEPOINT activate_version")?;
             let out = activate_in_tx(tx, &id, now);
@@ -301,6 +301,14 @@ fn activate_in_tx(
     let Some(mut version) = versions::get(tx, id)? else {
         return Ok(Err(EngineError::NotFound(format!("没有版本 {id}"))));
     };
+    // 正在跑的节点不受这次切换影响：切换前的规则存一份给它们用，它们都结束后清掉。
+    match sa_store::nodes::oldest_active_start(tx)? {
+        Some(oldest) => {
+            reflexes::prune_snapshots(tx, oldest)?;
+            reflexes::push_snapshot(tx, now, &reflexes::list(tx)?)?;
+        }
+        None => reflexes::prune_snapshots(tx, now)?,
+    }
     let prompts = load_tree(tx, version.items.get("prompts"))?;
     let team = load_tree(tx, version.items.get("team"))?;
     let strategies = load_tree(tx, version.items.get("strategies"))?;
@@ -606,6 +614,103 @@ mod tests {
         assert_eq!(start_node(&engine), "v1");
         assert_eq!(engine.list_versions().unwrap().len(), 2);
         assert!(engine.activate_version("v9").is_err());
+    }
+
+    #[test]
+    fn a_running_node_keeps_the_rules_it_started_with() {
+        let engine = engine();
+        engine.create_reflex(guard("别删")).unwrap();
+        engine.record_version("you", "加规则").unwrap();
+        start_node(&engine);
+        let scope = |started_at| crate::ReflexScope {
+            room_id: engine.list_rooms().unwrap().remove(0).id,
+            bot_id: master(&engine).id,
+            session: "s1".into(),
+            started_at,
+        };
+        let running = scope(Some(crate::now_ms()));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+
+        engine.activate_version("v1").unwrap();
+        let blocked = |scope: &crate::ReflexScope| {
+            engine
+                .reflex_guard(scope, "shell", "rm -rf build")
+                .unwrap()
+                .blocked
+                .is_some()
+        };
+        assert!(blocked(&running));
+        assert!(!blocked(&scope(Some(crate::now_ms()))));
+        assert!(!blocked(&scope(None)));
+    }
+
+    #[test]
+    fn an_old_rule_a_running_node_still_uses_does_not_count_toward_the_new_one() {
+        let engine = engine();
+        let observe = |pattern: &str| SaveReflexRequest {
+            pattern: Some(pattern.into()),
+            mode: Some(ReflexMode::Observe),
+            ..guard("别删")
+        };
+        let rule = engine.create_reflex(observe("rm -rf")).unwrap();
+        engine.record_version("you", "加规则").unwrap();
+        engine.update_reflex(&rule.id, observe("drop")).unwrap();
+        engine.record_version("you", "改规则").unwrap();
+        start_node(&engine);
+        let scope = |started_at| crate::ReflexScope {
+            room_id: engine.list_rooms().unwrap().remove(0).id,
+            bot_id: master(&engine).id,
+            session: "s1".into(),
+            started_at,
+        };
+        let running = scope(Some(crate::now_ms()));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+
+        engine.activate_version("v2").unwrap();
+        for _ in 0..3 {
+            engine
+                .reflex_guard(&running, "shell", "drop table")
+                .unwrap();
+        }
+        engine.reflex_guard(&scope(None), "shell", "ls").unwrap();
+        let rule = engine.get_reflex(&rule.id).unwrap().unwrap();
+        assert_eq!(
+            (rule.pattern.as_deref(), rule.mode),
+            (Some("rm -rf"), ReflexMode::Observe)
+        );
+    }
+
+    #[test]
+    fn an_old_rule_deleted_while_a_node_still_uses_it_does_not_break_evaluation() {
+        let engine = engine();
+        let sensor = engine
+            .create_reflex(SaveReflexRequest {
+                name: "打招呼".into(),
+                kind: ReflexKind::Sensor,
+                event: Some(sa_protocol::ReflexEvent::UserMessage),
+                tool: None,
+                pattern: Some("hi".into()),
+                message: Some("先问好".into()),
+                mode: None,
+                ..guard("打招呼")
+            })
+            .unwrap();
+        engine.record_version("you", "加规则").unwrap();
+        start_node(&engine);
+        let running = crate::ReflexScope {
+            room_id: engine.list_rooms().unwrap().remove(0).id,
+            bot_id: master(&engine).id,
+            session: "s1".into(),
+            started_at: Some(crate::now_ms()),
+        };
+        std::thread::sleep(std::time::Duration::from_millis(2));
+
+        engine.activate_version("v1").unwrap();
+        engine.delete_reflex(&sensor.id).unwrap();
+        let notes = engine
+            .reflex_sense(&running, sa_protocol::ReflexEvent::UserMessage, None, "hi")
+            .unwrap();
+        assert!(notes.iter().any(|n| n.contains("先问好")), "{notes:?}");
     }
 
     #[test]
