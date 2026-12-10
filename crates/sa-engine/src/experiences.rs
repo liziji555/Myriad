@@ -58,11 +58,13 @@ impl Engine {
             .map(|h| h.trim().to_string())
             .filter(|h| !h.is_empty());
         // 同一句话针对不同的失败签名算两条，各自按签名查得到。
-        let key = format!(
-            "{}|{}|{content}",
+        // 按 JSON 数组拼：哈希或脚本里带分隔符也不会和别的条目撞上。
+        let key = serde_json::json!([
             req.code.map(FailureCode::as_str).unwrap_or(""),
-            detail_hash.as_deref().unwrap_or("")
-        );
+            detail_hash.as_deref().unwrap_or(""),
+            content,
+        ])
+        .to_string();
         Ok(self.store.write(|tx| {
             let now = now_ms();
             if let Some(existing) = store::find_by_key(tx, req.kind, &key)? {
@@ -422,6 +424,24 @@ mod tests {
                 .unwrap();
             assert_eq!(found.iter().map(|e| &e.id).collect::<Vec<_>>(), vec![id]);
         }
+    }
+
+    #[test]
+    fn separators_in_the_hash_or_script_do_not_collide() {
+        let engine = engine();
+        let save = |hash: &str, body: &str| {
+            engine
+                .save_experience(SaveExperienceRequest {
+                    kind: ExperienceKind::Skill,
+                    code: Some(FailureCode::Test),
+                    detail_hash: Some(hash.into()),
+                    ..strategy(body)
+                })
+                .unwrap()
+        };
+        let a = save("a|b", "c");
+        let b = save("a", "b|c");
+        assert_ne!(a.id, b.id);
     }
 
     #[test]
