@@ -182,6 +182,9 @@ impl Engine {
 /// 回放结果里以 `prefix` 开头的那个版本编号。
 fn run_version(runs: &[ReplayRun], prefix: &str) -> Result<String> {
     let prefix = prefix.trim();
+    if runs.iter().any(|run| run.version_id.as_deref() == Some(prefix)) {
+        return Ok(prefix.to_string());
+    }
     let mut found: Vec<&str> = runs
         .iter()
         .filter_map(|run| run.version_id.as_deref())
