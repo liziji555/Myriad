@@ -3,6 +3,7 @@
 //! 候选不会成为 `HEAD`，现在的配置一点不动；后面的四道门和分级上线再决定它的去留。
 
 use crate::audit::{audit_in_tx, Audit};
+use crate::team::{check_harness, check_role};
 use crate::versions::{hash_of, load_tree, write_tree, Tree};
 use crate::{now_ms, to_json, Engine, EngineError, Result};
 use sa_protocol::{ConfigVersion, Harness, ModelTier, Reflex};
@@ -137,12 +138,22 @@ fn normalize(
             if is_master != was_master {
                 return Err(invalid("不能改谁是主 Bot"));
             }
+            if is_master && harness != Harness::Builtin {
+                return Err(invalid(
+                    "主 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具",
+                ));
+            }
+            let role = check_role(value["role"].as_str().unwrap_or_default())?;
+            let command = check_harness(
+                harness,
+                value["harness_command"].as_str().unwrap_or_default(),
+            )?;
             Ok(Some(json!({
                 "name": name,
                 "tier": tier,
-                "role": value["role"].as_str().unwrap_or_default(),
+                "role": role,
                 "harness": harness,
-                "harness_command": value["harness_command"].as_str().unwrap_or_default(),
+                "harness_command": command,
                 "is_master": is_master,
             })))
         }
@@ -489,11 +500,37 @@ mod tests {
         profile["is_master"] = json!(true);
         assert!(engine.submit_candidate(&change(&profile)).is_err());
         profile["is_master"] = json!(false);
+        profile["harness"] = json!("command");
+        assert!(
+            engine.submit_candidate(&change(&profile)).is_err(),
+            "自定义命令要写程序"
+        );
+        profile["harness"] = json!("builtin");
         profile["tier"] = json!("strong");
         let candidate = engine.submit_candidate(&change(&profile)).unwrap();
         assert_eq!(candidate.created_by, "you");
         let after = engine.version_item(&candidate.version_id, "team").unwrap();
         assert_eq!(after[other.id.as_str()]["tier"], json!("strong"));
+    }
+
+    #[test]
+    fn the_master_bot_stays_on_the_builtin_engine() {
+        let engine = engine();
+        let master = engine.list_bots().unwrap().remove(0);
+        let copy = engine.working_copy(None).unwrap();
+        let mut profile = copy.items["team"][master.id.as_str()].clone();
+        profile["harness"] = json!("claude_code");
+        let err = engine
+            .submit_candidate(&NewCandidate {
+                method: "路由调整".into(),
+                item: "team".into(),
+                entry: master.id.to_string(),
+                value: Some(profile),
+                note: "换成外部 Agent 试试".into(),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("内置引擎"), "{err}");
     }
 
     #[test]
