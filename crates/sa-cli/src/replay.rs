@@ -143,10 +143,13 @@ pub(crate) fn dispatch(data_dir: &DataDir, command: ReplayCommand) -> Result<Exi
         if let Some(client) = runtime.block_on(crate::live::connect_unless_free(data_dir))? {
             return runtime.block_on(online(&client, command, &mut out));
         }
-    } else if crate::app::try_acquire_data_dir_lock(&data_dir.lock())?.is_none() {
-        anyhow::bail!(
-            "sa serve 或桌面端正开着这个数据目录。sa replay run 和 sa replay holdout 要独占它，先关掉服务再运行。"
-        );
+    } else {
+        data_dir.create()?;
+        if crate::app::try_acquire_data_dir_lock(&data_dir.lock())?.is_none() {
+            anyhow::bail!(
+                "sa serve 或桌面端正开着这个数据目录。sa replay run 和 sa replay holdout 要独占它，先关掉服务再运行。"
+            );
+        }
     }
     if let ReplayCommand::Run {
         ids,
