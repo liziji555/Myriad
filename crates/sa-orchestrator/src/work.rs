@@ -805,6 +805,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 "task": task.id.to_string(),
                 "room": task.room_id.to_string(),
                 "bot": bot.name,
+                "harness": bot.harness.as_str(),
                 "tier": serde_json::to_value(run_model_tier).unwrap_or_default(),
                 "step": step,
                 "session": session_id.to_string(),

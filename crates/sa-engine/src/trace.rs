@@ -2,12 +2,12 @@
 
 use crate::{now_ms, Engine, EngineError, Result};
 use regex::{Captures, Regex};
-use sa_protocol::{FailureCode, Node, NodeId, TaskId};
+use sa_protocol::{FailureCode, MessageId, Node, NodeId, RoomId, TaskId};
 use sa_store::nodes;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -17,6 +17,16 @@ const OUTPUT_EDGE_CHARS: usize = 2000;
 const DEFAULT_SEARCH_LIMIT: u32 = 200;
 const MAX_SEARCH_LIMIT: u32 = 2000;
 const MAX_SEARCH_NODES: u32 = 500;
+/// 对话轮次的轨迹放在轨迹目录的这个子目录下：`rooms/<房间>/<消息>.jsonl`。
+const ROOM_TRACES: &str = "rooms";
+
+/// 一次对话轮次的轨迹放在哪。
+pub fn room_trace_path(traces: &Path, room: &RoomId, message: &MessageId) -> PathBuf {
+    traces
+        .join(ROOM_TRACES)
+        .join(room.as_str())
+        .join(format!("{}.jsonl", message.as_str()))
+}
 
 fn key_patterns() -> &'static [(Regex, bool)] {
     static PATTERNS: OnceLock<Vec<(Regex, bool)>> = OnceLock::new();
@@ -167,6 +177,36 @@ impl TraceRecorder {
         }
     }
 
+    /// 往头里补字段（例如这一轮用的模型、结束时的结果）。
+    pub fn annotate(&self, fields: Value) {
+        let mut fields = Value::Object(object(fields));
+        redact_value(&mut fields);
+        let mut records = self.records.lock().unwrap();
+        if let (Some(Value::Object(header)), Value::Object(mut extra)) =
+            (records.first_mut(), fields)
+        {
+            header.append(&mut extra);
+        }
+    }
+
+    /// 记下这一轮收到的一段话；`steer` 为真表示是说到一半时插进来的。
+    pub fn input(&self, text: &str, steer: bool) {
+        self.push(
+            "input",
+            json!({ "steer": steer, "content": clip_output(&redact_secrets(text)) }),
+        );
+    }
+
+    /// 已经结束的工具调用有几次。
+    pub fn tool_calls(&self) -> usize {
+        self.records
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.get("type").and_then(Value::as_str) == Some("tool_call"))
+            .count()
+    }
+
     pub fn push(&self, kind: &str, fields: Value) {
         let mut map = object(fields);
         let mut records = self.records.lock().unwrap();
@@ -285,6 +325,73 @@ pub struct TraceQuery {
     /// 只要原文里含这段字的记录；不给时每个节点只返回头和结论。
     pub text: Option<String>,
     pub limit: Option<u32>,
+    /// 只看这个房间的（节点按它所属任务的房间算）。
+    pub room: Option<RoomId>,
+    /// 只看这个 harness 跑的，例如 `builtin`、`claude_code`、`codex`。
+    pub harness: Option<String>,
+    /// 也查对话轮次的轨迹。给了节点、任务或失败签名时不查：对话轮次不属于任务，也没有失败签名。
+    pub chats: bool,
+}
+
+/// 轨迹从哪来：任务节点，或者房间里的一次对话轮次。
+enum Source {
+    Node(Box<Node>),
+    Chat(PathBuf),
+}
+
+/// 轨迹头里写的 harness；以前的节点轨迹没写，都是内置的。
+fn header_harness(header: &Value) -> &str {
+    header
+        .get("harness")
+        .and_then(Value::as_str)
+        .unwrap_or("builtin")
+}
+
+/// 最近写的对话轮次轨迹（按文件修改时间，新的在前），每个带上修改时间（毫秒）。
+fn chat_traces(dir: &Path, room: Option<&RoomId>, since_ms: Option<i64>) -> Vec<(i64, PathBuf)> {
+    let root = dir.join(ROOM_TRACES);
+    let rooms: Vec<PathBuf> = match room {
+        // 房间编号拼进路径：只认字母、数字、`_`、`-`，别的一律当查无此房间。
+        Some(room)
+            if room.as_str().is_empty()
+                || !room
+                    .as_str()
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
+        {
+            return vec![]
+        }
+        Some(room) => vec![root.join(room.as_str())],
+        None => std::fs::read_dir(&root)
+            .map(|entries| entries.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default(),
+    };
+    let mut files = Vec::new();
+    for room_dir in rooms {
+        let Ok(entries) = std::fs::read_dir(&room_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as i64);
+            // 文件在这一轮结束时才写：改的时间比开始时间早，就一定比要的时间早。
+            if since_ms.is_some_and(|s| modified < s) {
+                continue;
+            }
+            files.push((modified, path));
+        }
+    }
+    files.sort_by(|a, b| b.cmp(a));
+    files.truncate(MAX_SEARCH_NODES as usize);
+    files
 }
 
 fn read_node_trace(node: &Node) -> Result<Vec<Value>> {
@@ -301,13 +408,19 @@ impl Engine {
         read_node_trace(&self.get_node(id)?)
     }
 
-    /// 按节点、任务、失败签名、时间和文字查轨迹；每条结果带上所属节点。
+    /// 轨迹目录。对话轮次的轨迹从这里找；没设时只查任务节点的。
+    pub fn use_traces(&self, dir: PathBuf) {
+        *self.traces.lock().unwrap() = Some(dir);
+    }
+
+    /// 按节点、任务、失败签名、房间、harness、时间和文字查轨迹。
+    /// 每条结果带上所属节点（`node`），对话轮次的带上房间和消息（`room`、`message`）。
     pub fn search_traces(&self, query: &TraceQuery) -> Result<Vec<Value>> {
         let limit = query
             .limit
             .unwrap_or(DEFAULT_SEARCH_LIMIT)
             .clamp(1, MAX_SEARCH_LIMIT) as usize;
-        let candidates = match &query.node {
+        let nodes = match &query.node {
             Some(id) => {
                 let node = self.get_node(id)?;
                 let in_task = query
@@ -325,6 +438,20 @@ impl Engine {
                 nodes::list_traced(conn, query.task.as_ref(), query.since_ms, MAX_SEARCH_NODES)
             })?,
         };
+        let mut candidates: Vec<(i64, Source)> = nodes
+            .into_iter()
+            .map(|node| (node.started_at, Source::Node(Box::new(node))))
+            .collect();
+        let chats =
+            query.chats && query.node.is_none() && query.task.is_none() && query.code.is_none();
+        if let Some(dir) = self.traces.lock().unwrap().clone().filter(|_| chats) {
+            candidates.extend(
+                chat_traces(&dir, query.room.as_ref(), query.since_ms)
+                    .into_iter()
+                    .map(|(at, path)| (at, Source::Chat(path))),
+            );
+            candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+        }
         let text = query
             .text
             .as_deref()
@@ -336,17 +463,48 @@ impl Engine {
             quoted[1..quoted.len() - 1].to_string()
         });
         let mut items = Vec::new();
-        for node in candidates {
-            if node.trajectory_path.is_empty()
-                || query
-                    .code
-                    .is_some_and(|code| !node.signatures.iter().any(|s| s.code == code))
+        for (_, source) in candidates {
+            let (records, tags) = match source {
+                Source::Node(node) => {
+                    if node.trajectory_path.is_empty()
+                        || query
+                            .code
+                            .is_some_and(|code| !node.signatures.iter().any(|s| s.code == code))
+                    {
+                        continue;
+                    }
+                    let Ok(records) = read_node_trace(&node) else {
+                        continue;
+                    };
+                    (records, json!({ "node": node.id.to_string() }))
+                }
+                Source::Chat(path) => {
+                    let Ok(records) = read_trace(&path) else {
+                        continue;
+                    };
+                    let header = records.first().cloned().unwrap_or_default();
+                    // 对话轮次的头一定写了开始时间；按它再筛一次，修改时间只是粗筛。
+                    let started = header.get("started_at").and_then(Value::as_i64);
+                    if query
+                        .since_ms
+                        .is_some_and(|s| started.is_none_or(|at| at < s))
+                    {
+                        continue;
+                    }
+                    let tags = json!({ "room": header["room"], "message": header["message"] });
+                    (records, tags)
+                }
+            };
+            let header = records.first().cloned().unwrap_or_default();
+            if query.room.as_ref().is_some_and(|room| {
+                header.get("room").and_then(Value::as_str) != Some(room.as_str())
+            }) || query
+                .harness
+                .as_deref()
+                .is_some_and(|h| header_harness(&header) != h)
             {
                 continue;
             }
-            let Ok(records) = read_node_trace(&node) else {
-                continue;
-            };
             // 晚到的停止会在末尾补一条对账后的结论：摘要只给最后那条。
             let last_verdict = records
                 .iter()
@@ -366,7 +524,7 @@ impl Engine {
                     continue;
                 }
                 let mut map = object(record);
-                map.insert("node".into(), node.id.to_string().into());
+                map.append(&mut object(tags.clone()));
                 items.push(Value::Object(map));
                 if items.len() >= limit {
                     return Ok(items);
@@ -482,5 +640,74 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    fn chat_trace(dir: &Path, room: &str, message: &str, harness: &str, said: &str) {
+        let trace = TraceRecorder::new(json!({
+            "room": room,
+            "message": message,
+            "harness": harness,
+        }));
+        trace.push("input", json!({ "text": said }));
+        trace.annotate(json!({ "outcome": "complete", "model": "m" }));
+        trace
+            .write(&room_trace_path(
+                dir,
+                &RoomId::from(room.to_string()),
+                &MessageId::from(message.to_string()),
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn chat_traces_are_found_by_room_and_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(sa_store::Store::open_in_memory().unwrap()).unwrap();
+        chat_trace(dir.path(), "r_a", "m_1", "builtin", "读一下说明");
+        chat_trace(dir.path(), "r_b", "m_2", "claude_code", "跑一下测试");
+        let search = |query: TraceQuery| engine.search_traces(&query).unwrap();
+        let all = TraceQuery {
+            chats: true,
+            ..Default::default()
+        };
+        // 没设轨迹目录时只查节点。
+        assert!(search(all.clone()).is_empty());
+        engine.use_traces(dir.path().to_path_buf());
+
+        let headers = search(all.clone());
+        assert_eq!(headers.len(), 2, "{headers:?}");
+        assert!(headers.iter().all(|r| r["type"] == "header"));
+        let header = headers.iter().find(|r| r["message"] == "m_1").unwrap();
+        assert_eq!(header["room"], "r_a");
+        assert_eq!(header["model"], "m");
+        assert_eq!(header["outcome"], "complete");
+
+        let codex = search(TraceQuery {
+            harness: Some("claude_code".into()),
+            ..all.clone()
+        });
+        assert_eq!(codex.len(), 1);
+        assert_eq!(codex[0]["message"], "m_2");
+        let in_room = search(TraceQuery {
+            room: Some(RoomId::from("r_a".to_string())),
+            text: Some("说明".into()),
+            ..all.clone()
+        });
+        assert_eq!(in_room.len(), 1);
+        assert_eq!(in_room[0]["type"], "input");
+        assert_eq!(in_room[0]["room"], "r_a");
+        // 房间编号不能拿来走出轨迹目录。
+        assert!(search(TraceQuery {
+            room: Some(RoomId::from("../rooms/r_a".to_string())),
+            ..all.clone()
+        })
+        .is_empty());
+        // 不要对话轮次的（插件查轨迹）、或者按任务查的，都不给。
+        assert!(search(TraceQuery::default()).is_empty());
+        assert!(search(TraceQuery {
+            task: Some(TaskId::from("t_1".to_string())),
+            ..all
+        })
+        .is_empty());
     }
 }

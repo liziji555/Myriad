@@ -828,6 +828,8 @@ async fn turn(
         first_drain: true,
         hop: Arc::new(AtomicU32::new(hop)),
         blind: job.blind,
+        trace: None,
+        steered: 0,
     };
     #[cfg(feature = "team-orchestration")]
     let live_hop = inbox.hop.clone();
@@ -870,6 +872,36 @@ async fn turn(
     link.speaking.lock().unwrap().push(bot.id.clone());
     announce(shared, room_id, link).await;
 
+    // 这一轮的轨迹先记在内存里；调过工具、出了错、被停下或者被插话纠偏才写成文件。
+    let trace_path = shared
+        .traces
+        .lock()
+        .unwrap()
+        .clone()
+        .map(|dir| sa_engine::room_trace_path(&dir, room_id, &draft.id));
+    let trace = trace_path.as_ref().map(|_| {
+        let workdir = match &share {
+            Some(name) => format!("共享目录「{name}」"),
+            None => shared.settings.fence.root_display(),
+        };
+        Arc::new(sa_engine::TraceRecorder::new(serde_json::json!({
+            "room": room_id.to_string(),
+            "message": draft.id.to_string(),
+            "bot": bot.name,
+            "harness": bot.harness.as_str(),
+            "model": serde_json::Value::Null,
+            "tier": serde_json::to_value(bot.tier).unwrap_or_default(),
+            "workdir": workdir,
+            "session": session_id.to_string(),
+        })))
+    });
+    if let Some(trace) = &trace {
+        for input in inbox.first.iter().flatten() {
+            trace.input(&input.content, false);
+        }
+    }
+    inbox.rest.trace = trace.clone();
+
     let observer = RoomObserver {
         shared: shared.clone(),
         room_id: room_id.clone(),
@@ -885,7 +917,7 @@ async fn turn(
         saving: tokio::sync::Mutex::new(()),
         held: Mutex::new(Some(String::new())),
         pulse: None,
-        trace: None,
+        trace: trace.clone(),
     };
     let outcome = match shared.models.resolve(bot.tier) {
         _ if bot.harness != Harness::Builtin && crate::sandbox::is_evolution_bot(bot) => {
@@ -916,6 +948,9 @@ async fn turn(
             Err(recorded.err().unwrap_or(reason))
         }
         Ok(model) => {
+            if let Some(trace) = &trace {
+                trace.annotate(serde_json::json!({ "model": model.model }));
+            }
             let skills = shared.skills_for(bot).await;
             let (engine, r) = (shared.engine.clone(), room_id.clone());
             let is_linked =
@@ -1375,6 +1410,9 @@ async fn turn(
         ),
         Ok(TurnEnd::Failed(reason)) | Err(reason) => (MessageState::Failed, Some(reason)),
     };
+    if let (Some(trace), Some(path)) = (trace, trace_path) {
+        save_turn_trace(trace, path, state, error.as_deref(), inbox.rest.steered);
+    }
 
     // 它决定不说话：没做过任何事就把这条空的回复撤掉，做过事（有工具步骤）就留着步骤、不留字。
     let silent = observer.release_held(state == MessageState::Complete);
@@ -1401,6 +1439,39 @@ async fn turn(
         }
         Err(format!("{} 的回复没有正常结束", bot.name))
     }
+}
+
+/// 对话轮次调过工具、出了错、被停下或者被插话纠偏，就把轨迹写成文件；纯聊天不写。
+/// 在后台写，写不成只记一条警告，不耽误回复。
+fn save_turn_trace(
+    trace: Arc<sa_engine::TraceRecorder>,
+    path: std::path::PathBuf,
+    state: MessageState,
+    error: Option<&str>,
+    steered: usize,
+) {
+    trace.settle();
+    let tool_calls = trace.tool_calls();
+    if tool_calls == 0 && state == MessageState::Complete && steered == 0 {
+        return;
+    }
+    trace.annotate(serde_json::json!({
+        "outcome": state,
+        "error": error,
+    }));
+    trace.push(
+        "footer",
+        serde_json::json!({
+            "ended_at": sa_engine::now_ms(),
+            "tool_calls": tool_calls,
+            "steered": steered,
+        }),
+    );
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = trace.write(&path) {
+            tracing::warn!(path = %path.display(), "对话轨迹没写成：{error}");
+        }
+    });
 }
 
 /// 提示词里说的工作目录。
@@ -1617,6 +1688,9 @@ async fn harness_turn(
                 Ok(workdir) => workdir,
                 Err(end) => return Ok(end),
             };
+            if let Some(trace) = &observer.trace {
+                trace.annotate(serde_json::json!({ "workdir": workdir.path }));
+            }
             let resume = resume_of(bot, &desk);
             let prompt = harness_prompt(bot, &said, resume.is_some(), &workdir.path);
             let mcp_servers = shared.mcp_specs();
@@ -1900,6 +1974,9 @@ async fn shared_harness(
     }
     let share_interactive = shared.shares.interactive(name);
     let scope = crate::harness::acp_scope(room_id, &bot.id);
+    if let Some(trace) = &observer.trace {
+        trace.annotate(serde_json::json!({ "workdir": workdir.path }));
+    }
     let prompt = harness_prompt(bot, said, resume.is_some(), &workdir.path);
     let job = share_desk::Run {
         workdir,
@@ -2122,6 +2199,10 @@ struct RoomInbox {
     hop: Arc<AtomicU32>,
     /// 独立评议：别的 Bot 在这条之后说的话这一轮先不看，下一轮再看。
     blind: Option<i64>,
+    /// 这一轮的轨迹：说到一半插进来的话记进去。
+    trace: Option<Arc<sa_engine::TraceRecorder>>,
+    /// 说到一半插进来过几次话（人纠偏、别的 Bot 接话）。
+    steered: usize,
 }
 
 struct RenewEvent {
@@ -2412,6 +2493,14 @@ impl RoomInbox {
     }
 
     fn apply_scan(&mut self, scan: InboxScan) -> Vec<UserInput> {
+        if !self.first_drain && !scan.inputs.is_empty() {
+            self.steered += 1;
+            if let Some(trace) = &self.trace {
+                for input in &scan.inputs {
+                    trace.input(&input.content, true);
+                }
+            }
+        }
         self.first_drain = false;
         self.last_seq = scan.next_last_seq;
         self.ahead = scan.next_ahead;
@@ -3210,6 +3299,8 @@ mod cursor_tests {
             first_drain: false,
             hop: Arc::new(AtomicU32::new(0)),
             blind: None,
+            trace: None,
+            steered: 0,
         };
 
         // 2. 在房间 worker 拉取新消息之前，先后到达：

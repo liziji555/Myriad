@@ -5,7 +5,7 @@ use crate::paths::DataDir;
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use sa_engine::{Engine, TraceQuery};
-use sa_protocol::{FailureCode, NodeId, TaskId};
+use sa_protocol::{FailureCode, Harness, NodeId, RoomId, TaskId};
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -19,7 +19,7 @@ pub enum TraceCommand {
         #[arg(long = "type", value_name = "类型")]
         kind: Option<String>,
     },
-    /// 跨节点查轨迹：不写 --text 时每个节点只列出头和结论
+    /// 跨节点和对话轮次查轨迹：不写 --text 时每份轨迹只列出头和结论
     Grep {
         /// 要找的文字
         text: Option<String>,
@@ -32,6 +32,12 @@ pub enum TraceCommand {
         /// 只看这个任务的（完整任务 ID）
         #[arg(long, value_name = "任务")]
         task: Option<String>,
+        /// 只看这个房间的（完整房间 ID）
+        #[arg(long, value_name = "房间")]
+        room: Option<String>,
+        /// 只看这个 harness 跑的，例如 builtin、claude_code、codex
+        #[arg(long, value_name = "harness")]
+        harness: Option<String>,
         /// 最多几条
         #[arg(long, default_value_t = 200, value_name = "条数")]
         limit: u32,
@@ -41,6 +47,8 @@ pub enum TraceCommand {
 pub fn run(data_dir: &DataDir, command: TraceCommand) -> Result<ExitCode> {
     init_logging(tracing::Level::WARN);
     let (engine, _lock) = open_state(data_dir)?;
+    let traces = data_dir.root().join("traces");
+    engine.use_traces(std::path::absolute(&traces).unwrap_or(traces));
     let records = match command {
         TraceCommand::Show { node, kind } => engine
             .node_trace(&NodeId::from(node))?
@@ -52,8 +60,21 @@ pub fn run(data_dir: &DataDir, command: TraceCommand) -> Result<ExitCode> {
             code,
             since,
             task,
+            room,
+            harness,
             limit,
-        } => grep(&engine, text, code, since, task, limit)?,
+        } => grep(
+            &engine,
+            Filter {
+                text,
+                code,
+                since,
+                task,
+                room,
+                harness,
+            },
+            limit,
+        )?,
     };
     let mut out = std::io::stdout();
     for record in &records {
@@ -65,14 +86,29 @@ pub fn run(data_dir: &DataDir, command: TraceCommand) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn grep(
-    engine: &Engine,
+struct Filter {
     text: Option<String>,
     code: Option<String>,
     since: Option<String>,
     task: Option<String>,
-    limit: u32,
-) -> Result<Vec<serde_json::Value>> {
+    room: Option<String>,
+    harness: Option<String>,
+}
+
+fn grep(engine: &Engine, filter: Filter, limit: u32) -> Result<Vec<serde_json::Value>> {
+    let Filter {
+        text,
+        code,
+        since,
+        task,
+        room,
+        harness,
+    } = filter;
+    if let Some(raw) = harness.as_deref() {
+        if Harness::parse(raw).is_none() {
+            bail!("没有这种 harness：{raw}（可以写 builtin、claude_code、codex、open_code、gemini、kimi、acp、command）");
+        }
+    }
     let code = match code.as_deref() {
         Some(raw) => match FailureCode::parse(raw) {
             Some(code) => Some(code),
@@ -91,6 +127,9 @@ fn grep(
         since_ms,
         text,
         limit: Some(limit),
+        room: room.map(RoomId::from),
+        harness,
+        chats: true,
     })?)
 }
 

@@ -408,6 +408,132 @@ async fn reads_a_workspace_file_and_shows_the_step() {
     rig.orchestrator.shutdown().await;
 }
 
+/// 等这一轮的轨迹文件写出来（在后台写）。
+async fn room_trace(dir: &Path, rig: &Rig, message: &Message) -> Vec<serde_json::Value> {
+    let path = sa_engine::room_trace_path(&dir.join("data/traces"), &rig.room, &message.id);
+    for _ in 0..500 {
+        if let Ok(records) = sa_engine::read_trace(&path) {
+            return records;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("等不到对话轨迹 {}", path.display());
+}
+
+#[tokio::test]
+async fn a_turn_that_used_tools_leaves_a_redacted_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("我看看。", &[("c1", "read", r#"{"path":"配置.env"}"#)]),
+            MockReply::text("密钥配好了。"),
+        ],
+        true,
+    );
+    rig.orchestrator
+        .use_traces(dir.path().join("data").join("traces"));
+    std::fs::write(
+        dir.path().join("work/配置.env"),
+        "OPENAI_API_KEY=sk-live-0123456789abcdefghijklmn\n",
+    )
+    .unwrap();
+
+    rig.say("看下配置.env 对不对，我的 token: hunter2hunter2hunter2")
+        .await;
+    let reply = rig.settled(2).await.pop().unwrap();
+    assert_eq!(reply.state, MessageState::Complete);
+    let records = room_trace(dir.path(), &rig, &reply).await;
+    let header = &records[0];
+    assert_eq!(header["type"], "header");
+    assert_eq!(header["harness"], "builtin");
+    assert_eq!(header["model"], "mock-model");
+    assert_eq!(header["outcome"], "complete");
+    assert_eq!(header["room"], rig.room.to_string());
+    assert!(
+        header["workdir"].as_str().unwrap().contains("work"),
+        "{header}"
+    );
+    let call = records.iter().find(|r| r["type"] == "tool_call").unwrap();
+    assert_eq!(call["tool"], "read");
+    assert_eq!(call["state"], "ok");
+    assert!(records.iter().any(|r| r["type"] == "input"));
+    assert_eq!(records.last().unwrap()["type"], "footer");
+    let raw = serde_json::to_string(&records).unwrap();
+    for secret in ["sk-live-0123456789abcdefghijklmn", "hunter2hunter2hunter2"] {
+        assert!(!raw.contains(secret), "{secret} 没隐去：{raw}");
+    }
+
+    let found = rig
+        .engine
+        .search_traces(&sa_engine::TraceQuery {
+            room: Some(rig.room.clone()),
+            harness: Some("builtin".into()),
+            chats: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["message"], reply.id.to_string());
+    let other_harness = rig
+        .engine
+        .search_traces(&sa_engine::TraceQuery {
+            harness: Some("codex".into()),
+            chats: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(other_harness.is_empty(), "{other_harness:?}");
+
+    // 删掉房间，轨迹跟着删，搜不出来。
+    rig.orchestrator.shutdown().await;
+    rig.engine.delete_room(&rig.room).unwrap();
+    assert!(!dir
+        .path()
+        .join("data/traces/rooms")
+        .join(rig.room.as_str())
+        .exists());
+    let gone = rig
+        .engine
+        .search_traces(&sa_engine::TraceQuery {
+            chats: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(gone.is_empty(), "{gone:?}");
+}
+
+#[tokio::test]
+async fn plain_chat_leaves_no_trace_but_a_stopped_reply_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(
+        dir.path(),
+        vec![
+            MockReply::text("你好，我在。"),
+            MockReply::Hang(vec![StreamEvent::TextDelta("写到一半".into())]),
+        ],
+        true,
+    );
+    let traces = dir.path().join("data").join("traces");
+    rig.orchestrator.use_traces(traces.clone());
+
+    rig.say("你好").await;
+    let reply = rig.settled(2).await.pop().unwrap();
+    assert_eq!(reply.state, MessageState::Complete);
+    rig.until_idle().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!traces.join("rooms").exists(), "纯聊天不该写轨迹");
+
+    rig.say("讲个长故事").await;
+    rig.until("回复开始出字", |m| m.content == "写到一半").await;
+    assert!(rig.orchestrator.stop(&rig.room));
+    let stopped = rig.settled(4).await.pop().unwrap();
+    assert_eq!(stopped.state, MessageState::Cancelled);
+    let records = room_trace(dir.path(), &rig, &stopped).await;
+    assert_eq!(records[0]["outcome"], "cancelled");
+    rig.orchestrator.shutdown().await;
+}
+
 #[tokio::test]
 async fn stop_cancels_the_reply_and_the_room_keeps_working() {
     let dir = tempfile::tempdir().unwrap();

@@ -241,6 +241,8 @@ async fn a_harness_bot_works_in_its_own_desk_and_reports_its_steps() {
 async fn harness_failures_show_up_as_failed_replies_and_failed_steps() {
     let dir = tempfile::tempdir().unwrap();
     let rig = start(dir.path(), vec![], 2);
+    let traces = dir.path().join("data").join("traces");
+    rig.orchestrator.use_traces(traces.clone());
     let fake = rig.harness("Fake");
     rig.say("@Fake 跑一下，命令失败").await;
     rig.approve(ApprovalDecision::Always).await;
@@ -262,6 +264,34 @@ async fn harness_failures_show_up_as_failed_replies_and_failed_steps() {
             .contains("假 harness 按要求出错了"),
         "{broke:#?}"
     );
+
+    // 两轮都留了轨迹，记着是哪种 harness、在哪个目录、结果怎样。
+    for (message, outcome) in [(&ran, "complete"), (&broke, "failed")] {
+        let path = sa_engine::room_trace_path(&traces, &rig.room, &message.id);
+        let mut records = None;
+        for _ in 0..500 {
+            if let Ok(found) = sa_engine::read_trace(&path) {
+                records = Some(found);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let records = records.expect("harness 这一轮该留轨迹");
+        let header = &records[0];
+        assert_eq!(header["harness"], "command");
+        assert_eq!(header["outcome"], outcome);
+        assert_eq!(header["workdir"], rig.desk_dir(&fake).display().to_string());
+    }
+    let found = rig
+        .engine
+        .search_traces(&sa_engine::TraceQuery {
+            harness: Some("command".into()),
+            room: Some(rig.room.clone()),
+            chats: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 2, "{found:?}");
 
     rig.orchestrator.shutdown().await;
 }
