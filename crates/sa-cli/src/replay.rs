@@ -571,7 +571,8 @@ pub(crate) async fn replay_one(
         id,
         replay_id: replay.id.clone(),
         task_id: None,
-        version_id: None,
+        // 指定了版本时一开始就记上：独立目录没开起来的那次也算在这个版本头上。
+        version_id: options.version.clone(),
         verdict: "error".into(),
         passed_before: None,
         cost_micros: 0,
@@ -665,10 +666,7 @@ async fn attempt(
     let room = crate::chat::pick_room(&app, None)?;
     // 指定版本时用那个版本里的主 Bot，不切换现行版本。
     let bot = match &options.version {
-        Some(version) => {
-            run.version_id = Some(version.clone());
-            app.engine.version_master(version)?
-        }
+        Some(version) => app.engine.version_master(version)?,
         None => {
             run.version_id = app.engine.head_version()?;
             app.engine
