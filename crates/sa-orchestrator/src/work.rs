@@ -1161,7 +1161,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                 }
                 // 进化 Bot 换成写死的那几个工具，只多一个交结果用的 report。
                 if crate::sandbox::is_evolution_bot(&bot) {
-                    tools = crate::sandbox::evolution_tools(shared, &bot);
+                    tools = crate::sandbox::evolution_tools(shared, &bot, true);
                     tools.register(ReportTool {
                         reported: reported.clone(),
                     });

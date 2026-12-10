@@ -1048,7 +1048,7 @@ async fn turn(
 
             let build_exec_tools = |skill_tool: Option<sa_tools::SkillTool>| {
                 if evolution {
-                    let tools = crate::sandbox::evolution_tools(shared, bot);
+                    let tools = crate::sandbox::evolution_tools(shared, bot, !is_linked);
                     return match &share {
                         Some(name) => crate::shares::tools(&shared.shares, name, &tools),
                         None => tools,
