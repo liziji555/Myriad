@@ -221,10 +221,11 @@ fn is_punctuation(c: char) -> bool {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
         _ => c,
     };
-    (c.is_ascii_punctuation() && !ASCII_SYMBOLS.contains(c))
-        || ('\u{2000}'..='\u{206F}').contains(&c)
-        || ('\u{3000}'..='\u{303F}').contains(&c)
-        || ('\u{FF5F}'..='\u{FF65}').contains(&c)
+    !c.is_alphanumeric()
+        && (c.is_ascii_punctuation() && !ASCII_SYMBOLS.contains(c)
+            || ('\u{2000}'..='\u{206F}').contains(&c)
+            || ('\u{3000}'..='\u{303F}').contains(&c)
+            || ('\u{FF5F}'..='\u{FF65}').contains(&c))
 }
 
 fn body_key(kind: ExperienceKind, body: &str) -> String {
@@ -475,6 +476,11 @@ mod tests {
         let le = engine.save_experience(strategy("重试次数 ≤ 3")).unwrap();
         let ge = engine.save_experience(strategy("重试次数 ≥ 3")).unwrap();
         assert_ne!(le.id, ge.id);
+        let a = engine
+            .save_experience(strategy("先处理工单一〇一"))
+            .unwrap();
+        let b = engine.save_experience(strategy("先处理工单一一")).unwrap();
+        assert_ne!(a.id, b.id);
     }
 
     #[test]
