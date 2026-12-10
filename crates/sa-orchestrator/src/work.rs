@@ -455,7 +455,7 @@ async fn schedule(shared: Arc<Shared>) {
             let handle = tokio::spawn(async move {
                 run_task(&shared, task, &token).await;
                 shared.works.running.lock().unwrap().remove(&id);
-                shared.works.stopped.lock().unwrap().remove(&id);
+                let was_stopped = shared.works.stopped.lock().unwrap().remove(&id);
                 shared.works.halted.lock().unwrap().remove(&id);
                 shared.works.pulses.lock().unwrap().remove(&id);
                 // 通知所有停在阶段边界等待槽位的运行任务立即重新评估。
@@ -464,6 +464,13 @@ async fn schedule(shared: Arc<Shared>) {
                 // 要在把自己从表里去掉之后再看：之前来的取消指望这里删目录，之后来的取消会自己删。
                 let (engine, task_id) = (shared.engine.clone(), id.clone());
                 let ended = db(move || engine.get_task(&task_id)).await;
+                if let Ok(task) = &ended {
+                    // 被人停下或取消（开工前就取消的也算）：这次运行已经收尾、轨迹写完，现在提炼。
+                    // 做不下去的（Dropped）在收尾时已经提炼过。
+                    if was_stopped && task.state != TaskState::Dropped {
+                        crate::distill::spawn(&shared, task);
+                    }
+                }
                 if ended.is_ok_and(|task| {
                     matches!(task.state, TaskState::Dropped | TaskState::Cancelled)
                 }) {
@@ -1851,9 +1858,6 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     Some(fence.root()),
                 )
                 .await;
-            } else if stopped {
-                // 被人停下或取消：这次运行的轨迹已经写完，现在提炼。
-                crate::distill::spawn(shared, &committed_task);
             }
             if let Some(nid) = failed_node_for_master {
                 let engine = shared.engine.clone();
