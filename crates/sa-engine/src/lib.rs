@@ -18,6 +18,7 @@ mod plans;
 mod profile;
 mod queue;
 mod reflexes;
+mod replay;
 mod result_card;
 mod retire;
 mod routines;
@@ -70,6 +71,7 @@ pub use profile::{
     format_estimate, lang_of, model_of, FORM_CODE, MIN_SAMPLES, TASK_RUN_TIER, WEAK_BELOW,
 };
 pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, Suspect, TrialReport, REFLEX_TOOL};
+pub use replay::{BASELINE_SIZE, SUITE_BASELINE, SUITE_HISTORY};
 pub use result_card::{
     extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY, NODE_END_VETO_PREFIX,
 };

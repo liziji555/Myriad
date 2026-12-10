@@ -13,6 +13,7 @@ mod paths;
 mod plugin;
 mod profile;
 mod remote;
+mod replay;
 mod routine;
 mod scaffold;
 mod serve;
@@ -120,6 +121,11 @@ enum Command {
         #[command(subcommand)]
         command: cassette::CassetteCommand,
     },
+    /// 回放任务：验收通过的代码任务存成的考卷（不能和 sa serve 同时运行）
+    Replay {
+        #[command(subcommand)]
+        command: replay::ReplayCommand,
+    },
     /// 配置版本：列出、查看、比较、切换（回滚也用它）（不能和 sa serve 同时运行）
     Version {
         #[command(subcommand)]
@@ -167,6 +173,7 @@ pub fn run() -> ExitCode {
         Command::Trace { command } => trace::run(&data_dir, command),
         Command::Profile { json } => profile::run(&data_dir, json),
         Command::Cassette { command } => cassette::run(&data_dir, command),
+        Command::Replay { command } => replay::run(&data_dir, command),
         Command::Version { command } => version::run(&data_dir, command),
         Command::Doctor { json } => Ok(doctor::run_with_options(&data_dir, json)),
         Command::Update(args) => update::run(args).map(|()| ExitCode::SUCCESS),
