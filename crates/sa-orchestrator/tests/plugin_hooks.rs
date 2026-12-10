@@ -1255,3 +1255,116 @@ async fn task_node_writes_redacted_trace_and_is_searchable() {
     assert_eq!(last["text"], "测试名改错了");
     orch.shutdown().await;
 }
+
+#[tokio::test]
+async fn accepted_task_is_distilled_into_candidates_backed_by_its_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = json!({ "status": "done", "summary": "迁移修好了" }).to_string();
+    let distilled = json!({
+        "knowledge": {"title": "迁移测试", "body": "现象：表不存在。根因：旧库没删。"},
+        "strategies": [
+            {"body": "当迁移测试报表不存在时，先删旧测试库再跑", "evidence": ["call_report"]},
+            {"body": "当没有证据时也写一条", "evidence": ["call_nowhere"]}
+        ],
+        "skill": null
+    })
+    .to_string();
+    let (engine, orch, mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("完成。"),
+            MockReply::text(&format!("```json\n{distilled}\n```")),
+        ],
+    );
+    orch.use_traces(dir.path().join("traces"));
+
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "修迁移".into(),
+                scope: "让迁移测试过".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Review).await;
+    let node = engine.list_task_nodes(&task.id).unwrap().remove(0);
+    orch.accept_task(&task.id).await.unwrap();
+
+    let mut saved = Vec::new();
+    for _ in 0..200 {
+        saved = engine.list_experiences(None, 50).unwrap();
+        if !saved.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    let entry = &saved[0];
+    assert_eq!(entry.body, "当迁移测试报表不存在时，先删旧测试库再跑");
+    assert_eq!(entry.origin, sa_protocol::ExperienceOrigin::Distilled);
+    assert_eq!(entry.state, sa_protocol::ExperienceState::Candidate);
+    assert_eq!(entry.source_task.as_ref(), Some(&task.id));
+    assert_eq!(entry.evidence, [format!("trace:{}#call_report", node.id)]);
+    let pages = engine.list_knowledge("", 10).unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].evidence, [format!("trace:{}", node.id)]);
+
+    let asked = mock.requests().pop().unwrap();
+    let material = format!("{:?}", asked.messages);
+    assert!(
+        material.contains(&format!("[{}#call_report] report", node.id)),
+        "{material}"
+    );
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_rule_written_when_rejecting_takes_effect_word_for_word() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = json!({ "status": "done", "summary": "改好了" }).to_string();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("完成。"),
+        ],
+    );
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "改登录".into(),
+                scope: "修登录页".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Review).await;
+    orch.reject_task(&task.id, "按钮没对齐。以后都先截图再交！".into())
+        .await
+        .unwrap();
+
+    let mut saved = Vec::new();
+    for _ in 0..200 {
+        saved = engine.list_experiences(None, 50).unwrap();
+        if !saved.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0].body, "以后都先截图再交！");
+    assert_eq!(saved[0].origin, sa_protocol::ExperienceOrigin::User);
+    assert_eq!(saved[0].state, sa_protocol::ExperienceState::Active);
+    assert_eq!(saved[0].evidence, [format!("feedback:{}", task.id)]);
+    orch.shutdown().await;
+}

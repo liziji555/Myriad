@@ -20,6 +20,10 @@ const MAX_EVIDENCE: usize = 20;
 const MAX_EVIDENCE_CHARS: usize = 500;
 const MAX_TERMS: usize = 8;
 const MAX_LIMIT: u32 = 200;
+/// 和已有条目的相似度到这个数就算重复，证据并进旧条目（03 自进化 第 3 节）。
+pub const DUPLICATE_SIMILARITY: f64 = 0.9;
+/// 找重复时最多和同一签名下最近这么多条比。
+const DUPLICATE_SCAN: u32 = 200;
 
 impl Engine {
     /// 写一条经验；同种类里内容相同的已经有了，就把新证据并进去，返回原来那条。
@@ -67,7 +71,25 @@ impl Engine {
         .to_string();
         Ok(self.store.write(|tx| {
             let now = now_ms();
-            if let Some(existing) = store::find_by_key(tx, req.kind, &key)? {
+            let mut existing = store::find_by_key(tx, req.kind, &key)?;
+            // 技能带脚本，差一个字就是另一回事，只按原文合并。你说的话多一个「不」意思就反了，也只按原文合并。
+            if existing.is_none()
+                && req.kind != ExperienceKind::Skill
+                && origin != ExperienceOrigin::User
+            {
+                existing = store::list_scope(
+                    tx,
+                    req.kind,
+                    req.code,
+                    detail_hash.as_deref(),
+                    DUPLICATE_SCAN,
+                )?
+                .into_iter()
+                .find(|e| {
+                    text_similarity(&body_key(e.kind, &e.body), &content) >= DUPLICATE_SIMILARITY
+                });
+            }
+            if let Some(existing) = existing {
                 let mut merged = existing.evidence.clone();
                 for item in evidence {
                     if !merged.contains(&item) {
@@ -211,8 +233,23 @@ impl Engine {
     }
 }
 
-/// 判断「是不是同一条」用的键：去掉空白和标点，英文转小写。
-/// 技能候选带脚本，标点和大小写都有意义，只去掉首尾空白。
+/// 两段话有多像：相邻两个字组成的集合的重合程度，0 到 1。
+pub fn text_similarity(a: &str, b: &str) -> f64 {
+    if a == b {
+        return 1.0;
+    }
+    let grams = |text: &str| -> std::collections::HashSet<(char, char)> {
+        let chars: Vec<char> = text.chars().collect();
+        chars.windows(2).map(|pair| (pair[0], pair[1])).collect()
+    };
+    let (a, b) = (grams(a), grams(b));
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let shared = a.intersection(&b).count() as f64;
+    shared / (a.len() as f64 + b.len() as f64 - shared)
+}
+
 const ASCII_SYMBOLS: &str = "+#*/\\<>=&|%$@~^_-";
 
 fn is_punctuation(c: char) -> bool {
@@ -229,6 +266,8 @@ fn is_punctuation(c: char) -> bool {
             || ('\u{FF5F}'..='\u{FF65}').contains(&c))
 }
 
+/// 判断「是不是同一条」用的键：去掉空白和标点，英文转小写。
+/// 技能候选带脚本，标点和大小写都有意义，只去掉首尾空白。
 fn body_key(kind: ExperienceKind, body: &str) -> String {
     match kind {
         ExperienceKind::Skill => body.trim().to_string(),
@@ -462,6 +501,48 @@ mod tests {
         let a = save("a|b", "c");
         let b = save("a", "b|c");
         assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn a_near_duplicate_merges_its_evidence_into_the_older_entry() {
+        let engine = engine();
+        let base = "当迁移测试失败时，先删掉旧的测试数据库再重跑，避免沿用上次的表结构";
+        let first = engine
+            .save_experience(SaveExperienceRequest {
+                origin: Some(ExperienceOrigin::Distilled),
+                evidence: Some(vec!["trace:a".into()]),
+                ..strategy(base)
+            })
+            .unwrap();
+        let near = format!("{base}吧");
+        assert!(
+            text_similarity(
+                &body_key(ExperienceKind::Strategy, &near),
+                &body_key(ExperienceKind::Strategy, base)
+            ) >= DUPLICATE_SIMILARITY
+        );
+        let merged = engine
+            .save_experience(SaveExperienceRequest {
+                origin: Some(ExperienceOrigin::Distilled),
+                evidence: Some(vec!["trace:b".into()]),
+                ..strategy(&near)
+            })
+            .unwrap();
+        assert_eq!(merged.id, first.id);
+        assert_eq!(merged.evidence, vec!["trace:a", "trace:b"]);
+        let other = engine
+            .save_experience(strategy("当构建超时时，先清掉缓存目录，避免旧产物占满磁盘"))
+            .unwrap();
+        assert_ne!(other.id, first.id);
+        // 你改口加了个「不」：意思反了，另存一条，不去激活原来那条。
+        let negated = engine
+            .save_experience(strategy(&base.replace("先删掉", "不先删掉")))
+            .unwrap();
+        assert_ne!(negated.id, first.id);
+        assert_eq!(
+            engine.get_experience(&first.id).unwrap().state,
+            ExperienceState::Candidate
+        );
     }
 
     #[test]

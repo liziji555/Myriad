@@ -455,7 +455,7 @@ async fn schedule(shared: Arc<Shared>) {
             let handle = tokio::spawn(async move {
                 run_task(&shared, task, &token).await;
                 shared.works.running.lock().unwrap().remove(&id);
-                shared.works.stopped.lock().unwrap().remove(&id);
+                let was_stopped = shared.works.stopped.lock().unwrap().remove(&id);
                 shared.works.halted.lock().unwrap().remove(&id);
                 shared.works.pulses.lock().unwrap().remove(&id);
                 // 通知所有停在阶段边界等待槽位的运行任务立即重新评估。
@@ -464,6 +464,13 @@ async fn schedule(shared: Arc<Shared>) {
                 // 要在把自己从表里去掉之后再看：之前来的取消指望这里删目录，之后来的取消会自己删。
                 let (engine, task_id) = (shared.engine.clone(), id.clone());
                 let ended = db(move || engine.get_task(&task_id)).await;
+                if let Ok(task) = &ended {
+                    // 被人停下或取消（开工前就取消的也算）：这次运行已经收尾、轨迹写完，现在提炼。
+                    // 做不下去的（Dropped）在收尾时已经提炼过。
+                    if was_stopped && task.state != TaskState::Dropped {
+                        crate::distill::spawn(&shared, task);
+                    }
+                }
                 if ended.is_ok_and(|task| {
                     matches!(task.state, TaskState::Dropped | TaskState::Cancelled)
                 }) {
@@ -1843,6 +1850,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     {
         Ok(committed_task) => {
             if outcome_was_dropped && committed_task.state == TaskState::Dropped {
+                crate::distill::spawn(shared, &committed_task);
                 dispatch_task_end_hook(
                     shared,
                     &committed_task,
@@ -3027,7 +3035,7 @@ impl Orchestrator {
     pub async fn reject_task(&self, id: &TaskId, note: String) -> Result<Task, OrchestratorError> {
         self.check_running()?;
         let _not_while_accepting = self.shared.works.accepting.lock().await;
-        let (engine, task_id) = (self.shared.engine.clone(), id.clone());
+        let (engine, task_id, feedback) = (self.shared.engine.clone(), id.clone(), note.clone());
         let task = db(move || {
             if engine.get_task(&task_id)?.state != TaskState::Review {
                 return Err(EngineError::Invalid("只有等验收的任务才能打回".into()));
@@ -3046,6 +3054,7 @@ impl Orchestrator {
             Ok(task)
         })
         .await?;
+        crate::distill::spawn_with_feedback(&self.shared, &task, Some(feedback));
         kick(&self.shared);
         Ok(task)
     }
@@ -3121,6 +3130,7 @@ impl Orchestrator {
         })
         .await?;
         cleanup(shared, id).await;
+        crate::distill::spawn(shared, &task);
         dispatch_task_end_hook(shared, &task, None, Some(shared.settings.fence.root())).await;
         Ok(task)
     }
@@ -3154,9 +3164,10 @@ impl Orchestrator {
             Ok(task)
         })
         .await?;
-        // 有运行在进行：停下它，目录由它收尾时删。没有：现在就删。
+        // 有运行在进行：停下它，目录由它收尾时删，轨迹写完后由它提炼。没有：现在就删、现在提炼。
         if !self.stop_task(id) {
             cleanup(&self.shared, id).await;
+            crate::distill::spawn(&self.shared, &task);
         }
         dispatch_task_end_hook(
             &self.shared,

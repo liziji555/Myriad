@@ -365,6 +365,18 @@ impl Engine {
             .read(|c| messages::list_user_after(c, room_id, after_seq))?)
     }
 
+    /// 房间里从 `since` 毫秒起人说的话，最多 `limit` 条。
+    pub fn user_messages_since(
+        &self,
+        room_id: &RoomId,
+        since: i64,
+        limit: u32,
+    ) -> Result<Vec<Message>> {
+        Ok(self
+            .store
+            .read(|c| messages::list_user_since(c, room_id, since, limit))?)
+    }
+
     /// 房间里 `after_seq` 之后的全部消息，人和 Bot 的都算。正在写的那些内容是落库时的样子。
     pub fn messages_after(&self, room_id: &RoomId, after_seq: i64) -> Result<Vec<Message>> {
         Ok(self

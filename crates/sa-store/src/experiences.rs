@@ -63,6 +63,30 @@ pub fn find_by_key(
     .transpose()
 }
 
+/// 同一种类、同一失败签名下的条目（不分状态），找语义上重复的用。新的在前，最多 `limit` 条。
+pub fn list_scope(
+    conn: &Connection,
+    kind: ExperienceKind,
+    code: Option<FailureCode>,
+    detail_hash: Option<&str>,
+    limit: u32,
+) -> Result<Vec<Experience>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM experiences WHERE kind = ?1 AND code IS ?2 AND detail_hash IS ?3
+         ORDER BY updated_at DESC LIMIT ?4"
+    ))?;
+    let rows = stmt.query_map(
+        params![
+            kind.as_str(),
+            code.map(FailureCode::as_str),
+            detail_hash,
+            limit
+        ],
+        read,
+    )?;
+    rows.map(|row| row?).collect()
+}
+
 /// 按状态列出，成绩好的、新的在前。
 pub fn list(
     conn: &Connection,
