@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { loadDraft, saveDraft, withExample } from "../api/drafts";
+import { withDelegate, type Prefill } from "../api/harnessPick";
 import { draftAfter, groupCommands, matchCommands, slashQuery, type SlashCommand } from "../api/slash";
 import type { Bot, EditQueuedRequest, QueuedId, QueuedInput } from "../api/types";
 import { BotAvatar } from "./BotAvatar";
@@ -13,7 +14,7 @@ interface Props {
   /** 哪个房间的输入框。写了一半的话按房间记着。 */
   roomId: string;
   /** 别处（空房间里的示例）要填进来的一句话。填完之后调用 `onPrefilled`，同一句不会填两次。 */
-  prefill: string | null;
+  prefill: Prefill | null;
   onPrefilled(): void;
   /** 输入框下面那一行左边放的东西：权限档位、模型。 */
   controls: ReactNode;
@@ -140,7 +141,8 @@ export function Composer({
 
   useEffect(() => {
     if (prefill === null) return;
-    const next = withExample(text, prefill);
+    const next =
+      typeof prefill === "string" ? withExample(text, prefill) : withDelegate(text, prefill.mention, prefill.replace);
     setText(next);
     setCaret(next.length);
     onPrefilled();

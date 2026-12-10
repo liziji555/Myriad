@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { contextMeter, MODELS_CHANGED, TIERS } from "../api/models";
-import type { Bot, ContextUsage, ModelSettings, ModelTier, PermissionMode, Room } from "../api/types";
+import { harnessChoices } from "../api/harnessPick";
+import type { Bot, ContextUsage, Harness, HarnessProbe, ModelSettings, ModelTier, PermissionMode, Room } from "../api/types";
 import { Icon } from "./Icon";
 
 export const PERMISSIONS: readonly { id: PermissionMode; label: string; note: string }[] = [
@@ -28,12 +29,29 @@ interface Props {
   busy: boolean;
   onPermission(mode: PermissionMode): Promise<void>;
   onTier(tier: ModelTier): Promise<void>;
+  /** 入口 Bot 不是主 Bot 时：直接换它用哪个 harness。 */
+  onHarness(harness: Harness): Promise<void>;
+  /** 入口是主 Bot 时：主 Bot 留在内置引擎派活，下一句交给跑这个 harness 的 Bot。 */
+  onDelegate(probe: HarnessProbe): Promise<void>;
   onManageModels(): void;
 }
 
 /** 输入框下面那一行：这个房间的权限档位，和入口 Bot 用的模型。 */
-export function ComposerControls({ room, host, busy, onPermission, onTier, onManageModels }: Props) {
-  const [open, setOpen] = useState<"permission" | "model" | null>(null);
+export function ComposerControls({ room, host, busy, onPermission, onTier, onHarness, onDelegate, onManageModels }: Props) {
+  const [open, setOpen] = useState<"permission" | "model" | "engine" | null>(null);
+  const [probes, setProbes] = useState<HarnessProbe[] | null>(null);
+  // 探测要在本机跑一遍各家命令行：第一次打开菜单时才探。
+  useEffect(() => {
+    if (open !== "engine" || probes) return;
+    let stale = false;
+    api
+      .listHarnesses()
+      .then((list) => !stale && setProbes(list))
+      .catch(() => !stale && setProbes([]));
+    return () => {
+      stale = true;
+    };
+  }, [open, probes]);
   const [models, setModels] = useState<ModelSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -105,8 +123,28 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onMan
       ? HARNESS_NAMES[host.harness as keyof typeof HARNESS_NAMES]
       : (models?.[host.tier].model ?? `${tier?.label}档`);
 
-  const option = (key: string, selected: boolean, title: ReactNode, note: string, onPick: () => void) => (
-    <button key={key} type="button" role="menuitemradio" aria-checked={selected} className="sa-chip-option" onClick={onPick}>
+  const choices = harnessChoices(probes ?? []);
+  const delegates = host?.is_master ?? false;
+  const engineLabel = !host ? null : builtin ? "内置" : HARNESS_NAMES[host.harness as keyof typeof HARNESS_NAMES];
+  const engineVersion = probes?.find((p) => p.harness === host?.harness)?.version;
+
+  const option = (
+    key: string,
+    selected: boolean,
+    title: ReactNode,
+    note: string,
+    onPick: () => void,
+    disabled = false,
+  ) => (
+    <button
+      key={key}
+      type="button"
+      role="menuitemradio"
+      aria-checked={selected}
+      disabled={disabled}
+      className="sa-chip-option"
+      onClick={onPick}
+    >
       <span className="sa-chip-option-title">{title}</span>
       <span className="sa-chip-option-note">{note}</span>
     </button>
@@ -146,6 +184,54 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onMan
           上下文 {meter.percent}%
         </span>
       )}
+      <div className="sa-chip-wrap sa-chip-wrap-end">
+        <button
+          type="button"
+          className="sa-chip"
+          disabled={!host}
+          aria-haspopup="menu"
+          aria-expanded={open === "engine"}
+          title={host ? (delegates ? "把下一句交给 Claude Code、Codex 这些外部 Agent" : `${host.name} 由谁来干活`) : undefined}
+          onClick={() => setOpen(open === "engine" ? null : "engine")}
+        >
+          <Icon name="command" size={14} />
+          <span className="sa-chip-text">{delegates ? "派给…" : engineLabel}</span>
+          {!delegates && engineVersion && <span className="sa-chip-tag">{engineVersion}</span>}
+        </button>
+        {open === "engine" && host && (
+          <div className="sa-chip-menu" role="menu" aria-label="harness">
+            <p className="sa-menu-group">
+              {delegates ? "下一句交给外部 Agent" : `${host.name} 由谁来干活`}
+            </p>
+            {!delegates &&
+              option("builtin", builtin, "内置", "直接调你接的模型，能用团队和记忆工具", () =>
+                builtin ? setOpen(null) : pick(onHarness("builtin")),
+              )}
+            {probes === null ? (
+              <p className="sa-menu-empty">正在看本机装了哪些…</p>
+            ) : choices.length === 0 ? (
+              <p className="sa-menu-empty">没探测到 Claude Code、Codex 这些命令行。</p>
+            ) : (
+              choices.map((choice) =>
+                option(
+                  choice.harness,
+                  !delegates && host.harness === choice.harness,
+                  choice.label,
+                  choice.note,
+                  () => {
+                    const probe = probes.find((p) => p.harness === choice.harness);
+                    if (!probe) return;
+                    // 选的就是现在用的：不动，免得把档案里配好的启动命令清掉。
+                    if (!delegates && host.harness === choice.harness) setOpen(null);
+                    else pick(delegates ? onDelegate(probe) : onHarness(choice.harness));
+                  },
+                  !choice.available,
+                ),
+              )
+            )}
+          </div>
+        )}
+      </div>
       <div className="sa-chip-wrap sa-chip-wrap-end">
         <button
           type="button"

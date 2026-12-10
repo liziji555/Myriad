@@ -31,6 +31,7 @@ import { BotDirectoryProvider } from "./components/BotDirectoryContext";
 import { noticesFor } from "./api/workspace";
 import { CommandPalette, type PaletteEntry } from "./components/CommandPalette";
 import { ComposerControls } from "./components/ComposerControls";
+import { MAX_ROOM_MEMBERS, delegateTarget, type Prefill } from "./api/harnessPick";
 import { Composer } from "./components/Composer";
 import type { PanelTab } from "./components/ContextPanel";
 import { Notices } from "./components/Notices";
@@ -175,7 +176,7 @@ function Shell() {
     };
   }, [invokeDesktop]);
   const openConnect = () => setConnectOpen(true);
-  const [prefill, setPrefill] = useState<string | null>(null);
+  const [prefill, setPrefill] = useState<Prefill | null>(null);
   const [layout, setLayout] = useState(loadLayout);
   const panelOpen = layout.panelOpen;
   const collapsed = layout.sidebarCollapsed;
@@ -1102,6 +1103,28 @@ function Shell() {
                       onTier={(tier) =>
                         room.host_bot_id ? workspace.team.updateBot(room.host_bot_id, { tier }) : Promise.resolve()
                       }
+                      onHarness={(harness) =>
+                        room.host_bot_id
+                          ? workspace.team.updateBot(room.host_bot_id, { harness, harness_command: "" })
+                          : Promise.resolve()
+                      }
+                      onDelegate={async (probe) => {
+                        const target = delegateTarget(probe.harness, probe.label, members, workspace.bots);
+                        if (target.kind !== "member" && room.member_bot_ids.length >= MAX_ROOM_MEMBERS) {
+                          throw new Error(`一个房间最多 ${MAX_ROOM_MEMBERS} 个 Bot，先请出一个再派`);
+                        }
+                        let name: string;
+                        if (target.kind === "create") {
+                          const bot = await workspace.team.createBot({ name: target.name, harness: probe.harness });
+                          await workspace.team.addMember(room.id, bot.id);
+                          name = bot.name;
+                        } else {
+                          if (target.kind === "invite") await workspace.team.addMember(room.id, target.bot.id);
+                          name = target.bot.name;
+                        }
+                        const external = workspace.bots.filter((bot) => bot.harness !== "builtin").map((bot) => bot.name);
+                        setPrefill({ mention: name, replace: [...external, name] });
+                      }}
                       onManageModels={() => showPanel("models")}
                     />
                   }
