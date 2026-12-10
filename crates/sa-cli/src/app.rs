@@ -204,7 +204,11 @@ impl App {
 /// 锁住数据目录并打开状态库。返回的文件持有期间，别的 `sa` 进程不能用这个数据目录。
 /// 启动时核对受保护目录：对不上就记审计、打警告。留出集在认可之前读不了，进化跟着停下。
 fn check_protected(data_dir: &DataDir, engine: &Engine) {
-    match sa_engine::protected::integrity_problems(&data_dir.protected()) {
+    let role = sa_engine::Role::from_env();
+    if role == sa_engine::Role::Evolution {
+        return;
+    }
+    match sa_engine::Protected::new(engine, data_dir.protected(), role).check() {
         Ok(problems) if problems.is_empty() => {}
         Ok(problems) => {
             tracing::warn!(

@@ -8,7 +8,7 @@
 //! Bot 的文件工具本来就进不了数据目录（路径围栏）。还没做到的：进化进程用单独的系统用户或只读挂载，
 //! 连 shell 都读不到这里（[06] 第 2 节）。
 
-use crate::{compare_versions, Audit, Engine, EngineError, ReplayComparison, Result};
+use crate::{compare_versions, Audit, AuditFilter, Engine, EngineError, ReplayComparison, Result};
 use sa_store::replay::{ReplayRun, ReplayTask};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -159,13 +159,13 @@ impl<'a> Protected<'a> {
     /// 受保护目录和上次记下的哪里对不上；进化进程被拒绝，连有没有改过都不告诉它。
     pub fn check(&self) -> Result<Vec<String>> {
         self.guard("核对受保护目录")?;
-        integrity_problems(&self.root).map_err(io)
+        self.problems()
     }
 
     /// 人看过受保护目录里的改动后认可它：按现在的内容重新记哈希。
     pub fn accept(&self) -> Result<()> {
         self.guard("认可受保护目录的改动")?;
-        let problems = integrity_problems(&self.root).map_err(io)?;
+        let problems = self.problems()?;
         self.seal()?;
         if !problems.is_empty() {
             self.engine.audit(
@@ -179,7 +179,7 @@ impl<'a> Protected<'a> {
     /// 先看身份，再核对完整性。
     fn open(&self, what: &str) -> Result<()> {
         self.guard(what)?;
-        let problems = integrity_problems(&self.root).map_err(io)?;
+        let problems = self.problems()?;
         if problems.is_empty() {
             return Ok(());
         }
@@ -240,6 +240,24 @@ impl<'a> Protected<'a> {
         }
         result.map_err(io)?;
         self.seal()
+    }
+
+    /// 文件对不上的地方；整个目录连同 `integrity.json` 都没了、数据库里却记着存过留出集，也算一条。
+    fn problems(&self) -> Result<Vec<String>> {
+        let problems = integrity_problems(&self.root).map_err(io)?;
+        if !problems.is_empty() || self.root.join(INTEGRITY).exists() {
+            return Ok(problems);
+        }
+        let filter = AuditFilter {
+            action: Some("replay.holdout_added".into()),
+            ..AuditFilter::default()
+        };
+        if self.engine.list_audit(&filter, 1)?.entries.is_empty() {
+            return Ok(problems);
+        }
+        Ok(vec![format!(
+            "{INTEGRITY} 和留出集都不见了，以前存过留出集"
+        )])
     }
 
     fn seal(&self) -> Result<()> {
@@ -495,6 +513,24 @@ mod tests {
         assert!(integrity_problems(tmp.path()).unwrap().is_empty());
         assert!(protected.holdout_runs().unwrap().is_empty());
         assert!(actions(&engine).contains(&"protected.accepted".to_string()));
+    }
+
+    #[test]
+    fn deleting_the_whole_protected_dir_is_not_a_fresh_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("protected");
+        let engine = engine_with(&[("rt_1", SUITE_HISTORY)]);
+        let protected = Protected::new(&engine, &root, Role::Core);
+        protected.add_holdout("rt_1").unwrap();
+
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!protected.check().unwrap().is_empty());
+        assert!(protected.holdout_tasks().is_err());
+        assert!(actions(&engine).contains(&"protected.tampered".to_string()));
+
+        protected.accept().unwrap();
+        assert!(protected.check().unwrap().is_empty());
+        assert!(protected.holdout_tasks().unwrap().is_empty());
     }
 
     #[test]
