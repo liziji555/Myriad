@@ -223,6 +223,7 @@ fn is_punctuation(c: char) -> bool {
     };
     !c.is_alphanumeric()
         && (c.is_ascii_punctuation() && !ASCII_SYMBOLS.contains(c)
+            || "¡«»¿·§¶".contains(c)
             || ('\u{2000}'..='\u{206F}').contains(&c)
             || ('\u{3000}'..='\u{303F}').contains(&c)
             || ('\u{FF5F}'..='\u{FF65}').contains(&c))
@@ -354,6 +355,9 @@ mod tests {
             .unwrap();
         let b = engine.save_experience(skill("清理：rm -rf build")).unwrap();
         assert_ne!(a.id, b.id);
+        let quoted = engine.save_experience(strategy("先读「README」")).unwrap();
+        let guillemets = engine.save_experience(strategy("先读«README»")).unwrap();
+        assert_eq!(quoted.id, guillemets.id);
         assert_eq!(b.body, "清理：rm -rf build");
         let again = engine
             .save_experience(skill("  清理：rm -rf build/ "))
