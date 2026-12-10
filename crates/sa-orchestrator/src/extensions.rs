@@ -96,6 +96,13 @@ impl Orchestrator {
         self.shared.plugins.set_artifacts(store);
     }
 
+    /// 任务结束后要不要从它身上学（提炼经验、给经验记成绩、验证免疫草稿）。默认要；回放时关掉。
+    pub fn use_learning(&self, enabled: bool) {
+        self.shared
+            .learning
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// 启用模型响应的录制与回放（04 第 6 节）。之后开始的模型调用都经过它。
     pub fn use_cassettes(&self, cassettes: sa_llm::Cassettes) {
         *self.shared.cassettes.lock().unwrap() = Some(Arc::new(cassettes));

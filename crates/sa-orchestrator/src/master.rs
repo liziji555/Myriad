@@ -1232,6 +1232,9 @@ pub fn experience_in_key(key: &str) -> Option<ExperienceId> {
 
 /// 重试节点跑完后，给它用的那条经验记一次成绩：用了几次、成了几次。
 pub(crate) async fn score_experience(shared: &Arc<Shared>, node_id: sa_protocol::NodeId) {
+    if !shared.learning.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let engine = shared.engine.clone();
     let result = db(move || {
         let node = engine.get_node(&node_id)?;
