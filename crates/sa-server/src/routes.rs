@@ -664,6 +664,8 @@ pub struct TraceSearchQuery {
     since: Option<i64>,
     text: Option<String>,
     limit: Option<u32>,
+    room: Option<String>,
+    harness: Option<String>,
 }
 
 #[cfg(feature = "evolution")]
@@ -672,7 +674,8 @@ pub struct TraceItems {
     items: Vec<serde_json::Value>,
 }
 
-/// 按节点、任务、失败签名（如 `F-TEST`）、开始时间（毫秒）和文字查轨迹。
+/// 按节点、任务、失败签名（如 `F-TEST`）、房间、harness（如 `codex`）、开始时间（毫秒）和文字查轨迹。
+/// 不给节点、任务和失败签名时，房间里的对话轮次也一起查。
 #[cfg(feature = "evolution")]
 pub async fn search_traces(
     State(state): State<AppState>,
@@ -685,6 +688,11 @@ pub async fn search_traces(
         ),
         None => None,
     };
+    if let Some(raw) = query.harness.as_deref() {
+        if sa_protocol::Harness::parse(raw).is_none() {
+            return Err(AppError::bad_request(format!("没有这种 harness：{raw}")));
+        }
+    }
     let filter = sa_engine::TraceQuery {
         node: query.node.map(sa_protocol::NodeId::from),
         task: query.task.map(TaskId::from),
@@ -692,6 +700,9 @@ pub async fn search_traces(
         since_ms: query.since,
         text: query.text,
         limit: query.limit,
+        room: query.room.map(sa_protocol::RoomId::from),
+        harness: query.harness,
+        chats: true,
     };
     let items = blocking(&state, move |engine| engine.search_traces(&filter)).await?;
     Ok(Json(TraceItems { items }))

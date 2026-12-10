@@ -2150,6 +2150,22 @@ async fn node_trace_and_trace_search_endpoints_work_over_http() {
             .status(),
         StatusCode::BAD_REQUEST
     );
+    let by_harness: serde_json::Value = json(
+        app.clone()
+            .oneshot(get("/api/trace/search?harness=builtin&room=r_nope"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(by_harness["items"].as_array().unwrap().is_empty());
+    assert_eq!(
+        app.clone()
+            .oneshot(get("/api/trace/search?harness=nope"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         app.oneshot(get("/api/nodes/nod_nope/trace"))
             .await

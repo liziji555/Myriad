@@ -108,7 +108,8 @@ pub use templates::{
     TEMPLATE_VERSION,
 };
 pub use trace::{
-    append_trace, read_trace, redact_secrets, redact_value, TraceQuery, TraceRecorder, REDACTED,
+    append_trace, read_trace, redact_secrets, redact_value, room_trace_path, TraceQuery,
+    TraceRecorder, REDACTED,
 };
 pub use versions::{VERSION_ITEMS, VERSION_STATE_ACTIVE};
 pub const MAX_ROOM_NAME_CHARS: usize = 60;
@@ -152,6 +153,8 @@ pub struct Engine {
     live: broadcast::Sender<MessageDelta>,
     /// 节点结果要不要算进画像、免疫草稿和规则退休的统计。回放时关掉：考试的成败不是平时的成绩。
     learning: AtomicBool,
+    /// 轨迹目录（`traces/`）：查轨迹时要从这里找对话轮次的轨迹（`rooms/<房间>/<消息>.jsonl`）。
+    traces: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl Engine {
@@ -164,6 +167,7 @@ impl Engine {
             drafts: Mutex::new(HashMap::new()),
             live: broadcast::Sender::new(LIVE_BUFFER),
             learning: AtomicBool::new(true),
+            traces: Mutex::new(None),
         })
     }
 

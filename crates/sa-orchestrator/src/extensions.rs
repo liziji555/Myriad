@@ -117,7 +117,8 @@ impl Orchestrator {
     pub fn use_traces(&self, dir: PathBuf) {
         // 节点里存的是轨迹的完整路径：数据目录写成相对路径时，换个目录启动也要找得到。
         let dir = std::path::absolute(&dir).unwrap_or(dir);
-        *self.shared.traces.lock().unwrap() = Some(dir);
+        *self.shared.traces.lock().unwrap() = Some(dir.clone());
+        self.shared.engine.use_traces(dir);
         let engine = self.shared.engine.clone();
         self.shared.plugins.set_trace_source(Arc::new(
             move |p: sa_protocol::plugin::HostTraceQueryParams| {
@@ -135,6 +136,8 @@ impl Orchestrator {
                     since_ms: p.since_ms,
                     text: None,
                     limit: p.limit,
+                    // 插件只能查任务节点的轨迹，房间里的对话不给。
+                    ..Default::default()
                 };
                 engine.search_traces(&query).unwrap_or_default()
             },
