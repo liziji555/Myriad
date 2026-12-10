@@ -30,6 +30,8 @@ const VERIFY_BASELINE: usize = 10;
 /// 抗体验证通过后开规则时，审计里记的操作者。
 const VERIFIER: &str = "失败免疫";
 const SNIPPET_CHARS: usize = 80;
+/// 步骤验收命令在轨迹里的调用编号前缀（见 sa-orchestrator `run_acceptance_checks`）。
+const ACCEPTANCE_CALL_PREFIX: &str = "observer_check:";
 
 /// 记完一条失败签名后调用：够次数就起草。
 pub(crate) fn after_failure(tx: &Transaction<'_>, sig: &FailureSignature, now: Millis) {
@@ -130,10 +132,16 @@ impl AntibodyCheck {
 }
 
 /// 节点轨迹换成规则平时听到的工具调用：参数和执行完的结果；取消了的没有结果。
+/// 步骤验收命令不走钩子，规则平时听不到，不拿来重放。
 fn replay_of(records: &[Value]) -> Vec<ReflexReplay> {
     records
         .iter()
         .filter(|r| r["type"].as_str() == Some("tool_call"))
+        .filter(|r| {
+            !r["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(ACCEPTANCE_CALL_PREFIX))
+        })
         .map(|r| {
             let input = match &r["input"] {
                 Value::String(s) => s.clone(),
@@ -495,8 +503,12 @@ mod tests {
         }
     }
 
-    /// 跑一个节点：在轨迹里记一次 shell 调用，按给的签名结束。
     fn run(lab: &Lab, output: &str, sig: Option<&FailureSignature>) -> NodeId {
+        run_call(lab, "c1", output, sig)
+    }
+
+    /// 跑一个节点：在轨迹里记一次 shell 调用，按给的签名结束。
+    fn run_call(lab: &Lab, call_id: &str, output: &str, sig: Option<&FailureSignature>) -> NodeId {
         use crate::{NewNode, NodeFinish};
         use sa_protocol::{NodeSourceKind, NodeState};
         let node = lab
@@ -515,9 +527,9 @@ mod tests {
             })
             .unwrap();
         let trace = crate::trace::TraceRecorder::new(serde_json::json!({ "node": node.id }));
-        trace.tool_started("c1", "shell", r#"{"command":"cargo test"}"#);
+        trace.tool_started(call_id, "shell", r#"{"command":"cargo test"}"#);
         let state = if sig.is_some() { "error" } else { "ok" };
-        trace.tool_finished("c1", state, output);
+        trace.tool_finished(call_id, state, output);
         let path = lab.dir.path().join(format!("{}.jsonl", node.id));
         trace.write(&path).unwrap();
         lab.engine
@@ -641,6 +653,21 @@ mod tests {
         let sig = panic_signature();
         run(&lab, "输出里没有那行报错", Some(&sig));
         run(&lab, "输出里没有那行报错", Some(&sig));
+        let rule = drafts(&lab.engine).remove(0);
+        let check = lab.engine.verify_antibodies().unwrap().remove(0);
+        assert_eq!((check.failures, check.caught), (2, 0));
+        assert_eq!(check.passed, Some(false));
+        assert!(!lab.engine.get_reflex(&rule.id).unwrap().unwrap().enabled);
+    }
+
+    #[test]
+    fn a_diagnostic_only_seen_by_the_acceptance_check_does_not_count() {
+        let lab = lab();
+        let sig = panic_signature();
+        let output = format!("{PANIC}\ntest result: FAILED");
+        run(&lab, "test result: ok", None);
+        run_call(&lab, "observer_check:0", &output, Some(&sig));
+        run_call(&lab, "observer_check:0", &output, Some(&sig));
         let rule = drafts(&lab.engine).remove(0);
         let check = lab.engine.verify_antibodies().unwrap().remove(0);
         assert_eq!((check.failures, check.caught), (2, 0));
