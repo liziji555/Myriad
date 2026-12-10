@@ -725,7 +725,7 @@ pub(crate) fn references(reflex: &Reflex, id: &ReflexId) -> bool {
     reflex.inputs.contains(id) || reflex.inhibitors.contains(id)
 }
 
-fn has_cycle(all: &HashMap<ReflexId, Reflex>, start: &ReflexId) -> bool {
+pub(crate) fn has_cycle(all: &HashMap<ReflexId, Reflex>, start: &ReflexId) -> bool {
     fn visit(
         all: &HashMap<ReflexId, Reflex>,
         id: &ReflexId,

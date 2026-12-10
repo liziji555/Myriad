@@ -3,7 +3,7 @@
 //! 候选不会成为 `HEAD`，现在的配置一点不动；后面的四道门和分级上线再决定它的去留。
 
 use crate::audit::{audit_in_tx, Audit};
-use crate::reflexes::{build, check_links, references, request_of};
+use crate::reflexes::{build, check_links, has_cycle, references, request_of};
 use crate::team::{check_harness, check_role};
 use crate::versions::{hash_of, load_tree, write_tree, Tree};
 use crate::{now_ms, to_json, Engine, EngineError, Result};
@@ -239,6 +239,15 @@ fn check_rules(
     let kept = |x: &ReflexId| all.contains_key(x) || !inherited.contains(x);
     linked.inputs.retain(kept);
     linked.inhibitors.retain(kept);
+    // 停用的规则以后可能重新开启，成不成环要连它们一起算。
+    let mut graph = all.clone();
+    for stored in sa_store::reflexes::list(tx)? {
+        graph.entry(stored.id.clone()).or_insert(stored);
+    }
+    graph.insert(rule.id.clone(), rule.clone());
+    if has_cycle(&graph, &rule.id) {
+        return Err(invalid("规则之间不能互相引用成环（算上已停用的规则）"));
+    }
     check_links(all, &linked)
 }
 
@@ -695,6 +704,15 @@ mod tests {
         assert!(engine
             .submit_candidate(&rule_change("r_other", Some(other)))
             .is_err());
+        let mut sense = sensor("r_sense", "FAILED");
+        sense["kind"] = json!("logic");
+        sense["event"] = json!(null);
+        sense["pattern"] = json!(null);
+        sense["inputs"] = json!(["r_logic"]);
+        let err = engine
+            .submit_candidate(&rule_change("r_sense", Some(sense)))
+            .unwrap_err();
+        assert!(err.to_string().contains("成环"), "{err}");
     }
 
     #[test]
