@@ -792,7 +792,11 @@ impl Drop for Worktree {
             return;
         }
         let git = |args: &[&std::ffi::OsStr]| {
-            std::process::Command::new("git")
+            let mut command = std::process::Command::new("git");
+            for name in GIT_ENV {
+                command.env_remove(name);
+            }
+            command
                 .arg("-C")
                 .arg(&self.repo)
                 .args(args)
@@ -813,8 +817,23 @@ impl Drop for Worktree {
     }
 }
 
+/// 这些变量会让 git 不管 `-C`，改去动它们指着的仓库（比如在 git 钩子里跑 sa 时）。
+/// 回放要 reset、clean 独立目录，必须去掉，不然会清掉原仓库里没提交的改动。
+const GIT_ENV: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_NAMESPACE",
+];
+
 async fn git(repo: &Path, args: &[&str]) -> Result<String> {
-    let output = tokio::process::Command::new("git")
+    let mut command = tokio::process::Command::new("git");
+    for name in GIT_ENV {
+        command.env_remove(name);
+    }
+    let output = command
         .arg("-C")
         .arg(repo)
         .args(args)
