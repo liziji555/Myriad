@@ -167,11 +167,12 @@ pub fn record_verification(
     passed: Option<bool>,
     note: &str,
     now: Millis,
-) -> Result<()> {
-    conn.execute(
+) -> Result<bool> {
+    // 只认第一份结论：两个任务同时验同一份草稿时，后到的不覆盖。
+    let changed = conn.execute(
         "UPDATE reflex_drafts SET verified_at = ?2, verify_passed = ?3, verify_note = ?4
-         WHERE reflex_id = ?1",
+         WHERE reflex_id = ?1 AND verified_at IS NULL",
         params![reflex_id.as_str(), now, passed, note],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }

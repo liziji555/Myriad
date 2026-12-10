@@ -271,6 +271,15 @@ impl Engine {
         if check.failures > 0 {
             check.passed = Some(check.caught == check.failures && check.false_alarms.is_empty());
         }
+        let note = check.note();
+        let claimed = self.store.write(|tx| {
+            store::record_verification(tx, &draft.reflex_id, check.passed, &note, now_ms())
+        })?;
+        if !claimed {
+            // 别的任务已经先给这份草稿下了结论，照它的来。
+            check.passed = None;
+            return Ok(check);
+        }
         if check.passed == Some(true) {
             let evidence = nodes
                 .iter()
@@ -301,10 +310,6 @@ impl Engine {
                 },
             )?;
         }
-        let note = check.note();
-        self.store.write(|tx| {
-            store::record_verification(tx, &draft.reflex_id, check.passed, &note, now_ms())
-        })?;
         Ok(check)
     }
 
@@ -672,6 +677,38 @@ mod tests {
         assert_eq!((check.failures, check.caught), (2, 0));
         assert_eq!(check.passed, Some(false));
         assert!(!lab.engine.get_reflex(&rule.id).unwrap().unwrap().enabled);
+    }
+
+    #[test]
+    fn a_later_verdict_on_the_same_draft_does_not_override_the_first() {
+        let lab = lab();
+        let sig = panic_signature();
+        let output = format!("{PANIC}\ntest result: FAILED");
+        run(&lab, "test result: ok", None);
+        run(&lab, &output, Some(&sig));
+        run(&lab, &output, Some(&sig));
+        let rule = drafts(&lab.engine).remove(0);
+        let stale = lab.engine.store.read(store::unverified).unwrap().remove(0);
+        assert_eq!(
+            lab.engine.verify_antibodies().unwrap()[0].passed,
+            Some(true)
+        );
+
+        run(&lab, &output, None);
+        let nodes = lab
+            .engine
+            .store
+            .read(|c| sa_store::nodes::list_traced(c, None, None, VERIFY_SCAN))
+            .unwrap();
+        let late = lab.engine.verify_antibody(&stale, &nodes).unwrap();
+        assert_eq!(late.passed, None);
+        assert!(lab.engine.get_reflex(&rule.id).unwrap().unwrap().enabled);
+        let notice = lab
+            .engine
+            .store
+            .write(|tx| store::take_unannounced(tx, now_ms()))
+            .unwrap();
+        assert_eq!(notice[0].verified, Some(true));
     }
 
     #[test]
