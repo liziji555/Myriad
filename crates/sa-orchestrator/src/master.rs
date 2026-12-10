@@ -10,12 +10,12 @@ use crate::{work, Shared};
 use async_trait::async_trait;
 use sa_engine::{
     canonical_approach_key, micros_to_cost, step_status_label, validate_retry_approach, Engine,
-    EngineError, NewMasterDecision, DEFAULT_MAX_STEP_RETRIES,
+    EngineError, NewMasterDecision, DEFAULT_MAX_STEP_RETRIES, FAILURE_EXPERIENCE_LIMIT,
 };
 use sa_protocol::{
-    Bot, BotId, FailureCode, MasterActionKind, ModelTier, Node, NodeState, NodeVerdict,
-    RetryChangeKind, RoomId, SituationBrief, SituationBudget, SituationNode, SituationStep,
-    StepStatus, TaskId, TaskState,
+    Bot, BotId, Experience, ExperienceId, FailureCode, MasterActionKind, ModelTier, Node,
+    NodeState, NodeVerdict, RetryChangeKind, RoomId, SituationBrief, SituationBudget,
+    SituationNode, SituationStep, StepStatus, TaskId, TaskState,
 };
 use sa_tools::{Tool, ToolCtx, ToolError, ToolResult};
 use serde::Deserialize;
@@ -856,7 +856,33 @@ pub(crate) async fn handle_failed_task_node(
             .map(|b| b.id.clone())
             .unwrap_or_else(|| node.bot_id.clone());
 
-        let brief = build_situation_brief(&engine, task_limit, &tid, &[])?;
+        // 每个失败签名都查；精确签名命中的排在同代码的前面，同一档里按成绩排。
+        let mut experiences: Vec<Experience> = vec![];
+        for sig in &node.signatures {
+            match engine.experiences_for_failure(sig.code, &sig.detail_hash, FAILURE_EXPERIENCE_LIMIT)
+            {
+                Ok(found) => {
+                    for e in found {
+                        if !experiences.iter().any(|x| x.id == e.id) {
+                            experiences.push(e);
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(task = %tid, "查经验失败：{error}"),
+            }
+        }
+        experiences.sort_by(|a, b| {
+            a.detail_hash
+                .is_none()
+                .cmp(&b.detail_hash.is_none())
+                .then(b.score.total_cmp(&a.score))
+        });
+        experiences.truncate(FAILURE_EXPERIENCE_LIMIT as usize);
+        let lessons: Vec<String> = experiences
+            .iter()
+            .map(|e| format!("经验库（成绩 {:.2}）：{}", e.score, e.body))
+            .collect();
+        let brief = build_situation_brief(&engine, task_limit, &tid, &lessons)?;
         let situation_json = serde_json::to_string(&brief).unwrap_or_else(|_| "{}".into());
         let all_nodes = engine.list_task_nodes(&tid)?;
         let decisions = engine.list_master_decisions(&tid)?;
@@ -1007,15 +1033,32 @@ pub(crate) async fn handle_failed_task_node(
         let available_switch_tiers =
             compute_distinct_switch_tiers(models.as_ref(), current_bot, used_tier);
 
+        // 经验编号不算做法的一部分：同一句做法换个经验编号，或和步骤兜底同一句，都不算换了做法。
+        let tried_approaches: Vec<String> = tried_keys
+            .iter()
+            .map(|k| approach_base(k).to_string())
+            .collect();
         let planned = pick_next_action(
             &brief,
             &node,
             used_tier,
             &available_switch_tiers,
             &room_bots,
-            &tried_keys,
+            &tried_approaches,
             &tried_notes,
             attempt_count,
+            DEFAULT_MAX_STEP_RETRIES,
+        );
+        let current_bot_name = current_bot
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| node.bot_id.to_string());
+        let planned = prefer_experience(
+            planned,
+            &experiences,
+            &node,
+            &current_bot_name,
+            used_tier,
+            &tried_keys,
             DEFAULT_MAX_STEP_RETRIES,
         );
 
@@ -1049,6 +1092,13 @@ pub(crate) async fn handle_failed_task_node(
                             "explored": route.explored,
                             "candidates": route.candidates,
                         }),
+                    );
+                }
+                if let Some(id) = experience_in_key(&plan.approach_key) {
+                    engine.append_task_trace(
+                        &tid,
+                        "experience",
+                        json!({ "step": node.step_id, "node": node.id, "id": id, "used": plan.strategy }),
                     );
                 }
                 // 原子提交：标记旧节点 Reported + 记录 Retry 决策 + 任务回到 Open（绝不重置 spend_floor，且不受 8000 字长简介阻塞）。
@@ -1115,6 +1165,131 @@ pub(crate) async fn handle_failed_task_node(
         Err(error) => {
             tracing::warn!(task = %task_id, "主控失败处理未完成：{error}");
         }
+    }
+}
+
+/// 做法来自经验库时，做法标识末尾带上经验编号，重试节点跑完后按它给经验记成绩。
+const EXPERIENCE_KEY_TAG: &str = "|exp=";
+
+fn experience_plan(exp: &Experience, node: &Node, bot_name: &str, tier: ModelTier) -> RetryPlan {
+    RetryPlan {
+        kind: RetryChangeKind::SwitchStrategy,
+        bot_id: node.bot_id.clone(),
+        bot_name: bot_name.to_string(),
+        model_tier: tier,
+        strategy: exp.body.clone(),
+        approach_key: format!(
+            "{}{EXPERIENCE_KEY_TAG}{}",
+            canonical_approach_key(&node.bot_id, tier, &exp.body),
+            exp.id
+        ),
+        what_changed: format!("按经验换做法：{}", exp.body),
+        reason: format!(
+            "经验库里有针对这个失败的做法（用过 {} 次，成了 {} 次）",
+            exp.uses, exp.wins
+        ),
+    }
+}
+
+/// 失败签名查到的经验排在默认换法前面（03 第 2 节）；放弃、等你的决定不变。
+pub fn prefer_experience(
+    planned: PlannedMasterAction,
+    experiences: &[Experience],
+    failed_node: &Node,
+    bot_name: &str,
+    current_tier: ModelTier,
+    tried_keys: &[String],
+    max_retries: usize,
+) -> PlannedMasterAction {
+    if !matches!(planned, PlannedMasterAction::Retry(_)) {
+        return planned;
+    }
+    let tried: Vec<String> = tried_keys
+        .iter()
+        .map(|k| approach_base(k).to_string())
+        .collect();
+    experiences
+        .iter()
+        .map(|e| experience_plan(e, failed_node, bot_name, current_tier))
+        .find(|p| {
+            validate_retry_approach(&tried, approach_base(&p.approach_key), max_retries).is_ok()
+        })
+        .map(PlannedMasterAction::Retry)
+        .unwrap_or(planned)
+}
+
+/// 去掉经验编号后的做法标识。
+fn approach_base(key: &str) -> &str {
+    key.split_once(EXPERIENCE_KEY_TAG)
+        .map_or(key, |(base, _)| base)
+}
+
+/// 做法标识里带的经验编号。
+pub fn experience_in_key(key: &str) -> Option<ExperienceId> {
+    key.rsplit_once(EXPERIENCE_KEY_TAG)
+        .map(|(_, id)| ExperienceId::from(id.to_string()))
+}
+
+/// 重试节点跑完后，给它用的那条经验记一次成绩：用了几次、成了几次。
+pub(crate) async fn score_experience(shared: &Arc<Shared>, node_id: sa_protocol::NodeId) {
+    let engine = shared.engine.clone();
+    let result = db(move || {
+        let node = engine.get_node(&node_id)?;
+        let Some(task_id) = node.task_id.as_ref() else {
+            return Ok(());
+        };
+        let won = match node.verdict {
+            Some(NodeVerdict::Success) => true,
+            Some(NodeVerdict::Failure) => false,
+            _ => return Ok(()),
+        };
+        // 和 work.rs 找重试档位一样：从这个节点前面最近一个结束的节点往回找，跳过被打断的续跑，
+        // 停在触发这次重试的失败节点上。`retry_of` 在计划往前走时可能指向别的步骤，不能直接用。
+        let nodes = engine.list_task_nodes(task_id)?;
+        let before = nodes
+            .iter()
+            .position(|n| n.id == node.id)
+            .map_or(&nodes[..], |i| &nodes[..i]);
+        let mut cursor = before.iter().rev().find(|n| n.state.is_finished());
+        let mut failed = None;
+        for _ in 0..8 {
+            let Some(cur) = cursor else { break };
+            if cur.verdict == Some(NodeVerdict::Failure)
+                || matches!(cur.state, NodeState::Failed | NodeState::TimedOut)
+            {
+                failed = Some(cur.id.clone());
+                break;
+            }
+            if cur.state != NodeState::Interrupted {
+                break;
+            }
+            cursor = cur
+                .retry_of
+                .as_ref()
+                .and_then(|rid| before.iter().find(|n| &n.id == rid));
+        }
+        let Some(failed) = failed else {
+            return Ok(());
+        };
+        let used = engine
+            .list_master_decisions(task_id)?
+            .into_iter()
+            .rev()
+            .find(|d| d.action == MasterActionKind::Retry && d.node_id.as_ref() == Some(&failed))
+            .and_then(|d| experience_in_key(&d.approach_key));
+        if let Some(id) = used {
+            engine.record_experience_use(&id, won)?;
+            engine.append_task_trace(
+                task_id,
+                "experience",
+                json!({ "node": node.id, "id": id, "won": won }),
+            );
+        }
+        Ok::<_, EngineError>(())
+    })
+    .await;
+    if let Err(error) = result {
+        tracing::warn!("经验成绩没记上：{error}");
     }
 }
 
@@ -1734,6 +1909,81 @@ mod tests {
         assert!(!capped.is_empty());
         assert!(capped.len() < long_entries.len());
         assert!(tokens <= EXPERIENCE_TOKEN_LIMIT);
+    }
+
+    #[test]
+    fn failure_experience_goes_before_default_retries_and_is_not_reused() {
+        let engine = Engine::new(sa_store::Store::open_in_memory().unwrap()).unwrap();
+        let exp = engine
+            .save_experience(sa_protocol::SaveExperienceRequest {
+                kind: sa_protocol::ExperienceKind::Strategy,
+                body: "当迁移测试失败时，先重建测试库再跑".into(),
+                origin: None,
+                state: None,
+                code: Some(FailureCode::Test),
+                detail_hash: Some("deadbeef".into()),
+                source_task: None,
+                evidence: None,
+            })
+            .unwrap();
+        let same_body = engine
+            .save_experience(sa_protocol::SaveExperienceRequest {
+                kind: sa_protocol::ExperienceKind::Strategy,
+                body: exp.body.clone(),
+                origin: None,
+                state: None,
+                code: Some(FailureCode::Test),
+                detail_hash: None,
+                source_task: None,
+                evidence: None,
+            })
+            .unwrap();
+        assert_ne!(same_body.id, exp.id);
+        let found = [exp.clone(), same_body];
+        let bots = vec![sample_bot("bot_master", "主控", ModelTier::Strong)];
+        let brief = sample_brief(1.0, 2.0);
+        let node = sample_failed_node("bot_master", FailureCode::Test);
+        let pick = |tried: &[String], attempt| {
+            prefer_experience(
+                pick_next_action(
+                    &brief,
+                    &node,
+                    ModelTier::Strong,
+                    &[],
+                    &bots,
+                    tried,
+                    &[],
+                    attempt,
+                    DEFAULT_MAX_STEP_RETRIES,
+                ),
+                &found,
+                &node,
+                "主控",
+                ModelTier::Strong,
+                tried,
+                DEFAULT_MAX_STEP_RETRIES,
+            )
+        };
+        let mut tried = vec![canonical_approach_key(&node.bot_id, ModelTier::Strong, "")];
+
+        let PlannedMasterAction::Retry(first) = pick(&tried, 1) else {
+            panic!("第 1 次失败应该重试");
+        };
+        assert_eq!(first.strategy, exp.body);
+        assert_eq!(experience_in_key(&first.approach_key), Some(exp.id.clone()));
+        tried.push(first.approach_key);
+
+        let PlannedMasterAction::Retry(second) = pick(&tried, 2) else {
+            panic!("第 2 次失败应该重试");
+        };
+        assert_eq!(second.strategy, "换用边界输入法排查");
+        assert_eq!(experience_in_key(&second.approach_key), None);
+        tried.push(second.approach_key);
+
+        assert!(matches!(
+            pick(&tried, 3),
+            PlannedMasterAction::GiveUp { .. }
+        ));
     }
 
     #[test]
