@@ -704,8 +704,10 @@ async fn attempt(
         run.verdict = "failed".into();
         run.note = format!("{failed}/{} 条验收命令没过", run.checks.len());
     }
+    // 模型没调成（比如今天的花费到上限了）时，这一轮不算数：记成 error，对比时不拿它当样本。
     if let sa_orchestrator::TurnEnd::Failed(reason) = &outcome.end {
-        run.note = format!("{}；这一轮出错停下：{reason}", run.note);
+        run.verdict = "error".into();
+        run.note = format!("这一轮出错停下：{reason}；{}", run.note);
     }
     Ok(app)
 }
