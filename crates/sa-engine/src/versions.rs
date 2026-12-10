@@ -34,9 +34,9 @@ pub const VERSION_ITEMS: [&str; 10] = [
 /// 正式版本的状态名。
 pub const VERSION_STATE_ACTIVE: &str = "正式";
 
-type Tree = BTreeMap<String, Value>;
+pub(crate) type Tree = BTreeMap<String, Value>;
 
-fn hash_of(body: &str) -> String {
+pub(crate) fn hash_of(body: &str) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(body.as_bytes())))
 }
 
@@ -90,22 +90,30 @@ fn write_trees(
 ) -> sa_store::Result<BTreeMap<String, String>> {
     let mut hashes = BTreeMap::new();
     for (item, tree) in items {
-        let mut entries = Map::new();
-        for (name, value) in tree {
-            let body = value.to_string();
-            let hash = hash_of(&body);
-            versions::put_object(tx, &hash, &body)?;
-            entries.insert(name.clone(), Value::String(hash));
-        }
-        let body = Value::Object(entries).to_string();
-        let hash = hash_of(&body);
-        versions::put_object(tx, &hash, &body)?;
-        hashes.insert((*item).to_string(), hash);
+        hashes.insert((*item).to_string(), write_tree(tx, tree)?);
     }
     Ok(hashes)
 }
 
-fn load_tree(conn: &sa_store::Connection, hash: Option<&String>) -> sa_store::Result<Tree> {
+/// 把一项写成 tree（条目写成 blob），返回 tree 哈希。
+pub(crate) fn write_tree(tx: &Transaction<'_>, tree: &Tree) -> sa_store::Result<String> {
+    let mut entries = Map::new();
+    for (name, value) in tree {
+        let body = value.to_string();
+        let hash = hash_of(&body);
+        versions::put_object(tx, &hash, &body)?;
+        entries.insert(name.clone(), Value::String(hash));
+    }
+    let body = Value::Object(entries).to_string();
+    let hash = hash_of(&body);
+    versions::put_object(tx, &hash, &body)?;
+    Ok(hash)
+}
+
+pub(crate) fn load_tree(
+    conn: &sa_store::Connection,
+    hash: Option<&String>,
+) -> sa_store::Result<Tree> {
     let Some(hash) = hash else {
         return Ok(Tree::new());
     };

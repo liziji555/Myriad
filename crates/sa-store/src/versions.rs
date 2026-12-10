@@ -93,6 +93,11 @@ pub fn set_head(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn set_state(conn: &Connection, id: &str, state: &str) -> Result<()> {
+    conn.execute("UPDATE versions SET state = ?2 WHERE id = ?1", [id, state])?;
+    Ok(())
+}
+
 fn read(row: &Row<'_>) -> rusqlite::Result<Result<ConfigVersion>> {
     let parents: String = row.get(2)?;
     let items: String = row.get(8)?;

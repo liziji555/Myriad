@@ -1106,6 +1106,15 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                         require_approval: false,
                     });
                 }
+                if bot.role.trim() == sa_engine::EVOLUTION_ROLE {
+                    tools.register(crate::evolve::CandidateWorkcopyTool {
+                        engine: shared.engine.clone(),
+                    });
+                    tools.register(crate::evolve::CandidateSubmitTool {
+                        engine: shared.engine.clone(),
+                        bot_name: bot.name.clone(),
+                    });
+                }
                 let bg_scope = format!("task:{}", task.id);
                 tools.register(sa_tools::BgShellStartTool {
                     manager: shared.bg_shell.clone(),
