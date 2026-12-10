@@ -96,8 +96,9 @@ impl Orchestrator {
         self.shared.plugins.set_artifacts(store);
     }
 
-    /// 任务结束后要不要从它身上学（提炼经验、给经验记成绩、验证免疫草稿）。默认要；回放时关掉。
+    /// 任务结束后要不要从它身上学（提炼经验、给经验记成绩、验证免疫草稿，节点结果算不算进画像、免疫草稿和规则退休）。默认要；回放时关掉。
     pub fn use_learning(&self, enabled: bool) {
+        self.shared.engine.set_learning(enabled);
         self.shared
             .learning
             .store(enabled, std::sync::atomic::Ordering::Relaxed);

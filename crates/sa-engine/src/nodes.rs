@@ -126,7 +126,7 @@ impl Engine {
         let now = now_ms();
         let (node, seq) = self
             .store
-            .write(|tx| finish_node_in_tx(tx, id, &finish, now))??;
+            .write(|tx| finish_node_in_tx(tx, id, &finish, now, self.learning()))??;
         self.publish(seq);
         Ok(node)
     }
@@ -144,7 +144,9 @@ impl Engine {
         let now = now_ms();
         Ok(self.store.write(|tx| {
             let record = nodes::record_signature(tx, sig, now)?;
-            crate::antigens::after_failure(tx, sig, now);
+            if self.learning() {
+                crate::antigens::after_failure(tx, sig, now);
+            }
             Ok(record)
         })?)
     }
@@ -192,11 +194,13 @@ impl Engine {
 }
 
 /// 在现有写事务内原子完成节点收尾、写入失败签名并追加 `node.updated` 事件。
+/// `learn` 为假时（回放）不起草免疫规则、不给规则记「拦了还失败」、不算进画像。
 pub(crate) fn finish_node_in_tx(
     tx: &sa_store::Transaction<'_>,
     id: &NodeId,
     finish: &NodeFinish,
     now: i64,
+    learn: bool,
 ) -> sa_store::Result<Result<(Node, i64)>> {
     if !finish.state.is_finished() || finish.state == NodeState::Reported {
         return Ok(Err(EngineError::Invalid(
@@ -228,10 +232,14 @@ pub(crate) fn finish_node_in_tx(
     nodes::update(tx, &node)?;
     for sig in &node.signatures {
         nodes::record_signature(tx, sig, now)?;
-        crate::antigens::after_failure(tx, sig, now);
+        if learn {
+            crate::antigens::after_failure(tx, sig, now);
+        }
     }
-    crate::retire::after_node_failed(tx, &node, now)?;
-    crate::profile::after_node_finished(tx, &node, now)?;
+    if learn {
+        crate::retire::after_node_failed(tx, &node, now)?;
+        crate::profile::after_node_finished(tx, &node, now)?;
+    }
     let seq = events::append(
         tx,
         Some(&node.room_id),

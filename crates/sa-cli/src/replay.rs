@@ -7,7 +7,7 @@ use crate::app::{init_logging, open_state, App, RunArgs};
 use crate::paths::DataDir;
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use sa_engine::{ReplayCheck, ReplayRun, ReplayTask};
+use sa_engine::{Engine, Protected, ReplayCheck, ReplayRun, ReplayTask, Role, SUITE_HOLDOUT};
 use sa_protocol::{
     ApprovalDecision, CreateTaskRequest, MessageKind, RunState, StepState, Task, TaskId, TaskState,
 };
@@ -70,13 +70,52 @@ pub enum ReplayCommand {
         a: String,
         /// 版本 B（要比较的版本）
         b: String,
-        /// 只看这个任务集：baseline 或 history
+        /// 只看这个任务集：baseline、history 或 holdout（留出集）
         #[arg(long, value_name = "任务集")]
         suite: Option<String>,
         /// 输出 JSON
         #[arg(long)]
         json: bool,
     },
+    /// 留出集：放在受保护目录里，进化进程看不到
+    Holdout {
+        #[command(subcommand)]
+        command: HoldoutCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HoldoutCommand {
+    /// 列出留出集里的考卷
+    List {
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 把历史集的考卷移进留出集：从数据库里删掉，它在搜索集上的成绩也一起删掉
+    Add {
+        /// 回放任务 ID
+        ids: Vec<String>,
+        /// 从历史集里随机抽这么多道
+        #[arg(long, value_name = "道数")]
+        random: Option<usize>,
+    },
+    /// 列出留出集上的回放结果
+    Runs {
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 核对受保护目录有没有被改过
+    Check {
+        /// 看过改动没问题：按现在的内容重新记下
+        #[arg(long)]
+        accept: bool,
+    },
+}
+
+fn protected<'a>(data_dir: &DataDir, engine: &'a Engine) -> Protected<'a> {
+    Protected::new(engine, data_dir.protected(), Role::from_env())
 }
 
 pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
@@ -105,11 +144,25 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
                 let Some(suite) = suite else {
                     anyhow::bail!("给出回放任务 ID，或者用 --suite 跑一整个任务集。");
                 };
-                engine.list_replay_tasks(Some(&suite))?
+                if suite == SUITE_HOLDOUT {
+                    protected(data_dir, &engine).holdout_tasks()?
+                } else {
+                    engine.list_replay_tasks(Some(&suite))?
+                }
             } else {
-                ids.iter()
-                    .map(|id| engine.get_replay_task(id))
-                    .collect::<std::result::Result<_, _>>()?
+                let mut replays = Vec::new();
+                for id in &ids {
+                    replays.push(match engine.get_replay_task(id) {
+                        // 进化进程连留出集的编号都不该知道，找不到就是找不到，不去受保护目录里查。
+                        Err(sa_engine::EngineError::NotFound(_))
+                            if Role::from_env() == Role::Core =>
+                        {
+                            protected(data_dir, &engine).holdout_task(id)?
+                        }
+                        other => other?,
+                    });
+                }
+                replays
             }
         };
         let options = Options {
@@ -150,6 +203,9 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
     let (engine, _lock) = open_state(data_dir)?;
     match command {
         ReplayCommand::List { suite, json } => {
+            if suite.as_deref() == Some(SUITE_HOLDOUT) {
+                anyhow::bail!("留出集在受保护目录里，用 sa replay holdout list 看。");
+            }
             let tasks = engine.list_replay_tasks(suite.as_deref())?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&tasks)?)?;
@@ -194,7 +250,11 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         ReplayCommand::Compare { a, b, suite, json } => {
-            let comparison = engine.compare_replay_versions(&a, &b, suite.as_deref())?;
+            let comparison = if suite.as_deref() == Some(SUITE_HOLDOUT) {
+                protected(data_dir, &engine).compare_holdout(&a, &b)?
+            } else {
+                engine.compare_replay_versions(&a, &b, suite.as_deref())?
+            };
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&comparison)?)?;
             } else {
@@ -202,8 +262,82 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        ReplayCommand::Holdout { command } => holdout(data_dir, &engine, command, &mut out),
         ReplayCommand::Run { .. } => unreachable!("上面已经处理"),
     }
+}
+
+fn holdout(
+    data_dir: &DataDir,
+    engine: &Engine,
+    command: HoldoutCommand,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let protected = protected(data_dir, engine);
+    match command {
+        HoldoutCommand::List { json } => {
+            let tasks = protected.holdout_tasks()?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&tasks)?)?;
+            } else if tasks.is_empty() {
+                eprintln!("留出集里还没有考卷。");
+            } else {
+                for t in &tasks {
+                    let title = t.prompt.lines().next().unwrap_or("");
+                    writeln!(out, "{}\t{title}", t.id)?;
+                }
+            }
+        }
+        HoldoutCommand::Add { mut ids, random } => {
+            if let Some(count) = random {
+                // 先看一眼留出集，进化进程在这一步就被拒绝。
+                protected.holdout_tasks()?;
+                let mut history: Vec<String> = engine
+                    .list_replay_tasks(Some(sa_engine::SUITE_HISTORY))?
+                    .into_iter()
+                    .map(|t| t.id)
+                    .filter(|id| !ids.contains(id))
+                    .collect();
+                history.sort_by_key(|_| uuid::Uuid::new_v4());
+                ids.extend(history.into_iter().take(count));
+            }
+            if ids.is_empty() {
+                anyhow::bail!("给出回放任务 ID，或者用 --random 从历史集里抽。");
+            }
+            for id in &ids {
+                let task = protected.add_holdout(id)?;
+                writeln!(out, "{}\t移进了留出集", task.id)?;
+            }
+        }
+        HoldoutCommand::Runs { json } => {
+            let runs = protected.holdout_runs()?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&runs)?)?;
+            } else if runs.is_empty() {
+                eprintln!("留出集上还没有回放结果。");
+            } else {
+                for run in &runs {
+                    print_run(out, run)?;
+                }
+            }
+        }
+        HoldoutCommand::Check { accept } => {
+            if accept {
+                protected.accept()?;
+                writeln!(out, "已按现在的内容重新记下受保护目录。")?;
+            } else {
+                let problems = sa_engine::protected::integrity_problems(&data_dir.protected())?;
+                if !problems.is_empty() {
+                    for problem in &problems {
+                        writeln!(out, "{problem}")?;
+                    }
+                    return Ok(ExitCode::FAILURE);
+                }
+                writeln!(out, "受保护目录没被改过。")?;
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn print_run(out: &mut impl Write, run: &ReplayRun) -> Result<()> {
@@ -324,9 +458,19 @@ pub(crate) async fn replay_one(
         }
     };
     run.note = sa_engine::redact_secrets(&run.note);
-    match &app {
-        Some(app) => app.engine.record_replay_run(&run)?,
-        None => open_state(data_dir)?.0.record_replay_run(&run)?,
+    let opened;
+    let engine = match &app {
+        Some(app) => &app.engine,
+        None => {
+            opened = open_state(data_dir)?;
+            &opened.0
+        }
+    };
+    // 留出集的成绩不进数据库，写进受保护目录。
+    if replay.suite == SUITE_HOLDOUT {
+        protected(data_dir, engine).record_holdout_run(&run)?;
+    } else {
+        engine.record_replay_run(&run)?;
     }
     Ok(run)
 }
@@ -807,8 +951,49 @@ mod tests {
             run.task_id.is_none() && run.passed_before.is_none(),
             "{run:?}"
         );
-        let (engine, _lock) = open_state(&data_dir).unwrap();
+        // 只读结果，不抢数据目录锁。
+        let engine = Engine::new(sa_store::Store::open(&data_dir.database()).unwrap()).unwrap();
         assert_eq!(engine.list_replay_runs(None).unwrap(), [run]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_holdout_replay_is_scored_in_the_protected_dir_not_the_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("ws");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        let data_dir = DataDir::resolve(Some(tmp.path().join("data"))).unwrap();
+        let (engine, lock) = open_state(&data_dir).unwrap();
+        engine
+            .import_replay_task(&ReplayTask {
+                id: "rt_hold".into(),
+                suite: sa_engine::SUITE_HISTORY.into(),
+                repo: repo.to_string_lossy().into_owned(),
+                start_commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                prompt: "随便".into(),
+                checks: vec!["true".into()],
+                source_task: None,
+                created_at: sa_engine::now_ms(),
+            })
+            .unwrap();
+        let replay = protected(&data_dir, &engine)
+            .add_holdout("rt_hold")
+            .unwrap();
+        drop((engine, lock));
+        let options = Options {
+            approve: false,
+            limit: Duration::from_secs(5),
+        };
+        let provider = Arc::new(MockProvider::scripted([]));
+        let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
+            .await
+            .unwrap();
+        // 只读结果，不抢数据目录锁。
+        let store = sa_store::Store::open(&data_dir.database()).unwrap();
+        let engine = Engine::new(store).unwrap();
+        assert!(engine.list_replay_runs(None).unwrap().is_empty());
+        assert!(engine.list_replay_tasks(None).unwrap().is_empty());
+        assert_eq!(protected(&data_dir, &engine).holdout_runs().unwrap(), [run]);
     }
 
     #[test]

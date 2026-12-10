@@ -168,22 +168,32 @@ impl Engine {
                 .collect();
             runs.retain(|run| ids.contains(&run.replay_id));
         }
-        let version_a = run_version(&runs, a)?;
-        let version_b = run_version(&runs, b)?;
-        if version_a == version_b {
-            return Err(EngineError::Invalid(format!(
-                "两边是同一个版本 {version_a}"
-            )));
-        }
-        let comparison = compare_runs(&runs, &version_a, &version_b);
-        if comparison.pairs == 0 {
-            return Err(EngineError::Invalid(format!(
-                "两个版本没有都跑成的考卷（出错 {} 道、只有一边跑过 {} 道），没法比较",
-                comparison.errored, comparison.unpaired
-            )));
-        }
-        Ok(comparison)
+        compare_versions(&runs, a, b)
     }
+
+    /// 删掉一道考卷和它的回放结果。
+    pub fn remove_replay_task(&self, id: &str) -> Result<()> {
+        Ok(self.store.write(|tx| store::delete(tx, id))?)
+    }
+}
+
+/// 按考卷配对比较 `runs` 里的两个版本（编号开头即可）。没有两边都跑成的考卷时报错，不给一组全是 0 的指标。
+pub fn compare_versions(runs: &[ReplayRun], a: &str, b: &str) -> Result<ReplayComparison> {
+    let version_a = run_version(runs, a)?;
+    let version_b = run_version(runs, b)?;
+    if version_a == version_b {
+        return Err(EngineError::Invalid(format!(
+            "两边是同一个版本 {version_a}"
+        )));
+    }
+    let comparison = compare_runs(runs, &version_a, &version_b);
+    if comparison.pairs == 0 {
+        return Err(EngineError::Invalid(format!(
+            "两个版本没有都跑成的考卷（出错 {} 道、只有一边跑过 {} 道），没法比较",
+            comparison.errored, comparison.unpaired
+        )));
+    }
+    Ok(comparison)
 }
 
 /// 回放结果里以 `prefix` 开头的那个版本编号。

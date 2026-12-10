@@ -72,6 +72,7 @@ impl App {
         tune: impl FnOnce(&mut Settings),
     ) -> Result<Self> {
         let (engine, lock) = open_state(data_dir)?;
+        check_protected(data_dir, &engine);
         if write_if_missing(&data_dir.config(), DEFAULT_CONFIG_TOML)? {
             tracing::info!("已生成默认配置 {}", data_dir.config().display());
         }
@@ -201,6 +202,24 @@ impl App {
 }
 
 /// 锁住数据目录并打开状态库。返回的文件持有期间，别的 `sa` 进程不能用这个数据目录。
+/// 启动时核对受保护目录：对不上就记审计、打警告。留出集在认可之前读不了，进化跟着停下。
+fn check_protected(data_dir: &DataDir, engine: &Engine) {
+    match sa_engine::protected::integrity_problems(&data_dir.protected()) {
+        Ok(problems) if problems.is_empty() => {}
+        Ok(problems) => {
+            tracing::warn!(
+                "受保护目录被改过：{}。看过没问题后用 sa replay holdout check --accept 认可",
+                problems.join("；")
+            );
+            engine.audit(
+                Audit::system("protected.tampered", "启动时发现受保护目录被改过")
+                    .detail(problems.join("\n")),
+            );
+        }
+        Err(error) => tracing::warn!("受保护目录读不了：{error}"),
+    }
+}
+
 pub fn open_state(data_dir: &DataDir) -> Result<(Arc<Engine>, std::fs::File)> {
     data_dir
         .create()

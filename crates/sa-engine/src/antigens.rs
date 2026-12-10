@@ -436,6 +436,16 @@ mod tests {
     }
 
     #[test]
+    fn failures_recorded_while_learning_is_off_do_not_draft() {
+        let (engine, _) = setup();
+        let sig = make_failure_signature(FailureCode::UserReject, "交付被退回");
+        engine.set_learning(false);
+        engine.record_failure_signature(&sig).unwrap();
+        engine.record_failure_signature(&sig).unwrap();
+        assert!(drafts(&engine).is_empty());
+    }
+
+    #[test]
     fn failures_more_than_a_week_apart_do_not_draft() {
         let (engine, _) = setup();
         let sig = make_failure_signature(FailureCode::Build, "error[E0308]: mismatched types");

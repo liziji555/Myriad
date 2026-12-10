@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 const COLUMNS: &str = "id, suite, repo, start_commit, prompt, checks, source_task, created_at";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayTask {
     pub id: String,
     /// `baseline`（基础集）或 `history`（历史集）。
@@ -60,6 +60,13 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<ReplayTask>> {
         .optional()?)
 }
 
+/// 删掉一道考卷和它的回放结果（移进留出集时用）。
+pub fn delete(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM replay_runs WHERE replay_id = ?1", [id])?;
+    conn.execute("DELETE FROM replay_tasks WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 pub fn count(conn: &Connection, suite: &str) -> Result<u32> {
     Ok(conn.query_row(
         "SELECT COUNT(*) FROM replay_tasks WHERE suite = ?1",
@@ -106,7 +113,7 @@ pub struct ReplayCheck {
 }
 
 /// 一道考卷重跑一次的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayRun {
     pub id: String,
     pub replay_id: String,
