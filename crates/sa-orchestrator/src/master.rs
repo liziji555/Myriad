@@ -856,7 +856,7 @@ pub(crate) async fn handle_failed_task_node(
             .map(|b| b.id.clone())
             .unwrap_or_else(|| node.bot_id.clone());
 
-        // 每个失败签名都查；精确签名命中的排在同代码的前面。
+        // 每个失败签名都查；精确签名命中的排在同代码的前面，同一档里按成绩排。
         let mut experiences: Vec<Experience> = vec![];
         for sig in &node.signatures {
             match engine.experiences_for_failure(sig.code, &sig.detail_hash, FAILURE_EXPERIENCE_LIMIT)
@@ -871,7 +871,12 @@ pub(crate) async fn handle_failed_task_node(
                 Err(error) => tracing::warn!(task = %tid, "查经验失败：{error}"),
             }
         }
-        experiences.sort_by_key(|e| e.detail_hash.is_none());
+        experiences.sort_by(|a, b| {
+            a.detail_hash
+                .is_none()
+                .cmp(&b.detail_hash.is_none())
+                .then(b.score.total_cmp(&a.score))
+        });
         experiences.truncate(FAILURE_EXPERIENCE_LIMIT as usize);
         let lessons: Vec<String> = experiences
             .iter()
