@@ -80,6 +80,14 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
     {
         let replays = {
             let (engine, _lock) = open_state(data_dir)?;
+            // 回放开的服务以独立目录为工作目录：排着队的普通任务会被它接手，又因为工作目录不对被卡住。
+            let queued = engine.tasks_in_state(TaskState::Open)?.len()
+                + engine.tasks_in_state(TaskState::Working)?.len();
+            if queued > 0 {
+                anyhow::bail!(
+                    "还有 {queued} 个任务没做完（等着开工或正在做）。先用 sa serve 把它们做完或取消，再回放。"
+                );
+            }
             if ids.is_empty() {
                 let Some(suite) = suite else {
                     anyhow::bail!("给出回放任务 ID，或者用 --suite 跑一整个任务集。");
