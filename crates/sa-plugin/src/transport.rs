@@ -22,7 +22,7 @@ use sa_protocol::plugin::{
 };
 use sa_tools::process::Tree;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -150,10 +150,12 @@ impl Default for ProcessConfig {
 }
 
 pub fn default_host_capabilities(trace_read: bool) -> HostCapabilities {
-    use sa_protocol::plugin::{CardKind, EmptyCapability, HostCardCapability, HostTraceCapability};
+    use sa_protocol::plugin::{
+        CardKind, EmptyCapability, HostArtifactCapability, HostCardCapability, HostTraceCapability,
+    };
     HostCapabilities {
         host_notify: Some(EmptyCapability::default()),
-        host_artifact: Some(EmptyCapability::default()),
+        host_artifact: Some(HostArtifactCapability::default()),
         host_trace: Some(HostTraceCapability {
             read: trace_read,
             extra: BTreeMap::new(),
@@ -199,6 +201,9 @@ struct SharedState {
     unhealthy_notified: AtomicBool,
     max_message_bytes: usize,
     trace_read_allowed: bool,
+    artifact_read_allowed: bool,
+    /// 这个进程自己存进去的产物：没有 `artifact.read` 权限时只能读这些。
+    own_artifacts: Mutex<HashSet<String>>,
     host_capabilities: HostCapabilities,
 }
 
@@ -292,6 +297,10 @@ impl PluginProcess {
         if let Some(tc) = host_caps.host_trace.as_mut() {
             tc.read = trace_read;
         }
+        let artifact_read = manifest.permissions.artifact.read;
+        if let Some(ac) = host_caps.host_artifact.as_mut() {
+            ac.read = artifact_read;
+        }
 
         let (writer_tx, mut write_rx) = mpsc::channel::<WriteJob>(WRITER_QUEUE_CAPACITY);
 
@@ -306,6 +315,8 @@ impl PluginProcess {
             unhealthy_notified: AtomicBool::new(false),
             max_message_bytes: cfg.max_message_bytes,
             trace_read_allowed: trace_read,
+            artifact_read_allowed: artifact_read,
+            own_artifacts: Mutex::new(HashSet::new()),
             host_capabilities: host_caps.clone(),
         });
 
@@ -1227,6 +1238,17 @@ async fn dispatch_incoming_request(
         }
         methods::HOST_ARTIFACT_GET => {
             match serde_json::from_value::<HostArtifactGetParams>(params) {
+                Ok(p)
+                    if !shared.artifact_read_allowed
+                        && !shared.own_artifacts.lock().unwrap().contains(&p.artifact) =>
+                {
+                    Err(JsonRpcError {
+                        code: error_code::PERMISSION_DENIED,
+                        message: "插件未声明 permissions.artifact.read = true，只能读自己存的产物"
+                            .into(),
+                        data: None,
+                    })
+                }
                 Ok(p) => callbacks
                     .artifact_get(&shared.plugin_name, p)
                     .await
@@ -1239,7 +1261,14 @@ async fn dispatch_incoming_request(
                 Ok(p) => callbacks
                     .artifact_put(&shared.plugin_name, p)
                     .await
-                    .map(|r| serde_json::to_value(r).unwrap()),
+                    .map(|r| {
+                        shared
+                            .own_artifacts
+                            .lock()
+                            .unwrap()
+                            .insert(r.artifact.clone());
+                        serde_json::to_value(r).unwrap()
+                    }),
                 Err(e) => Err(invalid_params(e)),
             }
         }

@@ -11,7 +11,7 @@ network_mode: string, network_domains: Array<string>,
 /**
  * 仅环境变量名列表（绝不含密钥值）。
  */
-secrets: Array<string>, trace_read: boolean, 
+secrets: Array<string>, trace_read: boolean, artifact_read: boolean, 
 /**
  * 当前平台权限落实状态（如 `"declared_only"`：仅声明，未强制）。
  */

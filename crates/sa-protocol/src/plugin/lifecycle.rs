@@ -37,6 +37,15 @@ pub struct HostTraceCapability {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// 宿主声明的产物能力：`read` 为真时能读任意产物，否则只能读自己存进去的。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HostArtifactCapability {
+    #[serde(default)]
+    pub read: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 /// 宿主声明的界面卡片能力与支持的卡片种类。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HostCardCapability {
@@ -60,7 +69,7 @@ pub struct HostCapabilities {
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub host_artifact: Option<EmptyCapability>,
+    pub host_artifact: Option<HostArtifactCapability>,
     #[serde(
         rename = "host/trace",
         default,

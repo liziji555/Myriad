@@ -491,6 +491,68 @@ async fn host_artifact_put_and_get_round_trip_through_the_store() {
 }
 
 #[tokio::test]
+async fn host_artifact_get_needs_the_artifact_read_permission_for_others_artifacts() {
+    let tmp = TempDir::new().unwrap();
+    let plugins_dir = tmp.path().join("plugins");
+    let src_denied = tmp.path().join("src-no-artifact");
+    let src_allowed = tmp.path().join("src-with-artifact");
+    write_plugin_source(&src_denied, "no-artifact", "0.1.0", false, &[]);
+    write_plugin_source(&src_allowed, "with-artifact", "0.1.0", false, &[]);
+    let manifest = src_allowed.join("myriad-plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace(
+            "[limits]",
+            "[permissions.artifact]\nread = true\n\n[limits]",
+        ),
+    )
+    .unwrap();
+
+    let host = PluginHost::new(&plugins_dir, fast_host_config());
+    let store = std::sync::Arc::new(sa_tools::ArtifactStore::new(tmp.path().join("artifacts")));
+    host.set_artifacts(store.clone());
+    let core = store.put(b"core output").unwrap().id;
+    for src in [&src_denied, &src_allowed] {
+        host.install_dir(src).await.unwrap();
+    }
+    host.enable("no-artifact", None).await.unwrap();
+    host.enable("with-artifact", None).await.unwrap();
+    let call = |plugin: &'static str, input: Value| {
+        host.call_plugin(
+            plugin,
+            "hook",
+            methods::HOOK_RUN,
+            json!({ "event": "pre_tool_use", "room": "r1", "input": input }),
+            Duration::from_secs(3),
+            CancellationToken::new(),
+        )
+    };
+    let read_core = json!({ "action": "artifact_get", "artifact": core });
+
+    let denied = call("no-artifact", read_core.clone()).await.unwrap();
+    let denied = denied["message"].as_str().unwrap();
+    assert!(
+        denied.contains(&error_code::PERMISSION_DENIED.to_string()),
+        "{denied}"
+    );
+    assert!(!denied.contains("core output"), "{denied}");
+
+    // 自己存的产物不用权限也能读回来
+    let own = call("no-artifact", json!({ "action": "artifact_roundtrip" }))
+        .await
+        .unwrap();
+    let own: Value = serde_json::from_str(own["message"].as_str().unwrap()).unwrap();
+    assert_eq!(own["get"]["result"]["content"], "art");
+
+    let allowed = call("with-artifact", read_core).await.unwrap();
+    let allowed: Value = serde_json::from_str(allowed["message"].as_str().unwrap()).unwrap();
+    assert_eq!(allowed["result"]["content"], "core output");
+
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
 async fn load_restores_enabled_plugins_from_lockfile_and_detects_tampering() {
     let tmp = TempDir::new().unwrap();
     let src_dir = tmp.path().join("src-reload");

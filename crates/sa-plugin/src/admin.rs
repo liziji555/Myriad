@@ -112,6 +112,7 @@ pub fn manifest_permissions_view(perms: &PluginPermissions) -> PluginPermissionV
         network_domains,
         secrets: perms.secrets.clone(),
         trace_read: perms.trace.read,
+        artifact_read: perms.artifact.read,
         // 02 第 6 节：尚未启用操作系统级强制沙箱（Landlock/seccomp/受限令牌）时必须显式标明「仅声明，未强制」。
         enforcement: "declared_only".into(),
     }
@@ -226,6 +227,9 @@ pub fn diff_new_permissions(old: &PluginPermissions, new: &PluginPermissions) ->
     if !old.trace.read && new.trace.read {
         added.push("新增轨迹读取权限（trace.read = true）".into());
     }
+    if !old.artifact.read && new.artifact.read {
+        added.push("新增产物读取权限（artifact.read = true）".into());
+    }
     added
 }
 
@@ -241,6 +245,7 @@ pub fn builtin_metadata(name: &str) -> Option<(String, PluginPermissionView)> {
                 network_domains: vec![],
                 secrets: vec![],
                 trace_read: false,
+                artifact_read: false,
                 enforcement: "builtin".into(),
             },
         ));
@@ -256,6 +261,7 @@ pub fn builtin_metadata(name: &str) -> Option<(String, PluginPermissionView)> {
                 network_domains: vec![],
                 secrets: vec![],
                 trace_read: false,
+                artifact_read: false,
                 enforcement: "builtin".into(),
             },
         ));
@@ -271,6 +277,7 @@ pub fn builtin_metadata(name: &str) -> Option<(String, PluginPermissionView)> {
                 network_domains: vec![],
                 secrets: vec![],
                 trace_read: false,
+                artifact_read: false,
                 enforcement: "builtin".into(),
             },
         ));
@@ -682,7 +689,7 @@ async fn stage_source_into(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sa_protocol::plugin::TracePermission;
+    use sa_protocol::plugin::{ArtifactPermission, TracePermission};
 
     #[test]
     fn diff_new_permissions_flags_every_elevation() {
@@ -693,6 +700,7 @@ mod tests {
             network: NetworkPermission::Domains(vec!["api.example.com".into()]),
             secrets: vec!["TOKEN_A".into()],
             trace: TracePermission { read: false },
+            artifact: ArtifactPermission { read: false },
         };
         let new = PluginPermissions {
             read: vec!["data".into(), "workdir".into()],
@@ -704,9 +712,10 @@ mod tests {
             ]),
             secrets: vec!["TOKEN_A".into(), "TOKEN_B".into()],
             trace: TracePermission { read: true },
+            artifact: ArtifactPermission { read: true },
         };
         let diff = diff_new_permissions(&old, &new);
-        assert_eq!(diff.len(), 6, "diff was: {diff:?}");
+        assert_eq!(diff.len(), 7, "diff was: {diff:?}");
         assert!(diff
             .iter()
             .any(|d| d.contains("workdir") && d.contains("读取")));
@@ -717,5 +726,6 @@ mod tests {
         assert!(diff.iter().any(|d| d.contains("cdn.example.com")));
         assert!(diff.iter().any(|d| d.contains("TOKEN_B")));
         assert!(diff.iter().any(|d| d.contains("trace.read")));
+        assert!(diff.iter().any(|d| d.contains("artifact.read")));
     }
 }

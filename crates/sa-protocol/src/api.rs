@@ -579,6 +579,7 @@ pub struct PluginPermissionView {
     /// 仅环境变量名列表（绝不含密钥值）。
     pub secrets: Vec<String>,
     pub trace_read: bool,
+    pub artifact_read: bool,
     /// 当前平台权限落实状态（如 `"declared_only"`：仅声明，未强制）。
     pub enforcement: String,
 }

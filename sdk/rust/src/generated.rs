@@ -645,6 +645,37 @@ impl FromJson for ArtifactHandle {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ArtifactPermission {
+    pub read: Option<bool>,
+}
+
+impl ToJson for ArtifactPermission {
+    fn to_json(&self) -> JsonValue {
+        let mut obj = JsonObject::new();
+        if let Some(ref v) = self.read {
+            obj.insert("read".into(), v.to_json());
+        }
+        JsonValue::Object(obj)
+    }
+}
+
+impl FromJson for ArtifactPermission {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "expected object for ArtifactPermission".to_string())?;
+        let read = match obj.get("read") {
+            None | Some(JsonValue::Null) => None,
+            Some(raw) => Some(
+                FromJson::from_json(raw)
+                    .map_err(|e| format!("invalid field 'read' in ArtifactPermission: {e}"))?,
+            ),
+        };
+        Ok(Self { read })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CancelNotification {
     pub id: JsonRpcId,
 }
@@ -1176,6 +1207,37 @@ impl FromJson for HookRunResult {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct HostArtifactCapability {
+    pub read: Option<bool>,
+}
+
+impl ToJson for HostArtifactCapability {
+    fn to_json(&self) -> JsonValue {
+        let mut obj = JsonObject::new();
+        if let Some(ref v) = self.read {
+            obj.insert("read".into(), v.to_json());
+        }
+        JsonValue::Object(obj)
+    }
+}
+
+impl FromJson for HostArtifactCapability {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "expected object for HostArtifactCapability".to_string())?;
+        let read = match obj.get("read") {
+            None | Some(JsonValue::Null) => None,
+            Some(raw) => Some(
+                FromJson::from_json(raw)
+                    .map_err(|e| format!("invalid field 'read' in HostArtifactCapability: {e}"))?,
+            ),
+        };
+        Ok(Self { read })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct HostArtifactGetParams {
     pub artifact: String,
     pub limit: Option<u64>,
@@ -1414,7 +1476,7 @@ impl FromJson for HostArtifactPutResult {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostCapabilities {
     pub card: Option<HostCardCapability>,
-    pub host_artifact: Option<BTreeMap<String, JsonValue>>,
+    pub host_artifact: Option<HostArtifactCapability>,
     pub host_notify: Option<BTreeMap<String, JsonValue>>,
     pub host_trace: Option<HostTraceCapability>,
 }

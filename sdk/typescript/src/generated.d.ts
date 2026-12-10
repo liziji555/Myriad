@@ -64,6 +64,11 @@ export interface ArtifactHandle {
   size?: number | null;
 }
 
+/** 产物读取权限声明：没有时只能读自己存进去的产物。 */
+export interface ArtifactPermission {
+  read?: boolean;
+}
+
 /** `$/cancel` 通知参数（02 第 3.2 节）。 */
 export interface CancelNotification {
   id: JsonRpcId;
@@ -190,6 +195,12 @@ export interface HookRunResult {
   message?: string | null;
 }
 
+/** 宿主声明的产物能力：`read` 为真时能读任意产物，否则只能读自己存进去的。 */
+export interface HostArtifactCapability {
+  read?: boolean;
+  [key: string]: unknown;
+}
+
 /** `← host/artifact/get` 请求参数（按字节偏移分段读取产物）。 */
 export interface HostArtifactGetParams {
   artifact: string;
@@ -223,7 +234,7 @@ export interface HostArtifactPutResult {
 /** 宿主在 `initialize` 里向插件声明的能力集（未知能力字段按 §8.1 规则保留忽略，不报错）。 */
 export interface HostCapabilities {
   card?: HostCardCapability | null;
-  "host/artifact"?: EmptyCapability | null;
+  "host/artifact"?: HostArtifactCapability | null;
   "host/notify"?: EmptyCapability | null;
   "host/trace"?: HostTraceCapability | null;
   [key: string]: unknown;
@@ -585,6 +596,7 @@ export type PluginOrigin = (typeof PLUGIN_ORIGINS)[number] | (string & {});
 
 /** `[permissions]` 插件权限声明（02 第 6 节）。 */
 export interface PluginPermissions {
+  artifact?: ArtifactPermission;
   exec?: boolean;
   network?: NetworkPermission;
   read?: string[];
