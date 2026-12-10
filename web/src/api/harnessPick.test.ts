@@ -60,4 +60,11 @@ describe("withDelegate", () => {
     expect(withDelegate("@ClaudeCode 修一下登录", "Codex", ["ClaudeCode", "Codex"])).toBe("@Codex 修一下登录");
     expect(withDelegate("@小美 看看", "Codex", ["ClaudeCode", "Codex"])).toBe("@Codex @小美 看看");
   });
+
+  it("keeps line breaks, indentation and code blocks as they were", () => {
+    const code = "```\n  fn main() {}\n```";
+    expect(withDelegate(code, "Codex", ["Codex"])).toBe(`@Codex\n${code}`);
+    expect(withDelegate(`@ClaudeCode\n${code}`, "Codex", ["ClaudeCode", "Codex"])).toBe(`@Codex\n${code}`);
+    expect(withDelegate(`@ClaudeCode 看看\n${code}`, "Codex", ["ClaudeCode"])).toBe(`@Codex 看看\n${code}`);
+  });
 });

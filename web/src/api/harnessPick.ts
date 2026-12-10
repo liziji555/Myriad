@@ -61,7 +61,10 @@ export type Prefill = string | { mention: string; replace: readonly string[] };
 
 /** 派活点名放在开头；开头已经点了 `replace` 里的哪个 Bot 就换掉，不会两个都叫上。 */
 export function withDelegate(draft: string, mention: string, replace: readonly string[]): string {
-  const lead = /^@(\S+)\s*/.exec(draft);
-  const rest = lead && replace.includes(lead[1]) ? draft.slice(lead[0].length) : draft.trimStart();
-  return `@${mention} ${rest}`;
+  // 只吃掉点名后面的空格，换行、缩进和代码块原样留着。
+  const lead = /^@(\S+)[ \t]*/.exec(draft);
+  const rest = lead && replace.includes(lead[1]) ? draft.slice(lead[0].length) : draft;
+  if (rest === "") return `@${mention} `;
+  if (rest.startsWith("\n")) return `@${mention}${rest}`;
+  return rest.startsWith("```") ? `@${mention}\n${rest}` : `@${mention} ${rest}`;
 }
