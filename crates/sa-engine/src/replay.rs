@@ -118,3 +118,328 @@ impl Engine {
 pub fn new_replay_run_id() -> String {
     format!("rr_{}", uuid::Uuid::now_v7().simple())
 }
+
+/// 两个配置版本在同一批考卷上的一项指标。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct MetricComparison {
+    /// 版本 A 的值：成功率是比例，花费是每道题的平均元数，用时是中位数秒数。
+    pub a: f64,
+    pub b: f64,
+    /// B 相对 A 的变化 `(b - a) / a`；A 为 0 时为空。
+    pub change: Option<f64>,
+    /// 按考卷配对：B 比 A 好、差、一样的道数。
+    pub better: u32,
+    pub worse: u32,
+    pub ties: u32,
+    /// 单侧符号检验「B 比 A 好」的 p 值，持平的不计。
+    pub p_value: f64,
+}
+
+/// `sa replay compare` 的结果（[03] 第 5 节第 3 道门用它）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ReplayComparison {
+    pub version_a: String,
+    pub version_b: String,
+    /// 两个版本都跑过、都没出错的考卷数。
+    pub pairs: u32,
+    /// 两边都跑过、但至少一边没跑起来（`error`）的考卷数，不算进对比。
+    pub errored: u32,
+    /// 只有一个版本跑过的考卷数。
+    pub unpaired: u32,
+    pub success: MetricComparison,
+    pub cost: MetricComparison,
+    pub duration: MetricComparison,
+}
+
+impl Engine {
+    /// 比较两个配置版本的回放结果。版本可以只给编号开头；`suite` 只看这个任务集。
+    pub fn compare_replay_versions(
+        &self,
+        a: &str,
+        b: &str,
+        suite: Option<&str>,
+    ) -> Result<ReplayComparison> {
+        let mut runs = self.list_replay_runs(None)?;
+        if let Some(suite) = suite {
+            let ids: std::collections::HashSet<String> = self
+                .list_replay_tasks(Some(suite))?
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
+            runs.retain(|run| ids.contains(&run.replay_id));
+        }
+        let version_a = run_version(&runs, a)?;
+        let version_b = run_version(&runs, b)?;
+        if version_a == version_b {
+            return Err(EngineError::Invalid(format!(
+                "两边是同一个版本 {version_a}"
+            )));
+        }
+        Ok(compare_runs(&runs, &version_a, &version_b))
+    }
+}
+
+/// 回放结果里以 `prefix` 开头的那个版本编号。
+fn run_version(runs: &[ReplayRun], prefix: &str) -> Result<String> {
+    let prefix = prefix.trim();
+    let mut found: Vec<&str> = runs
+        .iter()
+        .filter_map(|run| run.version_id.as_deref())
+        .filter(|id| !prefix.is_empty() && id.starts_with(prefix))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    match found.as_slice() {
+        [one] => Ok((*one).to_string()),
+        [] => Err(EngineError::NotFound(format!(
+            "没有用版本 {prefix} 跑过的回放结果"
+        ))),
+        _ => Err(EngineError::Invalid(format!(
+            "{prefix} 对得上好几个版本：{}",
+            found.join("、")
+        ))),
+    }
+}
+
+/// 每道考卷取两个版本各自最近的一次结果，按考卷配对比较。`runs` 要按跑的先后排。
+pub fn compare_runs(runs: &[ReplayRun], version_a: &str, version_b: &str) -> ReplayComparison {
+    use std::collections::BTreeMap;
+    let latest = |version: &str| {
+        let mut by_replay: BTreeMap<&str, &ReplayRun> = BTreeMap::new();
+        for run in runs
+            .iter()
+            .filter(|r| r.version_id.as_deref() == Some(version))
+        {
+            by_replay.insert(&run.replay_id, run);
+        }
+        by_replay
+    };
+    let (runs_a, runs_b) = (latest(version_a), latest(version_b));
+    let mut pairs = Vec::new();
+    let mut errored = 0;
+    for (replay, a) in &runs_a {
+        let Some(b) = runs_b.get(replay) else {
+            continue;
+        };
+        if a.verdict == "error" || b.verdict == "error" {
+            errored += 1;
+        } else {
+            pairs.push((*a, *b));
+        }
+    }
+    let paired = pairs.len() as u32 + errored;
+    let unpaired = runs_a.len() as u32 + runs_b.len() as u32 - 2 * paired;
+
+    let passed = |run: &ReplayRun| run.verdict == "passed";
+    let count = pairs.len().max(1) as f64;
+    let side = |b: bool| -> Vec<&ReplayRun> {
+        pairs.iter().map(|(x, y)| if b { *y } else { *x }).collect()
+    };
+    let (side_a, side_b) = (side(false), side(true));
+    let rate = |runs: &[&ReplayRun]| runs.iter().filter(|r| passed(r)).count() as f64 / count;
+    let mean_cost =
+        |runs: &[&ReplayRun]| runs.iter().map(|r| r.cost_micros).sum::<i64>() as f64 / count / 1e6;
+    let median_secs =
+        |runs: &[&ReplayRun]| median(runs.iter().map(|r| r.duration_ms).collect()) / 1e3;
+    let success = metric(
+        rate(&side_a),
+        rate(&side_b),
+        pairs
+            .iter()
+            .map(|(a, b)| (passed(b) as i64).cmp(&(passed(a) as i64))),
+    );
+    let cost = metric(
+        mean_cost(&side_a),
+        mean_cost(&side_b),
+        pairs.iter().map(|(a, b)| a.cost_micros.cmp(&b.cost_micros)),
+    );
+    let duration = metric(
+        median_secs(&side_a),
+        median_secs(&side_b),
+        pairs.iter().map(|(a, b)| a.duration_ms.cmp(&b.duration_ms)),
+    );
+    ReplayComparison {
+        version_a: version_a.to_string(),
+        version_b: version_b.to_string(),
+        pairs: pairs.len() as u32,
+        errored,
+        unpaired,
+        success,
+        cost,
+        duration,
+    }
+}
+
+/// `outcomes` 里每道题一个结果：`Greater` 表示 B 更好。
+fn metric(a: f64, b: f64, outcomes: impl Iterator<Item = std::cmp::Ordering>) -> MetricComparison {
+    let (mut better, mut worse, mut ties) = (0, 0, 0);
+    for outcome in outcomes {
+        match outcome {
+            std::cmp::Ordering::Greater => better += 1,
+            std::cmp::Ordering::Less => worse += 1,
+            std::cmp::Ordering::Equal => ties += 1,
+        }
+    }
+    MetricComparison {
+        a,
+        b,
+        change: (a != 0.0).then(|| (b - a) / a),
+        better,
+        worse,
+        ties,
+        p_value: sign_test(better, worse),
+    }
+}
+
+fn median(mut values: Vec<i64>) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_unstable();
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        values[mid] as f64
+    } else {
+        (values[mid - 1] + values[mid]) as f64 / 2.0
+    }
+}
+
+/// 单侧符号检验：`better + worse` 道里 B 至少好 `better` 道的概率（每道各一半可能）。
+pub fn sign_test(better: u32, worse: u32) -> f64 {
+    let n = better + worse;
+    if n == 0 {
+        return 1.0;
+    }
+    // 对数里逐项算二项概率，题多时也不会下溢。
+    let mut ln_pmf = -(n as f64) * std::f64::consts::LN_2;
+    let mut tail = 0.0;
+    for i in 0..=n {
+        if i >= better {
+            tail += ln_pmf.exp();
+        }
+        if i < n {
+            ln_pmf += ((n - i) as f64 / (i + 1) as f64).ln();
+        }
+    }
+    tail.min(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sa_store::Store;
+
+    fn run(replay: &str, version: &str, verdict: &str, cost: i64, ms: i64, at: i64) -> ReplayRun {
+        ReplayRun {
+            id: format!("rr_{replay}_{version}_{at}"),
+            replay_id: replay.into(),
+            task_id: None,
+            version_id: Some(version.into()),
+            verdict: verdict.into(),
+            passed_before: Some(false),
+            cost_micros: cost,
+            duration_ms: ms,
+            cassette_hits: 0,
+            cassette_misses: 0,
+            checks: Vec::new(),
+            note: String::new(),
+            created_at: at,
+        }
+    }
+
+    #[test]
+    fn the_sign_test_gives_the_one_sided_binomial_tail() {
+        assert_eq!(sign_test(0, 0), 1.0);
+        assert!((sign_test(5, 0) - 1.0 / 32.0).abs() < 1e-12);
+        assert!((sign_test(9, 1) - 11.0 / 1024.0).abs() < 1e-12);
+        assert!((sign_test(0, 3) - 1.0).abs() < 1e-12);
+        assert!(sign_test(2000, 0) >= 0.0);
+        assert!((sign_test(500, 500) - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn runs_are_paired_by_replay_task_using_each_versions_latest_run() {
+        let runs = vec![
+            // rt_1：A 早先过了一次，最近一次没过；B 过了。
+            run("rt_1", "va", "passed", 100, 1000, 1),
+            run("rt_1", "va", "failed", 300, 4000, 2),
+            run("rt_1", "vb", "passed", 100, 2000, 3),
+            run("rt_2", "va", "passed", 200, 3000, 4),
+            run("rt_2", "vb", "passed", 100, 1000, 5),
+            run("rt_3", "va", "failed", 100, 1000, 6),
+            run("rt_3", "vb", "failed", 100, 1000, 7),
+            // rt_4：B 没跑起来，不算；rt_5 只有 A 跑过。
+            run("rt_4", "va", "passed", 100, 1000, 8),
+            run("rt_4", "vb", "error", 0, 10, 9),
+            run("rt_5", "va", "passed", 100, 1000, 10),
+        ];
+        let c = compare_runs(&runs, "va", "vb");
+        assert_eq!((c.pairs, c.errored, c.unpaired), (3, 1, 1));
+        assert!((c.success.a - 1.0 / 3.0).abs() < 1e-12);
+        assert!((c.success.b - 2.0 / 3.0).abs() < 1e-12);
+        assert_eq!(
+            (c.success.better, c.success.worse, c.success.ties),
+            (1, 0, 2)
+        );
+        assert!((c.success.p_value - 0.5).abs() < 1e-12);
+        assert!((c.cost.a - 200.0 / 1e6).abs() < 1e-12);
+        assert!((c.cost.b - 100.0 / 1e6).abs() < 1e-12);
+        assert_eq!(c.cost.change, Some(-0.5));
+        assert_eq!((c.cost.better, c.cost.worse, c.cost.ties), (2, 0, 1));
+        assert_eq!((c.duration.a, c.duration.b), (3.0, 1.0));
+        assert_eq!(
+            (c.duration.better, c.duration.worse, c.duration.ties),
+            (2, 0, 1)
+        );
+    }
+
+    #[test]
+    fn versions_are_found_by_prefix_and_a_suite_limits_the_tasks() {
+        let engine = Engine::new(Store::open_in_memory().unwrap()).unwrap();
+        for (id, suite) in [("rt_1", SUITE_BASELINE), ("rt_2", SUITE_HISTORY)] {
+            engine
+                .import_replay_task(&ReplayTask {
+                    id: id.into(),
+                    suite: suite.into(),
+                    repo: "/repo".into(),
+                    start_commit: "abc".into(),
+                    prompt: "做点事".into(),
+                    checks: vec!["true".into()],
+                    source_task: None,
+                    created_at: 1,
+                })
+                .unwrap();
+        }
+        let mut at = 0;
+        for replay in ["rt_1", "rt_2"] {
+            for (version, verdict) in [("v_aaa1", "failed"), ("v_bbb2", "passed")] {
+                at += 1;
+                engine
+                    .record_replay_run(&run(replay, version, verdict, 0, 1000, at))
+                    .unwrap();
+            }
+        }
+        let all = engine.compare_replay_versions("v_a", "v_b", None).unwrap();
+        assert_eq!(
+            (all.version_a.as_str(), all.version_b.as_str()),
+            ("v_aaa1", "v_bbb2")
+        );
+        assert_eq!((all.pairs, all.success.better), (2, 2));
+        let base = engine
+            .compare_replay_versions("v_a", "v_b", Some(SUITE_BASELINE))
+            .unwrap();
+        assert_eq!(base.pairs, 1);
+        assert!(matches!(
+            engine.compare_replay_versions("v_", "v_b", None),
+            Err(EngineError::Invalid(_))
+        ));
+        assert!(matches!(
+            engine.compare_replay_versions("v_c", "v_b", None),
+            Err(EngineError::NotFound(_))
+        ));
+        assert!(matches!(
+            engine.compare_replay_versions("v_b", "v_bbb2", None),
+            Err(EngineError::Invalid(_))
+        ));
+    }
+}
