@@ -6,7 +6,7 @@
 
 use crate::{now_ms, Engine, EngineError, Result};
 use sa_protocol::{TaskId, TaskState};
-use sa_store::replay::{self as store, ReplayTask};
+use sa_store::replay::{self as store, ReplayRun, ReplayTask};
 use sa_store::tasks;
 
 pub const SUITE_BASELINE: &str = "baseline";
@@ -91,4 +91,30 @@ impl Engine {
     pub fn list_replay_tasks(&self, suite: Option<&str>) -> Result<Vec<ReplayTask>> {
         Ok(self.store.read(|c| store::list(c, suite))?)
     }
+
+    pub fn get_replay_task(&self, id: &str) -> Result<ReplayTask> {
+        self.store
+            .read(|c| store::get(c, id))?
+            .ok_or_else(|| EngineError::NotFound(format!("没有回放任务 {id}")))
+    }
+
+    /// 直接存一道考卷（导入用）。编号、建立时间照原样存。
+    pub fn import_replay_task(&self, replay: &ReplayTask) -> Result<()> {
+        Ok(self.store.write(|tx| store::insert(tx, replay))?)
+    }
+
+    /// 记下一次重跑的结果。
+    pub fn record_replay_run(&self, run: &ReplayRun) -> Result<()> {
+        Ok(self.store.write(|tx| store::insert_run(tx, run))?)
+    }
+
+    /// 按跑的先后列出回放结果；`replay_id` 为空时列出全部。
+    pub fn list_replay_runs(&self, replay_id: Option<&str>) -> Result<Vec<ReplayRun>> {
+        Ok(self.store.read(|c| store::list_runs(c, replay_id))?)
+    }
+}
+
+/// 新的回放结果编号。和任务编号一样的形状，录制时会被换成占位符，两次重跑的请求才对得上。
+pub fn new_replay_run_id() -> String {
+    format!("rr_{}", uuid::Uuid::now_v7().simple())
 }

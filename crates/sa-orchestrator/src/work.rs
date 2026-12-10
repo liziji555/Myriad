@@ -1890,6 +1890,9 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
 
 /// 节点结束后把新起草的失败免疫规则拿历史轨迹回放验证，结果写进任务轨迹。
 async fn verify_antibodies(shared: &Shared, task_id: &TaskId) {
+    if !shared.learning.load(Ordering::Relaxed) {
+        return;
+    }
     let engine = shared.engine.clone();
     let checks = match db(move || engine.verify_antibodies()).await {
         Ok(checks) => checks,

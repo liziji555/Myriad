@@ -92,6 +92,11 @@ impl DataDir {
         self.root.join("cassettes")
     }
 
+    /// 回放用的独立目录：一次重跑一个 `<编号>/`，跑完就删。
+    pub fn replay_runs(&self) -> PathBuf {
+        self.root.join("replay").join("runs")
+    }
+
     pub fn token(&self) -> PathBuf {
         self.root.join("token")
     }

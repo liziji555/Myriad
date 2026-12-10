@@ -225,6 +225,8 @@ pub(crate) struct Shared {
     pub max_truncated_recoveries: std::sync::atomic::AtomicUsize,
     /// 节点客观失败后是否自动触发主控换做法重试 / 放弃说明卡回路（默认开启）。
     pub master_auto_retry: std::sync::atomic::AtomicBool,
+    /// 任务结束后要不要从它身上学：提炼经验、给经验记成绩、验证免疫草稿。回放时关掉，免得考试本身改了被考的东西。
+    pub learning: std::sync::atomic::AtomicBool,
 }
 
 struct RoomHandle {
@@ -367,6 +369,7 @@ impl Orchestrator {
                 claude_pool: claude_stream::ClaudePool::default(),
                 max_truncated_recoveries: std::sync::atomic::AtomicUsize::new(0),
                 master_auto_retry: std::sync::atomic::AtomicBool::new(true),
+                learning: std::sync::atomic::AtomicBool::new(true),
             }),
         }
     }

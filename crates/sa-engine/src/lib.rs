@@ -71,7 +71,7 @@ pub use profile::{
     format_estimate, lang_of, model_of, FORM_CODE, MIN_SAMPLES, TASK_RUN_TIER, WEAK_BELOW,
 };
 pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, Suspect, TrialReport, REFLEX_TOOL};
-pub use replay::{BASELINE_SIZE, SUITE_BASELINE, SUITE_HISTORY};
+pub use replay::{new_replay_run_id, BASELINE_SIZE, SUITE_BASELINE, SUITE_HISTORY};
 pub use result_card::{
     extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY, NODE_END_VETO_PREFIX,
 };
@@ -81,6 +81,7 @@ pub use routines::{
 };
 pub use sa_store::external::Outbound;
 pub use sa_store::nodes::StepCheckRecord;
+pub use sa_store::replay::{ReplayCheck, ReplayRun, ReplayTask};
 pub use sa_store::tasks::Workdir;
 pub use tasks::{
     state_label, NewTask, RunOutcome, MAX_ACTIVE_TASKS, MAX_TASK_TEXT_CHARS, MAX_TASK_TITLE_CHARS,

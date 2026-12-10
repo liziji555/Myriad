@@ -60,6 +60,9 @@ pub(crate) fn spawn(shared: &Arc<Shared>, task: &Task) {
 
 /// 同上，再加上你打回时写的话：它不在房间对话里，单独带进来找规矩。
 pub(crate) fn spawn_with_feedback(shared: &Arc<Shared>, task: &Task, feedback: Option<String>) {
+    if !shared.learning.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let (shared, task) = (shared.clone(), task.clone());
     tokio::spawn(async move {
         let cancel = shared.shutdown.clone();
