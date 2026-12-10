@@ -1159,11 +1159,16 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                         tools.register(OpenPrTool(delivery));
                     }
                 }
-                // 进化 Bot 换成写死的那几个工具，只多一个交结果用的 report。
+                // 进化 Bot 换成写死的那几个工具，只多交结果用的 report 和记步骤进度的 plan_update。
                 if crate::sandbox::is_evolution_bot(&bot) {
                     tools = crate::sandbox::evolution_tools(shared, &bot, true);
                     tools.register(ReportTool {
                         reported: reported.clone(),
+                    });
+                    tools.register(crate::plan::PlanUpdateTool {
+                        shared: shared.clone(),
+                        room_id: task.room_id.clone(),
+                        default_task_id: Some(task.id.clone()),
                     });
                 }
                 match acquire_launch_admission(shared, &task, false, cancel).await {
