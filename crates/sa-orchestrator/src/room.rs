@@ -888,6 +888,12 @@ async fn turn(
         trace: None,
     };
     let outcome = match shared.models.resolve(bot.tier) {
+        _ if bot.harness != Harness::Builtin && crate::sandbox::is_evolution_bot(bot) => {
+            let recorded = record_inputs(transcript, inbox.drain().await);
+            Err(recorded
+                .err()
+                .unwrap_or_else(|| crate::sandbox::EXTERNAL_HARNESS_REFUSED.into()))
+        }
         _ if bot.harness != Harness::Builtin => {
             let inputs = inbox.drain().await;
             harness_turn(
@@ -997,7 +1003,9 @@ async fn turn(
                 hook_root,
                 hook_context,
             ));
-            let planning = room_permission == PermissionMode::Plan && !leading;
+            // 进化 Bot 的工具清单是写死的（见 sandbox）：不走规划模式，也不拿下面那一整套。
+            let evolution = crate::sandbox::is_evolution_bot(bot);
+            let planning = room_permission == PermissionMode::Plan && !leading && !evolution;
             let system_prompt = if planning {
                 format!("{base_system_prompt}{}", crate::plan::PLAN_RULES)
             } else {
@@ -1039,6 +1047,13 @@ async fn turn(
             }
 
             let build_exec_tools = |skill_tool: Option<sa_tools::SkillTool>| {
+                if evolution {
+                    let tools = crate::sandbox::evolution_tools(shared, bot);
+                    return match &share {
+                        Some(name) => crate::shares::tools(&shared.shares, name, &tools),
+                        None => tools,
+                    };
+                }
                 // 别的 Bot 可能同时在这个工作目录里干活（包括这一轮中途才进房间的）：改文件、执行命令一个一个来。
                 // 主 Agent 只看不动手：改文件、执行命令都派给成员。
                 // 用的是共享目录：文件工具交给那台电脑去做。

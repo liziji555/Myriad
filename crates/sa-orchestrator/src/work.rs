@@ -859,7 +859,9 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     })
     .await
     .unwrap_or((false, PermissionMode::Ask));
-    let end = if bot.harness != Harness::Builtin {
+    let end = if bot.harness != Harness::Builtin && crate::sandbox::is_evolution_bot(&bot) {
+        TurnEnd::Failed(crate::sandbox::EXTERNAL_HARNESS_REFUSED.into())
+    } else if bot.harness != Harness::Builtin {
         // 外部 CLI Harness Bot 负责的任务：先走与房间一致的启动审批闸门，再在独立任务目录中运行真实 CLI Harness。
         let label = bot.harness.label();
         let title = format!("让 {}（{label}）在任务独立目录里动手", bot.name);
@@ -1106,16 +1108,6 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                         require_approval: false,
                     });
                 }
-                #[cfg(feature = "evolution")]
-                if bot.role.trim() == sa_engine::EVOLUTION_ROLE {
-                    tools.register(crate::evolve::CandidateWorkcopyTool {
-                        engine: shared.engine.clone(),
-                    });
-                    tools.register(crate::evolve::CandidateSubmitTool {
-                        engine: shared.engine.clone(),
-                        bot_name: bot.name.clone(),
-                    });
-                }
                 let bg_scope = format!("task:{}", task.id);
                 tools.register(sa_tools::BgShellStartTool {
                     manager: shared.bg_shell.clone(),
@@ -1166,6 +1158,13 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     if shared.settings.github.is_some() {
                         tools.register(OpenPrTool(delivery));
                     }
+                }
+                // 进化 Bot 换成写死的那几个工具，只多一个交结果用的 report。
+                if crate::sandbox::is_evolution_bot(&bot) {
+                    tools = crate::sandbox::evolution_tools(shared, &bot);
+                    tools.register(ReportTool {
+                        reported: reported.clone(),
+                    });
                 }
                 match acquire_launch_admission(shared, &task, false, cancel).await {
                     Ok((launch_plan, _)) => {

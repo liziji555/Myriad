@@ -19,7 +19,7 @@ mod desks;
 #[cfg(feature = "team-orchestration")]
 mod distill;
 mod episode;
-#[cfg(all(feature = "team-orchestration", feature = "evolution"))]
+#[cfg(feature = "evolution")]
 mod evolve;
 mod extensions;
 mod github;
@@ -41,6 +41,7 @@ mod replay_turn;
 mod room;
 mod router;
 mod routines;
+mod sandbox;
 #[cfg(feature = "team-orchestration")]
 pub mod scheduler;
 mod serial;
