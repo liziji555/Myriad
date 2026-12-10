@@ -145,6 +145,8 @@ pub(crate) struct PlanUpdateTool {
     pub room_id: RoomId,
     /// 在任务工作会话里固定绑定当前任务，Bot 不必每次重复填 `task_id`。
     pub default_task_id: Option<TaskId>,
+    /// 只能推进已有步骤的状态和结论，不能改步骤表：验收命令会在沙盒外执行，进化 Bot 不能借它跑命令。
+    pub progress_only: bool,
 }
 
 #[cfg(feature = "team-orchestration")]
@@ -281,6 +283,11 @@ impl Tool for PlanUpdateTool {
                 return Err(ToolError::new("请传入要更新计划的 task_id。"));
             }
         };
+        if self.progress_only && parsed.steps.is_some() {
+            return Err(ToolError::new(
+                "这里只能用 step_updates 推进已有步骤的状态和结论，不能改步骤表。",
+            ));
+        }
         if parsed.steps.is_some() && parsed.step_updates.is_some() {
             return Err(ToolError::new("steps 和 step_updates 每次只传一个。"));
         }

@@ -1137,6 +1137,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     shared: shared.clone(),
                     room_id: task.room_id.clone(),
                     default_task_id: Some(task.id.clone()),
+                    progress_only: false,
                 });
                 tools.register(AgentTool {
                     shared: shared.clone(),
@@ -1169,6 +1170,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                         shared: shared.clone(),
                         room_id: task.room_id.clone(),
                         default_task_id: Some(task.id.clone()),
+                        progress_only: true,
                     });
                 }
                 match acquire_launch_admission(shared, &task, false, cancel).await {

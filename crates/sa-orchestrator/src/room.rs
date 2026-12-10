@@ -1154,6 +1154,7 @@ async fn turn(
                         shared: shared.clone(),
                         room_id: room_id.clone(),
                         default_task_id: None,
+                        progress_only: false,
                     });
                     tools.register(crate::master::AskUserTool {
                         shared: shared.clone(),
