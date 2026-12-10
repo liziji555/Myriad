@@ -668,12 +668,13 @@ async fn attempt(
     app.orchestrator.use_learning(false);
     let room = crate::chat::pick_room(&app, None)?;
     // 指定版本时用那个版本里的主 Bot，不切换现行版本；那个版本里有好几个主 Bot 时优先用房间的主持。
-    let host = host_bot(&app.engine, room.host_bot_id.clone())?;
+    // 现在找不到主 Bot 也不妨碍按版本跑，那个版本里自己有主 Bot。
+    let host = host_bot(&app.engine, room.host_bot_id.clone());
     let bot = match &options.version {
-        Some(version) => app.engine.version_master(version, Some(&host))?,
+        Some(version) => app.engine.version_master(version, host.ok().as_ref())?,
         None => {
             run.version_id = app.engine.head_version()?;
-            app.engine.get_bot(&host)?
+            app.engine.get_bot(&host?)?
         }
     };
     let turn = sa_orchestrator::IsolatedTurn {
