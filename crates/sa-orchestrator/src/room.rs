@@ -888,6 +888,12 @@ async fn turn(
         trace: None,
     };
     let outcome = match shared.models.resolve(bot.tier) {
+        _ if bot.harness != Harness::Builtin && crate::sandbox::is_evolution_bot(bot) => {
+            let recorded = record_inputs(transcript, inbox.drain().await);
+            Err(recorded
+                .err()
+                .unwrap_or_else(|| crate::sandbox::EXTERNAL_HARNESS_REFUSED.into()))
+        }
         _ if bot.harness != Harness::Builtin => {
             let inputs = inbox.drain().await;
             harness_turn(
@@ -997,6 +1003,8 @@ async fn turn(
                 hook_root,
                 hook_context,
             ));
+            // 进化 Bot 的工具清单是写死的（见 sandbox），不拿下面那一整套。
+            let evolution = crate::sandbox::is_evolution_bot(bot);
             let planning = room_permission == PermissionMode::Plan && !leading;
             let system_prompt = if planning {
                 format!("{base_system_prompt}{}", crate::plan::PLAN_RULES)
@@ -1039,6 +1047,13 @@ async fn turn(
             }
 
             let build_exec_tools = |skill_tool: Option<sa_tools::SkillTool>| {
+                if evolution {
+                    let tools = crate::sandbox::evolution_tools(shared, bot, !is_linked);
+                    return match &share {
+                        Some(name) => crate::shares::tools(&shared.shares, name, &tools),
+                        None => tools,
+                    };
+                }
                 // 别的 Bot 可能同时在这个工作目录里干活（包括这一轮中途才进房间的）：改文件、执行命令一个一个来。
                 // 主 Agent 只看不动手：改文件、执行命令都派给成员。
                 // 用的是共享目录：文件工具交给那台电脑去做。
@@ -1139,6 +1154,7 @@ async fn turn(
                         shared: shared.clone(),
                         room_id: room_id.clone(),
                         default_task_id: None,
+                        progress_only: false,
                     });
                     tools.register(crate::master::AskUserTool {
                         shared: shared.clone(),
@@ -1183,44 +1199,50 @@ async fn turn(
             let provider = crate::budget::guard(shared, model.provider.clone(), None);
             if planning {
                 let approved_plan = Arc::new(Mutex::new(None));
-                let mut plan_tools = match &share {
-                    Some(name) => {
-                        crate::shares::tools(&shared.shares, name, &ToolRegistry::read_only())
-                    }
-                    None => ToolRegistry::read_only(),
+                // 进化 Bot 规划时只能看文件，方案批准后才拿到候选工具。
+                let plan_base = if evolution {
+                    crate::sandbox::read_tools()
+                } else {
+                    ToolRegistry::read_only()
                 };
-                plan_tools.register(sa_tools::TodoTool);
-                if let Some(store) = artifact_store.clone() {
-                    plan_tools.register(sa_tools::ArtifactReadTool { store });
-                }
-                // 规划模式下允许调用显式声明 readOnlyHint=true 的外部 MCP 只读工具（如查文档/Wiki）。
-                for tool in shared.tools().iter() {
-                    if tool.name().starts_with("mcp__")
-                        && tool.is_read_only(&serde_json::Value::Null)
-                    {
-                        plan_tools.register_shared(tool.clone());
+                let mut plan_tools = match &share {
+                    Some(name) => crate::shares::tools(&shared.shares, name, &plan_base),
+                    None => plan_base,
+                };
+                if !evolution {
+                    plan_tools.register(sa_tools::TodoTool);
+                    if let Some(store) = artifact_store.clone() {
+                        plan_tools.register(sa_tools::ArtifactReadTool { store });
                     }
-                }
-                if let Some(tool) = skills.tool.clone() {
-                    plan_tools.register(tool);
-                }
-                if let Some(store) = memory_store.clone() {
-                    let bid = bot.id.to_string();
-                    plan_tools.register(sa_tools::MemoryListTool {
-                        store: store.clone(),
-                        bot_id: bid.clone(),
-                    });
-                    plan_tools.register(sa_tools::MemoryReadTool { store, bot_id: bid });
-                }
-                if share.is_none() {
-                    plan_tools.register(AgentTool {
-                        shared: shared.clone(),
-                        room_id: room_id.clone(),
-                        bot_id: bot.id.clone(),
-                        session_id: session_id.clone(),
-                        task_id: None,
-                        pulse: None,
-                    });
+                    // 规划模式下允许调用显式声明 readOnlyHint=true 的外部 MCP 只读工具（如查文档/Wiki）。
+                    for tool in shared.tools().iter() {
+                        if tool.name().starts_with("mcp__")
+                            && tool.is_read_only(&serde_json::Value::Null)
+                        {
+                            plan_tools.register_shared(tool.clone());
+                        }
+                    }
+                    if let Some(tool) = skills.tool.clone() {
+                        plan_tools.register(tool);
+                    }
+                    if let Some(store) = memory_store.clone() {
+                        let bid = bot.id.to_string();
+                        plan_tools.register(sa_tools::MemoryListTool {
+                            store: store.clone(),
+                            bot_id: bid.clone(),
+                        });
+                        plan_tools.register(sa_tools::MemoryReadTool { store, bot_id: bid });
+                    }
+                    if share.is_none() {
+                        plan_tools.register(AgentTool {
+                            shared: shared.clone(),
+                            room_id: room_id.clone(),
+                            bot_id: bot.id.clone(),
+                            session_id: session_id.clone(),
+                            task_id: None,
+                            pulse: None,
+                        });
+                    }
                 }
                 plan_tools.register(crate::plan::SubmitPlanTool {
                     shared: shared.clone(),
@@ -1228,15 +1250,17 @@ async fn turn(
                     approved: approved_plan.clone(),
                 });
                 #[cfg(feature = "team-orchestration")]
-                plan_tools.register(AskBotTool {
-                    shared: shared.clone(),
-                    link: link.clone(),
-                    room_id: room_id.clone(),
-                    from: bot.clone(),
-                    hop: live_hop.clone(),
-                    blind: job.blind,
-                    said_in: draft.id.clone(),
-                });
+                if !evolution {
+                    plan_tools.register(AskBotTool {
+                        shared: shared.clone(),
+                        link: link.clone(),
+                        room_id: room_id.clone(),
+                        from: bot.clone(),
+                        hop: live_hop.clone(),
+                        blind: job.blind,
+                        said_in: draft.id.clone(),
+                    });
+                }
                 shared.context.note_fixed(
                     &session_id,
                     sa_kernel::fixed_context(&config.system_prompt, &plan_tools),
