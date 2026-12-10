@@ -36,19 +36,20 @@ impl Engine {
         if workdir.kind != WORKTREE || workdir.base_ref.trim().is_empty() {
             return Ok(Err("任务不是在 git 仓库里做的，没有起始提交".into()));
         }
-        let mut steps: Vec<_> = self
-            .list_step_checks(task_id)?
-            .into_iter()
-            .filter(|(_, (status, command))| status == "passed" && !command.trim().is_empty())
-            .collect();
-        steps.sort();
+        // 按验收时那版计划的步骤顺序取，只取命令没换过、而且通过了的。
+        let passed = self.list_step_checks(task_id)?;
+        let steps = self
+            .latest_plan(task_id)?
+            .map(|plan| plan.steps)
+            .unwrap_or_default();
+        let from_steps = steps.iter().filter_map(|step| {
+            let command = crate::extract_executable_check(&step.check)?;
+            let (status, saved) = passed.get(&step.id)?;
+            (status == "passed" && *saved == command).then_some(command)
+        });
         let mut checks: Vec<String> = vec![];
         let from_acceptance = crate::extract_executable_check(&task.acceptance);
-        for command in steps
-            .into_iter()
-            .map(|(_, (_, c))| c)
-            .chain(from_acceptance)
-        {
+        for command in from_steps.chain(from_acceptance) {
             let command = command.trim().to_string();
             if !checks.contains(&command) {
                 checks.push(command);
