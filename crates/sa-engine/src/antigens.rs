@@ -133,8 +133,10 @@ impl AntibodyCheck {
 
 /// 节点轨迹换成规则平时听到的工具调用：参数和执行完的结果；取消了的没有结果。
 /// 步骤验收命令不走钩子，规则平时听不到，不拿来重放。
-fn replay_of(records: &[Value]) -> Vec<ReflexReplay> {
-    records
+/// 第二项为真：有结果在轨迹里只留了头尾，中间那段规则平时听得到、这里重放不了。
+fn replay_of(records: &[Value]) -> (Vec<ReflexReplay>, bool) {
+    let mut clipped = false;
+    let replay = records
         .iter()
         .filter(|r| r["type"].as_str() == Some("tool_call"))
         .filter(|r| {
@@ -150,11 +152,14 @@ fn replay_of(records: &[Value]) -> Vec<ReflexReplay> {
             let output = match r["state"].as_str() {
                 Some("ok" | "error") => Some(match r["output"]["text"].as_str() {
                     Some(text) => text.to_string(),
-                    None => format!(
-                        "{}\n{}",
-                        r["output"]["head"].as_str().unwrap_or(""),
-                        r["output"]["tail"].as_str().unwrap_or("")
-                    ),
+                    None => {
+                        clipped = true;
+                        format!(
+                            "{}\n{}",
+                            r["output"]["head"].as_str().unwrap_or(""),
+                            r["output"]["tail"].as_str().unwrap_or("")
+                        )
+                    }
                 }),
                 _ => None,
             };
@@ -164,7 +169,8 @@ fn replay_of(records: &[Value]) -> Vec<ReflexReplay> {
                 output,
             }
         })
-        .collect()
+        .collect();
+    (replay, clipped)
 }
 
 /// 抗体经验的正文：经验最多 200 字，只带一段失败原文。
@@ -241,7 +247,7 @@ impl Engine {
             .filter(|n| has_signature(n, code, &draft.detail_hash))
             .take(VERIFY_FAILURES);
         for node in failing {
-            if let Some(hit) = self.replay_hits(&reflex, node) {
+            if let Some(hit) = self.replay_hits(&reflex, node, false) {
                 check.failures += 1;
                 check.caught += usize::from(hit?);
             }
@@ -251,7 +257,7 @@ impl Engine {
             .filter(|n| n.verdict == Some(NodeVerdict::Success))
             .take(VERIFY_BASELINE);
         for node in baseline {
-            if let Some(hit) = self.replay_hits(&reflex, node) {
+            if let Some(hit) = self.replay_hits(&reflex, node, true) {
                 check.baseline += 1;
                 if hit? {
                     check.false_alarms.push(node.id.clone());
@@ -299,9 +305,13 @@ impl Engine {
     }
 
     /// 拿这个节点的轨迹试跑规则：亮了或拦了就是 `true`。节点没有轨迹或者读不了时为空。
-    fn replay_hits(&self, reflex: &Reflex, node: &Node) -> Option<Result<bool>> {
+    /// 基础集要证明不误报，轨迹有结果只留了头尾的也为空。
+    fn replay_hits(&self, reflex: &Reflex, node: &Node, baseline: bool) -> Option<Result<bool>> {
         let records = crate::trace::read_trace(std::path::Path::new(&node.trajectory_path)).ok()?;
-        let history = replay_of(&records);
+        let (history, clipped) = replay_of(&records);
+        if baseline && clipped {
+            return None;
+        }
         let scope = ReflexScope {
             room_id: node.room_id.clone(),
             bot_id: node.bot_id.clone(),
@@ -658,6 +668,21 @@ mod tests {
         assert_eq!((check.failures, check.caught), (2, 0));
         assert_eq!(check.passed, Some(false));
         assert!(!lab.engine.get_reflex(&rule.id).unwrap().unwrap().enabled);
+    }
+
+    #[test]
+    fn a_success_with_clipped_output_is_not_counted_in_the_baseline() {
+        let lab = lab();
+        let sig = panic_signature();
+        let output = format!("{PANIC}\ntest result: FAILED");
+        let filler = "ok\n".repeat(2_000);
+        run(&lab, &format!("{filler}{PANIC}\n{filler}"), None);
+        run(&lab, "test result: ok", None);
+        run(&lab, &output, Some(&sig));
+        run(&lab, &output, Some(&sig));
+        let check = lab.engine.verify_antibodies().unwrap().remove(0);
+        assert_eq!(check.baseline, 1, "只留了头尾的成功节点不算进基础集");
+        assert!(check.false_alarms.is_empty());
     }
 
     #[test]
