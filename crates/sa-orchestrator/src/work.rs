@@ -2665,6 +2665,18 @@ fn delivered(
 }
 
 /// 删掉任务的独立目录，并清理该任务启动的全部后台进程。
+/// 验收通过的代码任务存成回放任务（P6-1）。存不了只记日志，不影响验收。
+async fn save_replay(shared: &Arc<Shared>, task_id: &TaskId) {
+    let (engine, id) = (shared.engine.clone(), task_id.clone());
+    match db(move || engine.save_replay_task(&id)).await {
+        Ok(Ok(replay)) => {
+            tracing::info!(task = %task_id, replay = %replay.id, suite = %replay.suite, "存成了回放任务")
+        }
+        Ok(Err(reason)) => tracing::debug!(task = %task_id, "没存成回放任务：{reason}"),
+        Err(error) => tracing::warn!(task = %task_id, "存回放任务出错：{error}"),
+    }
+}
+
 async fn cleanup(shared: &Arc<Shared>, task_id: &TaskId) {
     shared.bg_shell.kill_scope(&format!("task:{task_id}"));
     let (engine, id) = (shared.engine.clone(), task_id.clone());
@@ -3166,6 +3178,7 @@ impl Orchestrator {
             Ok(task)
         })
         .await?;
+        save_replay(shared, &task.id).await;
         cleanup(shared, id).await;
         crate::distill::spawn(shared, &task);
         dispatch_task_end_hook(shared, &task, None, Some(shared.settings.fence.root())).await;

@@ -23,6 +23,7 @@ pub mod plans;
 pub mod profile;
 pub mod queue;
 pub mod reflexes;
+pub mod replay;
 pub mod rooms;
 pub mod routines;
 pub mod rules;

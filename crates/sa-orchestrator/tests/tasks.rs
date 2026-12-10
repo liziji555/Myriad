@@ -1254,3 +1254,71 @@ async fn a_sub_agent_reads_for_the_work_session_and_only_its_answer_comes_back()
     let left = std::fs::read_dir(tmp.path().join("data/sessions/sub")).unwrap();
     assert_eq!(left.count(), 0);
 }
+
+#[tokio::test]
+async fn an_accepted_git_task_with_a_check_command_becomes_a_replay_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rig = start(
+        tmp.path(),
+        vec![MockReply::text("好。")],
+        vec![
+            write("b.txt", "新文件\n"),
+            report("done", "加了 b.txt"),
+            MockReply::text("交完了。"),
+            write("c.txt", "又一个\n"),
+            report("done", "加了 c.txt"),
+            MockReply::text("交完了。"),
+        ],
+    );
+    std::fs::write(rig.workspace.join("a.txt"), "一\n").unwrap();
+    git(&rig.workspace, &["init", "-q", "-b", "main"]);
+    git(&rig.workspace, &["add", "-A"]);
+    git(&rig.workspace, &["commit", "-q", "-m", "init"]);
+    let start_commit = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&rig.workspace)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    let open = |title: &str, acceptance: &str| {
+        rig.orchestrator.create_task(
+            &rig.room,
+            CreateTaskRequest {
+                title: title.into(),
+                scope: format!("{title}，写一行字"),
+                acceptance: Some(acceptance.into()),
+                owner_bot_id: Some(rig.bot.clone()),
+            },
+        )
+    };
+
+    let task = open("加 b.txt", "`test -f b.txt` 通过").await.unwrap();
+    rig.task_in(&task.id, TaskState::Review).await;
+    rig.orchestrator.accept_task(&task.id).await.unwrap();
+    let saved = rig.engine.list_replay_tasks(None).unwrap();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    let replay = &saved[0];
+    assert_eq!(replay.suite, sa_engine::SUITE_BASELINE);
+    assert_eq!(replay.start_commit, start_commit);
+    assert_eq!(replay.check, "test -f b.txt");
+    assert_eq!(replay.source_task.as_ref(), Some(&task.id));
+    assert!(replay.prompt.starts_with("加 b.txt"), "{}", replay.prompt);
+    assert_eq!(
+        rig.engine.save_replay_task(&task.id).unwrap().unwrap().id,
+        replay.id,
+        "同一个任务只存一次"
+    );
+
+    // 验收条件只是一句话、没有能执行的命令：存不成考卷。
+    let prose = open("加 c.txt", "c.txt 里有一行字").await.unwrap();
+    rig.task_in(&prose.id, TaskState::Review).await;
+    rig.orchestrator.accept_task(&prose.id).await.unwrap();
+    assert_eq!(rig.engine.list_replay_tasks(None).unwrap().len(), 1);
+    assert!(rig.engine.save_replay_task(&prose.id).unwrap().is_err());
+    rig.orchestrator.shutdown().await;
+}
