@@ -658,6 +658,9 @@ async fn attempt(
     let app = open(dir)?;
     let before = run_checks(dir, &replay.checks).await?;
     run.passed_before = Some(before.iter().all(|check| check.passed));
+    // 改前那遍验收命令可能写了文件（构建产物、标记文件），清回起始提交再让 Bot 开始。
+    git(dir, &["reset", "--hard", "-q"]).await?;
+    git(dir, &["clean", "-fdxq", "--", ":/"]).await?;
     app.orchestrator.use_cassettes(sa_llm::Cassettes::new(
         data_dir.cassettes(),
         sa_llm::CassetteMode::Replay,
@@ -1158,6 +1161,23 @@ mod tests {
             .import_replay_task(&replay)
             .unwrap();
         (repo, data_dir, replay)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn files_left_by_the_baseline_checks_are_cleaned_before_the_bot_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_repo, data_dir, replay) = fixture(tmp.path(), &["test ! -f marker", "touch marker"]);
+        let provider = Arc::new(MockProvider::scripted([MockReply::text("看过了。")]));
+        let options = Options {
+            approve: false,
+            limit: Duration::from_secs(60),
+            version: None,
+        };
+        let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
+            .await
+            .unwrap();
+        assert_eq!(run.passed_before, Some(true));
+        assert_eq!(run.verdict, "passed", "{run:?}");
     }
 
     #[test]
