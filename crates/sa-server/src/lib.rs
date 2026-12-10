@@ -231,6 +231,20 @@ pub fn router(state: AppState) -> Router {
         .route("/trace/search", get(routes::search_traces))
         .route("/artifacts/{artifact}", get(routes::get_artifact))
         .route("/profile", get(routes::self_profile))
+        .route(
+            "/experiences",
+            get(routes::list_experiences).post(routes::create_experience),
+        )
+        .route("/experiences/{id}", get(routes::get_experience))
+        .route(
+            "/experiences/{id}/state",
+            post(routes::set_experience_state),
+        )
+        .route(
+            "/knowledge",
+            get(routes::list_knowledge).post(routes::create_knowledge),
+        )
+        .route("/knowledge/{id}", get(routes::get_knowledge))
         .route("/versions", get(routes::list_versions))
         .route("/versions/{id}", get(routes::get_version))
         .route("/versions/{from}/diff/{to}", get(routes::diff_versions))

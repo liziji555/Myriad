@@ -9,14 +9,16 @@ use sa_engine::{AuditFilter, BotPatch, BotProfileOptions, Engine, EngineError, R
 use sa_protocol::{
     ApprovalId, AuditPage, Bot, BotId, CheckpointInfo, ConfigVersion, CreateBotRequest,
     CreateLinkRequest, CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest,
-    DecideApprovalRequest, EditQueuedRequest, Extensions, HarnessDesk, Health, ImportReport,
-    ImportTemplateRequest, Link, LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice,
-    NoticeId, Pairing, PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, ReflexStats,
+    DecideApprovalRequest, EditQueuedRequest, Experience, ExperienceId, ExperienceState,
+    Extensions, HarnessDesk, Health, ImportReport, ImportTemplateRequest, KnowledgeId,
+    KnowledgePage, Link, LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice, NoticeId,
+    Pairing, PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, ReflexStats,
     RewindReport, RewindRequest, Room, RoomId, RoomQueue, Routine, RoutineId, RuleId,
-    SaveModelsRequest, SaveReflexRequest, SelfProfile, Share, ShareCall, SharePoll, ShareReply,
-    StopResponse, Task, TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile,
-    TestModelRequest, TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest,
-    UsageSummary, VersionDiff,
+    SaveExperienceRequest, SaveKnowledgeRequest, SaveModelsRequest, SaveReflexRequest, SelfProfile,
+    SetExperienceStateRequest, Share, ShareCall, SharePoll, ShareReply, StopResponse, Task,
+    TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile, TestModelRequest,
+    TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest, UsageSummary,
+    VersionDiff,
 };
 use serde::Deserialize;
 
@@ -1236,4 +1238,114 @@ pub async fn rewind_checkpoint(
 
 pub async fn api_not_found() -> AppError {
     AppError::new(StatusCode::NOT_FOUND, "not_found", "没有这个接口")
+}
+
+#[derive(Deserialize)]
+pub struct ExperienceQuery {
+    state: Option<String>,
+    q: Option<String>,
+    code: Option<String>,
+    detail_hash: Option<String>,
+    limit: Option<u32>,
+}
+
+/// 经验库：给了失败签名按签名取，给了文字按全文搜，都没给就按状态列。
+pub async fn list_experiences(
+    State(state): State<AppState>,
+    query: Result<Query<ExperienceQuery>, QueryRejection>,
+) -> Result<Json<Vec<Experience>>, AppError> {
+    let Query(query) = query.map_err(|e| AppError::bad_request(e.body_text()))?;
+    let wanted = match query.state.as_deref() {
+        Some(raw) => Some(
+            ExperienceState::parse(raw)
+                .ok_or_else(|| AppError::bad_request(format!("没有这种经验状态：{raw}")))?,
+        ),
+        None => None,
+    };
+    let code = match query.code.as_deref() {
+        Some(raw) => Some(
+            sa_protocol::FailureCode::parse(raw)
+                .ok_or_else(|| AppError::bad_request(format!("没有这种失败签名：{raw}")))?,
+        ),
+        None => None,
+    };
+    let limit = query.limit.unwrap_or(50);
+    let text = query.q.unwrap_or_default();
+    let detail_hash = query.detail_hash.unwrap_or_default();
+    Ok(Json(
+        blocking(&state, move |engine| match code {
+            Some(code) => engine.experiences_for_failure(code, &detail_hash, limit),
+            None if !text.trim().is_empty() => engine.search_experiences(&text, limit),
+            None => engine.list_experiences(wanted, limit),
+        })
+        .await?,
+    ))
+}
+
+pub async fn create_experience(
+    State(state): State<AppState>,
+    body: Result<Json<SaveExperienceRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<Experience>), AppError> {
+    let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
+    let experience = blocking(&state, move |engine| engine.save_experience(body)).await?;
+    Ok((StatusCode::CREATED, Json(experience)))
+}
+
+pub async fn get_experience(
+    State(state): State<AppState>,
+    Path(id): Path<ExperienceId>,
+) -> Result<Json<Experience>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.get_experience(&id)).await?,
+    ))
+}
+
+pub async fn set_experience_state(
+    State(state): State<AppState>,
+    Path(id): Path<ExperienceId>,
+    body: Result<Json<SetExperienceStateRequest>, JsonRejection>,
+) -> Result<Json<Experience>, AppError> {
+    let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
+    Ok(Json(
+        blocking(&state, move |engine| {
+            engine.set_experience_state(&id, body.state)
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct KnowledgeQuery {
+    q: Option<String>,
+    limit: Option<u32>,
+}
+
+pub async fn list_knowledge(
+    State(state): State<AppState>,
+    query: Result<Query<KnowledgeQuery>, QueryRejection>,
+) -> Result<Json<Vec<KnowledgePage>>, AppError> {
+    let Query(query) = query.map_err(|e| AppError::bad_request(e.body_text()))?;
+    let text = query.q.unwrap_or_default();
+    let limit = query.limit.unwrap_or(50);
+    Ok(Json(
+        blocking(&state, move |engine| engine.list_knowledge(&text, limit)).await?,
+    ))
+}
+
+pub async fn create_knowledge(
+    State(state): State<AppState>,
+    body: Result<Json<SaveKnowledgeRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<KnowledgePage>), AppError> {
+    let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
+    let page = blocking(&state, move |engine| engine.save_knowledge(body)).await?;
+    Ok((StatusCode::CREATED, Json(page)))
+}
+
+pub async fn get_knowledge(
+    State(state): State<AppState>,
+    Path(id): Path<KnowledgeId>,
+) -> Result<Json<KnowledgePage>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.get_knowledge(&id)).await?,
+    ))
 }

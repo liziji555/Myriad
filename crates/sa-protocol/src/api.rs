@@ -767,3 +767,50 @@ pub struct SaveReflexRequest {
     #[ts(optional)]
     pub mode: Option<crate::ReflexMode>,
 }
+
+/// 写一条经验。没给 `origin` 按你写的算，你写的直接生效；其他来源默认先当候选。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SaveExperienceRequest {
+    pub kind: crate::ExperienceKind,
+    pub body: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub origin: Option<crate::ExperienceOrigin>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub state: Option<crate::ExperienceState>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub code: Option<crate::FailureCode>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub detail_hash: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub source_task: Option<crate::TaskId>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub evidence: Option<Vec<String>>,
+}
+
+/// 改一条经验的状态。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SetExperienceStateRequest {
+    pub state: crate::ExperienceState,
+}
+
+/// 写一页知识。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SaveKnowledgeRequest {
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub evidence: Option<Vec<String>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub source_task: Option<crate::TaskId>,
+}

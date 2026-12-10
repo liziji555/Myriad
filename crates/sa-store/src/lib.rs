@@ -12,6 +12,7 @@ pub mod bots;
 pub mod desks;
 pub mod effects;
 pub mod events;
+pub mod experiences;
 pub mod external;
 pub mod handoffs;
 pub mod master;

@@ -2214,3 +2214,80 @@ async fn the_self_profile_starts_empty() {
     assert_eq!(profile["entries"], serde_json::json!([]));
     assert_eq!(profile["calibration"], serde_json::json!([]));
 }
+
+#[tokio::test]
+async fn experiences_and_knowledge_pages_round_trip_over_http() {
+    let (app, _engine) = app();
+    let call = |request| app.clone().oneshot(request);
+
+    let created = call(post(
+        "/api/experiences",
+        r#"{"kind":"strategy","body":"测试失败时，先单独跑失败的用例","code":"F-TEST"}"#,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: serde_json::Value = json(created).await;
+    assert_eq!(
+        (created["origin"].as_str(), created["state"].as_str()),
+        (Some("user"), Some("active"))
+    );
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let by_sig: Vec<serde_json::Value> = json(
+        call(get("/api/experiences?code=F-TEST&detail_hash=x"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(by_sig.len(), 1);
+    let by_text: Vec<serde_json::Value> = json(
+        call(get("/api/experiences?q=%E5%8D%95%E7%8B%AC%E8%B7%91"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(by_text.len(), 1);
+
+    let retired = call(post(
+        &format!("/api/experiences/{id}/state"),
+        r#"{"state":"retired"}"#,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(retired.status(), StatusCode::OK);
+    let active: Vec<serde_json::Value> =
+        json(call(get("/api/experiences?state=active")).await.unwrap()).await;
+    assert!(active.is_empty());
+
+    let bad = call(get("/api/experiences?code=F-NOPE")).await.unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let too_long = call(post(
+        "/api/experiences",
+        &format!(r#"{{"kind":"strategy","body":"{}"}}"#, "长".repeat(201)),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(too_long.status(), StatusCode::BAD_REQUEST);
+
+    let page = call(post(
+        "/api/knowledge",
+        r#"{"title":"回放没命中","body":"根因：路径前缀不同","evidence":["trace:nod_1"]}"#,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(page.status(), StatusCode::CREATED);
+    let page: serde_json::Value = json(page).await;
+    let fetched = call(get(&format!(
+        "/api/knowledge/{}",
+        page["id"].as_str().unwrap()
+    )))
+    .await
+    .unwrap();
+    assert_eq!(fetched.status(), StatusCode::OK);
+    let pages: Vec<serde_json::Value> =
+        json(call(get("/api/knowledge?q=路径前缀")).await.unwrap()).await;
+    assert_eq!(pages.len(), 1);
+    let missing = call(get("/api/experiences/exp_none")).await.unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
