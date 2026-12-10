@@ -244,6 +244,7 @@ pub(crate) async fn replay_one(
             None
         }
     };
+    run.note = sa_engine::redact_secrets(&run.note);
     match &app {
         Some(app) => app.engine.record_replay_run(&run)?,
         None => open_state(data_dir)?.0.record_replay_run(&run)?,
@@ -407,14 +408,13 @@ async fn run_checks(dir: &Path, checks: &[String]) -> Result<Vec<ReplayCheck>> {
         } else {
             text.lines().map(str::trim).find(|l| !l.is_empty())
         };
+        // 结果跑完还留着，命令打印出来的密钥先隐去。
+        let detail =
+            sa_engine::redact_secrets(line.unwrap_or(if passed { "通过" } else { "失败" }));
         out.push(ReplayCheck {
             command: command.clone(),
             passed,
-            detail: line
-                .unwrap_or(if passed { "通过" } else { "失败" })
-                .chars()
-                .take(160)
-                .collect(),
+            detail: detail.chars().take(160).collect(),
         });
     }
     Ok(out)
