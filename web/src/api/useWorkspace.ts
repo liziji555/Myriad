@@ -189,14 +189,10 @@ function applyTaskEvent(board: TaskBoard, event: Event): TaskBoard {
       delete rooms[gone.id];
       const removedIds = new Set(removed.map((t) => t.id));
       const runs = Object.fromEntries(
-        Object.entries(board.runs).filter(
-          ([, run]) => !removedIds.has(run.task_id),
-        ),
+        Object.entries(board.runs).filter(([, run]) => !removedIds.has(run.task_id)),
       );
       const plans = Object.fromEntries(
-        Object.entries(board.plans).filter(
-          ([taskId]) => !removedIds.has(taskId),
-        ),
+        Object.entries(board.plans).filter(([taskId]) => !removedIds.has(taskId)),
       );
       return { ...board, rooms, runs, plans };
     }
@@ -251,25 +247,17 @@ export function useWorkspace(): WorkspaceView {
 
     const loadSnapshot = async (mine: number) => {
       try {
-        const [rooms, bots, notices, routines, links, handoffs] =
-          await Promise.all([
-            api.listRooms(),
-            api.listBots(),
-            api.listNotices(),
-            api.listRoutines(),
-            api.listLinks(),
-            api.listHandoffs(),
-          ]);
+        const [rooms, bots, notices, routines, links, handoffs] = await Promise.all([
+          api.listRooms(),
+          api.listBots(),
+          api.listNotices(),
+          api.listRoutines(),
+          api.listLinks(),
+          api.listHandoffs(),
+        ]);
         if (closed || mine !== generation) return;
         setWorkspace(
-          (buffered ?? []).reduce(applyEvent, {
-            rooms,
-            bots,
-            notices,
-            routines,
-            links,
-            handoffs,
-          }),
+          (buffered ?? []).reduce(applyEvent, { rooms, bots, notices, routines, links, handoffs }),
         );
         buffered = null;
         setPhase("ready");
@@ -315,9 +303,7 @@ export function useWorkspace(): WorkspaceView {
 
       current.addEventListener("delta", (message) => {
         if (closed || source !== current) return;
-        const delta = JSON.parse(
-          (message as MessageEvent<string>).data,
-        ) as MessageDelta;
+        const delta = JSON.parse((message as MessageEvent<string>).data) as MessageDelta;
         setChat((state) => applyDelta(state, delta));
       });
 
@@ -325,13 +311,10 @@ export function useWorkspace(): WorkspaceView {
         if (closed || source !== current) return;
         const event = JSON.parse(message.data) as Event;
         if (event.kind === "queue.updated" && event.room_id) {
-          queueVersion.current[event.room_id] =
-            (queueVersion.current[event.room_id] ?? 0) + 1;
+          queueVersion.current[event.room_id] = (queueVersion.current[event.room_id] ?? 0) + 1;
         }
         if (event.kind === "plugin.updated") {
-          window.dispatchEvent(
-            new CustomEvent(PLUGINS_CHANGED, { detail: event.payload }),
-          );
+          window.dispatchEvent(new CustomEvent(PLUGINS_CHANGED, { detail: event.payload }));
           window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
         }
         setChat((state) => applyChatEvent(state, event));
@@ -348,11 +331,7 @@ export function useWorkspace(): WorkspaceView {
         try {
           await api.listRooms();
         } catch (error) {
-          if (
-            !closed &&
-            error instanceof ApiRequestError &&
-            error.status === 401
-          ) {
+          if (!closed && error instanceof ApiRequestError && error.status === 401) {
             setPhase("unauthorized");
             stop();
             return;
@@ -371,36 +350,27 @@ export function useWorkspace(): WorkspaceView {
     return stop;
   }, []);
 
-  const createRoom = useCallback(
-    async (nameOrBody: string | CreateRoomRequest) => {
-      const body: CreateRoomRequest =
-        typeof nameOrBody === "string" ? { name: nameOrBody } : nameOrBody;
-      const room = await api.createRoom(body);
-      setWorkspace((current) =>
-        applyEvent(current, {
-          seq: 0,
-          room_id: room.id,
-          kind: "room.created",
-          payload: room,
-          created_at: room.created_at,
-        }),
-      );
-      return room;
-    },
-    [],
-  );
+  const createRoom = useCallback(async (nameOrBody: string | CreateRoomRequest) => {
+    const body: CreateRoomRequest =
+      typeof nameOrBody === "string" ? { name: nameOrBody } : nameOrBody;
+    const room = await api.createRoom(body);
+    setWorkspace((current) =>
+      applyEvent(current, {
+        seq: 0,
+        room_id: room.id,
+        kind: "room.created",
+        payload: room,
+        created_at: room.created_at,
+      }),
+    );
+    return room;
+  }, []);
 
   const team = useMemo<Team>(() => {
     // 接口返回的就是最新的样子：当成一条事件放进去，不用等事件流。
     const apply = (kind: Event["kind"], payload: Room | Bot | { id: BotId }) =>
       setWorkspace((current) =>
-        applyEvent(current, {
-          seq: 0,
-          room_id: null,
-          kind,
-          payload,
-          created_at: 0,
-        }),
+        applyEvent(current, { seq: 0, room_id: null, kind, payload, created_at: 0 }),
       );
     return {
       createBot: async (body) => {
@@ -408,14 +378,12 @@ export function useWorkspace(): WorkspaceView {
         apply("bot.created", bot);
         return bot;
       },
-      updateBot: async (botId, body) =>
-        apply("bot.updated", await api.updateBot(botId, body)),
+      updateBot: async (botId, body) => apply("bot.updated", await api.updateBot(botId, body)),
       deleteBot: async (botId) => {
         await api.deleteBot(botId);
         apply("bot.deleted", { id: botId });
       },
-      updateRoom: async (roomId, body) =>
-        apply("room.updated", await api.updateRoom(roomId, body)),
+      updateRoom: async (roomId, body) => apply("room.updated", await api.updateRoom(roomId, body)),
       deleteRoom: async (roomId) => {
         await api.deleteRoom(roomId);
         const ev: Event = {
@@ -429,8 +397,7 @@ export function useWorkspace(): WorkspaceView {
         setBoard((current) => applyTaskEvent(current, ev));
         setWorkspace((current) => applyEvent(current, ev));
       },
-      addMember: async (roomId, botId) =>
-        apply("room.updated", await api.addMember(roomId, botId)),
+      addMember: async (roomId, botId) => apply("room.updated", await api.addMember(roomId, botId)),
       removeMember: async (roomId, botId) =>
         apply("room.updated", await api.removeMember(roomId, botId)),
     };
@@ -451,22 +418,18 @@ export function useWorkspace(): WorkspaceView {
       api.listQueue(roomId),
       api.listRoomPlans(roomId).catch(() => [] as PlanRevision[]),
     ]);
-    if (resetGen.current !== myReset || roomLoadGen.current[roomId] !== myGen)
-      return;
+    if (resetGen.current !== myReset || roomLoadGen.current[roomId] !== myGen) return;
     const keepLiveQueue = (queueVersion.current[roomId] ?? 0) !== myQueueVer;
     setChat((current) => {
       const merged = mergePage(current, roomId, page, false);
       return keepLiveQueue ? merged : setQueue(merged, queue);
     });
-    setBoard((current) =>
-      roomPlans.reduce(upsertPlanRevision, mergeTasks(current, roomId, tasks)),
-    );
+    setBoard((current) => roomPlans.reduce(upsertPlanRevision, mergeTasks(current, roomId, tasks)));
   }, []);
 
   const tasks = useMemo<TaskActions>(() => {
     // 接口返回的就是任务最新的样子，直接放进去，不用等事件流。
-    const put = (task: Task) =>
-      setBoard((current) => upsertTask(current, task));
+    const put = (task: Task) => setBoard((current) => upsertTask(current, task));
     return {
       create: async (roomId, body) => {
         const task = await api.createTask(roomId, body);
@@ -474,12 +437,7 @@ export function useWorkspace(): WorkspaceView {
         return task;
       },
       resume: async (taskId, note, ownerId) =>
-        put(
-          await api.resumeTask(taskId, {
-            note,
-            ...(ownerId ? { owner_bot_id: ownerId } : {}),
-          }),
-        ),
+        put(await api.resumeTask(taskId, { note, ...(ownerId ? { owner_bot_id: ownerId } : {}) })),
       accept: async (taskId) => put(await api.acceptTask(taskId)),
       reject: async (taskId, note) => put(await api.rejectTask(taskId, note)),
       stop: async (taskId) => {
@@ -488,9 +446,7 @@ export function useWorkspace(): WorkspaceView {
       cancel: async (taskId, note) => put(await api.cancelTask(taskId, note)),
       loadRuns: async (taskId) => {
         const detail = await api.getTask(taskId);
-        setBoard((current) =>
-          upsertRuns(upsertTask(current, detail.task), detail.runs),
-        );
+        setBoard((current) => upsertRuns(upsertTask(current, detail.task), detail.runs));
       },
       loadPlan: async (taskId) => {
         const plan = await api.taskPlan(taskId);
@@ -503,19 +459,11 @@ export function useWorkspace(): WorkspaceView {
   const routineActions = useMemo<RoutineActions>(() => {
     const apply = (kind: Event["kind"], payload: Routine | { id: RoutineId }) =>
       setWorkspace((current) =>
-        applyEvent(current, {
-          seq: 0,
-          room_id: null,
-          kind,
-          payload,
-          created_at: 0,
-        }),
+        applyEvent(current, { seq: 0, room_id: null, kind, payload, created_at: 0 }),
       );
     return {
-      create: async (body) =>
-        apply("routine.created", await api.createRoutine(body)),
-      update: async (id, body) =>
-        apply("routine.updated", await api.updateRoutine(id, body)),
+      create: async (body) => apply("routine.created", await api.createRoutine(body)),
+      update: async (id, body) => apply("routine.updated", await api.updateRoutine(id, body)),
       remove: async (id) => {
         await api.deleteRoutine(id);
         apply("routine.deleted", { id });
@@ -529,13 +477,7 @@ export function useWorkspace(): WorkspaceView {
   const linkActions = useMemo<LinkActions>(() => {
     const apply = (kind: Event["kind"], payload: Link | { id: LinkId }) =>
       setWorkspace((current) =>
-        applyEvent(current, {
-          seq: 0,
-          room_id: null,
-          kind,
-          payload,
-          created_at: 0,
-        }),
+        applyEvent(current, { seq: 0, room_id: null, kind, payload, created_at: 0 }),
       );
     return {
       linkRepo: async (roomId, repo) =>
@@ -554,39 +496,28 @@ export function useWorkspace(): WorkspaceView {
     const myReset = resetGen.current;
     const myGen = roomLoadGen.current[roomId] ?? 0;
     const page = await api.listMessages(roomId, oldest.seq);
-    if (
-      resetGen.current !== myReset ||
-      (roomLoadGen.current[roomId] ?? 0) !== myGen
-    )
-      return;
+    if (resetGen.current !== myReset || (roomLoadGen.current[roomId] ?? 0) !== myGen) return;
     setChat((current) => mergePage(current, roomId, page, true));
   }, []);
 
   /** 若目标消息在已加载的更早分页之前，自动向前翻页直到找到该消息或无更早消息为止。 */
-  const findMessage = useCallback(
-    async (roomId: RoomId, messageId: string): Promise<boolean> => {
-      const myReset = resetGen.current;
-      const myGen = roomLoadGen.current[roomId] ?? 0;
-      let room = chatRef.current.rooms[roomId];
-      if (room?.messages.some((m) => m.id === messageId)) return true;
-      let cursor = room?.messages[0]?.seq;
-      let hasMore = room?.hasMore ?? false;
-      for (let step = 0; step < 20 && hasMore && cursor !== undefined; step++) {
-        const page = await api.listMessages(roomId, cursor);
-        if (
-          resetGen.current !== myReset ||
-          (roomLoadGen.current[roomId] ?? 0) !== myGen
-        )
-          return false;
-        setChat((current) => mergePage(current, roomId, page, true));
-        if (page.messages.some((m) => m.id === messageId)) return true;
-        hasMore = page.has_more;
-        cursor = page.messages[0]?.seq;
-      }
-      return false;
-    },
-    [],
-  );
+  const findMessage = useCallback(async (roomId: RoomId, messageId: string): Promise<boolean> => {
+    const myReset = resetGen.current;
+    const myGen = roomLoadGen.current[roomId] ?? 0;
+    let room = chatRef.current.rooms[roomId];
+    if (room?.messages.some((m) => m.id === messageId)) return true;
+    let cursor = room?.messages[0]?.seq;
+    let hasMore = room?.hasMore ?? false;
+    for (let step = 0; step < 20 && hasMore && cursor !== undefined; step++) {
+      const page = await api.listMessages(roomId, cursor);
+      if (resetGen.current !== myReset || (roomLoadGen.current[roomId] ?? 0) !== myGen) return false;
+      setChat((current) => mergePage(current, roomId, page, true));
+      if (page.messages.some((m) => m.id === messageId)) return true;
+      hasMore = page.has_more;
+      cursor = page.messages[0]?.seq;
+    }
+    return false;
+  }, []);
 
   const sendMessage = useCallback(async (roomId: RoomId, content: string) => {
     const message = await api.postMessage(roomId, content);
@@ -601,13 +532,10 @@ export function useWorkspace(): WorkspaceView {
     setChat((current) => setQueue(current, queue));
   }, []);
 
-  const editQueued = useCallback(
-    async (id: QueuedId, edit: EditQueuedRequest) => {
-      const queue = await api.editQueued(id, edit);
-      setChat((current) => setQueue(current, queue));
-    },
-    [],
-  );
+  const editQueued = useCallback(async (id: QueuedId, edit: EditQueuedRequest) => {
+    const queue = await api.editQueued(id, edit);
+    setChat((current) => setQueue(current, queue));
+  }, []);
 
   const cancelQueued = useCallback(async (id: QueuedId) => {
     const queue = await api.cancelQueued(id);
@@ -627,11 +555,7 @@ export function useWorkspace(): WorkspaceView {
     const myReset = resetGen.current;
     for (const roomId of roomIds) {
       // 重新连上之后别的房间的消息都丢了：那之后要再拉一次。
-      if (
-        backgroundRooms.current[roomId] === myReset ||
-        activeRoom.current === roomId
-      )
-        continue;
+      if (backgroundRooms.current[roomId] === myReset || activeRoom.current === roomId) continue;
       backgroundRooms.current[roomId] = myReset;
       setChat((current) => watchRoom(current, roomId));
       void api.listMessages(roomId).then(
@@ -646,13 +570,10 @@ export function useWorkspace(): WorkspaceView {
     }
   }, []);
 
-  const decideApproval = useCallback(
-    async (id: ApprovalId, decision: ApprovalDecision) => {
-      // 结果（步骤变成进行中或没有批准）由事件流送来，这里不用改状态。
-      await api.decideApproval(id, decision);
-    },
-    [],
-  );
+  const decideApproval = useCallback(async (id: ApprovalId, decision: ApprovalDecision) => {
+    // 结果（步骤变成进行中或没有批准）由事件流送来，这里不用改状态。
+    await api.decideApproval(id, decision);
+  }, []);
 
   const dismissNotice = useCallback(async (id: NoticeId) => {
     const notice = await api.dismissNotice(id);

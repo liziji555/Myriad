@@ -214,11 +214,7 @@ button.sa-stage-room:hover,
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: color-mix(
-    in srgb,
-    var(--hue) var(--sa-avatar-mix),
-    var(--sa-bg-raised)
-  );
+  background: color-mix(in srgb, var(--hue) var(--sa-avatar-mix), var(--sa-bg-raised));
   color: color-mix(in srgb, var(--hue) 72%, var(--sa-fg));
   font-size: var(--sa-text-xs);
   font-weight: 600;
@@ -450,9 +446,7 @@ button.sa-stage-room:hover,
   border-radius: var(--sa-radius-md);
   background: var(--sa-bg-raised);
   font-weight: 500;
-  transition:
-    border-color var(--sa-motion),
-    background var(--sa-motion);
+  transition: border-color var(--sa-motion), background var(--sa-motion);
 }
 .sa-new-room-button:hover {
   border-color: color-mix(in srgb, var(--sa-accent) 50%, var(--sa-border));
@@ -614,10 +608,7 @@ button.sa-stage-room:hover,
   font-size: var(--sa-text-xs);
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    background var(--sa-motion),
-    border-color var(--sa-motion),
-    color var(--sa-motion);
+  transition: background var(--sa-motion), border-color var(--sa-motion), color var(--sa-motion);
 }
 .sa-version-btn:hover {
   background: var(--sa-hover);
@@ -694,10 +685,7 @@ button.sa-stage-room:hover,
   display: flex;
   align-items: center;
   gap: 8px;
-  font:
-    13px/1.4 ui-monospace,
-    Consolas,
-    monospace;
+  font: 13px/1.4 ui-monospace, Consolas, monospace;
   color: var(--sa-fg-muted);
 }
 .sa-update-card-ver strong {
@@ -746,10 +734,7 @@ button.sa-stage-room:hover,
   border: 1px solid var(--sa-border);
   border-radius: var(--sa-radius-md);
   background: var(--sa-bg-subtle);
-  font:
-    12px/1.6 ui-monospace,
-    Consolas,
-    monospace;
+  font: 12px/1.6 ui-monospace, Consolas, monospace;
   color: var(--sa-fg-muted);
 }
 .sa-update-primary {
@@ -1031,8 +1016,7 @@ button.sa-row:hover {
   width: 100%;
   max-width: var(--sa-line-width);
   margin: 0 auto;
-  padding: var(--sa-space-6) var(--sa-space-4) var(--sa-space-3)
-    calc(var(--sa-space-4) + var(--sa-gutter));
+  padding: var(--sa-space-6) var(--sa-space-4) var(--sa-space-3) calc(var(--sa-space-4) + var(--sa-gutter));
   list-style: none;
 }
 .sa-messages::before {
@@ -1221,7 +1205,7 @@ button.sa-row:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--sa-space-2, 8px);
+  gap: 8px;
 }
 .sa-thinking {
   display: flex;
@@ -1527,8 +1511,7 @@ button.sa-row:hover {
   background: none;
   color: var(--sa-fg);
 }
-.sa-approval-actions
-  .sa-button:not([data-decision="once"]):not(:disabled):hover {
+.sa-approval-actions .sa-button:not([data-decision="once"]):not(:disabled):hover {
   background: var(--sa-hover);
   filter: none;
 }
@@ -2137,8 +2120,7 @@ button.sa-row:hover {
   justify-items: start;
   gap: 2px;
   min-width: 0;
-  padding: 2px 0 var(--sa-space-1)
-    calc(var(--sa-space-2) + 14px + var(--sa-space-2));
+  padding: 2px 0 var(--sa-space-1) calc(var(--sa-space-2) + 14px + var(--sa-space-2));
 }
 .sa-step-output pre {
   box-sizing: border-box;
@@ -2405,8 +2387,7 @@ button.sa-row:hover {
   display: grid;
   gap: var(--sa-space-2);
   max-width: 640px;
-  padding: var(--sa-space-3) var(--sa-space-3) var(--sa-space-3)
-    var(--sa-space-4);
+  padding: var(--sa-space-3) var(--sa-space-3) var(--sa-space-3) var(--sa-space-4);
   border: 1px solid var(--sa-border);
   border-left: 3px solid var(--sa-accent);
   border-radius: var(--sa-radius-lg);
@@ -3320,12 +3301,8 @@ button.sa-row:hover {
   scrollbar-width: thin;
   scrollbar-color: var(--sa-border-strong) transparent;
   background:
-    radial-gradient(
-        circle at 1px 1px,
-        color-mix(in srgb, var(--sa-fg) 9%, transparent) 1px,
-        transparent 1.4px
-      )
-      0 0 / 22px 22px,
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--sa-fg) 9%, transparent) 1px, transparent 1.4px) 0 0 / 22px
+      22px,
     var(--sa-bg);
 }
 .sa-flow-canvas {
@@ -3767,10 +3744,7 @@ button.sa-row:hover {
   border-radius: var(--sa-radius-sm);
   background: var(--sa-bg-raised);
   color: var(--sa-fg);
-  font:
-    13px/1.5 ui-monospace,
-    Consolas,
-    monospace;
+  font: 13px/1.5 ui-monospace, Consolas, monospace;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -3930,9 +3904,7 @@ button.sa-row:hover {
   font-size: var(--sa-text-base);
   font-weight: 600;
   cursor: pointer;
-  transition:
-    background var(--sa-motion),
-    border-color var(--sa-motion);
+  transition: background var(--sa-motion), border-color var(--sa-motion);
 }
 .sa-panel-trigger:hover,
 .sa-panel-trigger[aria-expanded="true"] {
@@ -4173,10 +4145,7 @@ button.sa-row:hover {
   font-size: var(--sa-text-sm);
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    background var(--sa-motion),
-    color var(--sa-motion),
-    box-shadow var(--sa-motion);
+  transition: background var(--sa-motion), color var(--sa-motion), box-shadow var(--sa-motion);
 }
 .sa-seg-btn:hover {
   color: var(--sa-fg);
@@ -4185,9 +4154,7 @@ button.sa-row:hover {
   background: var(--sa-bg-raised);
   color: var(--sa-fg);
   font-weight: 500;
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 6%),
-    0 0 0 0.5px var(--sa-border);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 0 0 0.5px var(--sa-border);
 }
 .sa-seg-live {
   width: 6px;
@@ -4219,10 +4186,7 @@ button.sa-row:hover {
   min-height: 0;
 }
 .sa-split-workspace[data-split="true"] {
-  grid-template-columns: minmax(0, 1fr) minmax(
-      330px,
-      min(var(--sa-trajectory-width), 39%)
-    );
+  grid-template-columns: minmax(0, 1fr) minmax(330px, min(var(--sa-trajectory-width), 39%));
 }
 @media (max-width: 960px) {
   .sa-split-workspace[data-split="true"] {
@@ -4295,9 +4259,7 @@ button.sa-row:hover {
   color: var(--sa-fg-muted);
   font-size: 11px;
   cursor: pointer;
-  transition:
-    color var(--sa-motion),
-    border-color var(--sa-motion);
+  transition: color var(--sa-motion), border-color var(--sa-motion);
 }
 .sa-traj-replay:hover:not(:disabled) {
   color: var(--sa-fg);
@@ -4432,11 +4394,7 @@ button.sa-row:hover {
   top: 14px;
   bottom: 20px;
   width: 1.5px;
-  background: color-mix(
-    in srgb,
-    var(--lane-color, var(--sa-accent)) 38%,
-    var(--sa-border)
-  );
+  background: color-mix(in srgb, var(--lane-color, var(--sa-accent)) 38%, var(--sa-border));
   pointer-events: none;
 }
 .sa-traj-node {
@@ -4456,11 +4414,7 @@ button.sa-row:hover {
 }
 .sa-traj-node:hover,
 .sa-traj-node[data-focused="true"] {
-  background: color-mix(
-    in srgb,
-    var(--lane-color, var(--sa-accent)) 11%,
-    transparent
-  );
+  background: color-mix(in srgb, var(--lane-color, var(--sa-accent)) 11%, transparent);
 }
 .sa-traj-glyph {
   width: 9px;
@@ -4632,9 +4586,7 @@ button.sa-row:hover {
   border-radius: var(--sa-radius-md);
   border-color: var(--sa-border-strong);
   background: var(--sa-glass-strong);
-  transition:
-    border-color var(--sa-motion),
-    box-shadow var(--sa-motion);
+  transition: border-color var(--sa-motion), box-shadow var(--sa-motion);
 }
 .sa-select {
   height: 30px;
@@ -4710,9 +4662,7 @@ button.sa-row:hover {
   box-shadow: var(--sa-glass-edge);
   text-align: left;
   cursor: pointer;
-  transition:
-    border-color var(--sa-motion),
-    background var(--sa-motion);
+  transition: border-color var(--sa-motion), background var(--sa-motion);
 }
 .sa-master-card:hover {
   border-color: color-mix(in srgb, var(--sa-accent) 45%, var(--sa-border));
@@ -4786,9 +4736,7 @@ button.sa-row:hover {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    border-color var(--sa-motion),
-    background var(--sa-motion);
+  transition: border-color var(--sa-motion), background var(--sa-motion);
 }
 .sa-side-action-btn[data-primary="true"] {
   border-color: color-mix(in srgb, var(--sa-accent) 36%, var(--sa-border));
@@ -4897,9 +4845,7 @@ button.sa-row:hover {
   border-radius: var(--sa-radius-md);
   background: var(--sa-glass);
   cursor: pointer;
-  transition:
-    border-color var(--sa-motion),
-    background var(--sa-motion);
+  transition: border-color var(--sa-motion), background var(--sa-motion);
 }
 /* 盖过 .sa-field input 的整行宽度，不然复选框把名字挤到最右边。 */
 .sa-field .sa-bot-check-row input[type="checkbox"] {
@@ -5073,10 +5019,7 @@ button.sa-row:hover {
   border: 1px solid var(--sa-border);
   background: var(--sa-surface);
   padding: 6px;
-  transition:
-    border-color 140ms ease,
-    box-shadow 140ms ease,
-    background 140ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
 }
 
 .sa-master-hero:hover {
@@ -5122,10 +5065,7 @@ button.sa-row:hover {
   font-size: 11px;
   cursor: pointer;
   opacity: 0;
-  transition:
-    opacity 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease;
+  transition: opacity 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .sa-master-hero:hover .sa-master-edit-btn,
@@ -5137,6 +5077,7 @@ button.sa-row:hover {
   border-color: var(--sa-accent);
   color: var(--sa-accent);
 }
+
 
 .sa-section-head-right {
   display: inline-flex;
@@ -5224,10 +5165,7 @@ button.sa-row:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition:
-    opacity 120ms ease,
-    background 120ms ease,
-    color 120ms ease;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 
 .sa-bot-row-item:hover .sa-row-profile-btn,
@@ -5263,10 +5201,7 @@ button.sa-row:hover {
   backdrop-filter: blur(12px);
   cursor: pointer;
   max-width: 320px;
-  transition:
-    border-color 140ms ease,
-    box-shadow 140ms ease,
-    transform 140ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
 }
 
 .sa-island-pill:hover {
@@ -5303,9 +5238,7 @@ button.sa-row:hover {
 .sa-island-arrow {
   color: var(--sa-ink-3);
   font-size: 12px;
-  transition:
-    transform 140ms ease,
-    color 140ms ease;
+  transition: transform 140ms ease, color 140ms ease;
 }
 
 .sa-island-pill:hover .sa-island-arrow {
@@ -5933,9 +5866,7 @@ button.sa-row:hover {
   font-size: var(--sa-text-xs);
   color: var(--sa-fg-muted);
   cursor: pointer;
-  transition:
-    background var(--sa-motion),
-    color var(--sa-motion);
+  transition: background var(--sa-motion), color var(--sa-motion);
 }
 .sa-version {
   position: relative;
@@ -6666,18 +6597,9 @@ button.sa-row:hover {
   justify-content: center;
   flex-shrink: 0;
   border-radius: var(--sa-radius-sm);
-  background: color-mix(
-    in srgb,
-    var(--sa-avatar-tone, var(--sa-accent)) 18%,
-    var(--sa-bg-raised)
-  );
+  background: color-mix(in srgb, var(--sa-avatar-tone, var(--sa-accent)) 18%, var(--sa-bg-raised));
   color: var(--sa-avatar-tone, var(--sa-accent));
-  border: 1px solid
-    color-mix(
-      in srgb,
-      var(--sa-avatar-tone, var(--sa-accent)) 36%,
-      var(--sa-border)
-    );
+  border: 1px solid color-mix(in srgb, var(--sa-avatar-tone, var(--sa-accent)) 36%, var(--sa-border));
   font-weight: 600;
   line-height: 1;
   user-select: none;
@@ -6788,9 +6710,7 @@ button.sa-row:hover {
   background: var(--sa-bg-raised);
   color: var(--sa-fg);
   cursor: pointer;
-  transition:
-    border-color var(--sa-motion),
-    background var(--sa-motion);
+  transition: border-color var(--sa-motion), background var(--sa-motion);
 }
 .sa-theme-card:hover {
   border-color: var(--sa-border-strong);
@@ -7092,11 +7012,7 @@ button.sa-row:hover {
   min-width: 0;
   border: 1px solid var(--sa-border);
   border-radius: 999px;
-  background: color-mix(
-    in srgb,
-    var(--sa-surface, var(--sa-bg)) 92%,
-    transparent
-  );
+  background: color-mix(in srgb, var(--sa-surface, var(--sa-bg)) 92%, transparent);
   box-shadow: 0 1px 6px rgb(0 0 0 / 0.06);
 }
 .sa-island .sa-island-pill {

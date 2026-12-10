@@ -35,12 +35,7 @@ export interface ChatState {
 
 export const emptyChat: ChatState = { rooms: {}, pending: [] };
 
-const emptyRoom: RoomChat = {
-  messages: [],
-  hasMore: false,
-  loaded: false,
-  queue: [],
-};
+const emptyRoom: RoomChat = { messages: [], hasMore: false, loaded: false, queue: [] };
 const MAX_PENDING = 2000;
 
 /** 开始关注一个房间：之后它的消息事件会被记下来。 */
@@ -75,50 +70,29 @@ export function removeMessage(state: ChatState, gone: MessageRef): ChatState {
   const room = state.rooms[gone.room_id];
   if (!room || !room.messages.some((m) => m.id === gone.id)) return state;
   const messages = room.messages.filter((m) => m.id !== gone.id);
-  return {
-    ...state,
-    rooms: { ...state.rooms, [gone.room_id]: { ...room, messages } },
-  };
+  return { ...state, rooms: { ...state.rooms, [gone.room_id]: { ...room, messages } } };
 }
 
 /** 房间里谁在说话、谁在排队变了。 */
-export function setActivity(
-  state: ChatState,
-  activity: RoomActivity,
-): ChatState {
+export function setActivity(state: ChatState, activity: RoomActivity): ChatState {
   const room = state.rooms[activity.room_id];
   if (!room) return state;
-  return {
-    ...state,
-    rooms: { ...state.rooms, [activity.room_id]: { ...room, activity } },
-  };
+  return { ...state, rooms: { ...state.rooms, [activity.room_id]: { ...room, activity } } };
 }
 
 /** 房间的待发队列变了。总是整个替换：接口和事件流给的都是完整的队列。 */
 export function setQueue(state: ChatState, queue: RoomQueue): ChatState {
   const room = state.rooms[queue.room_id];
   if (!room) return state;
-  return {
-    ...state,
-    rooms: { ...state.rooms, [queue.room_id]: { ...room, queue: queue.items } },
-  };
+  return { ...state, rooms: { ...state.rooms, [queue.room_id]: { ...room, queue: queue.items } } };
 }
 
 /** 收到一条「记住这条规矩」的建议，挂在说那句话的消息下面。 */
-export function addSuggestion(
-  state: ChatState,
-  suggestion: ExperienceSuggestion,
-): ChatState {
+export function addSuggestion(state: ChatState, suggestion: ExperienceSuggestion): ChatState {
   const room = state.rooms[suggestion.room_id];
   if (!room) return state;
-  const suggestions = {
-    ...room.suggestions,
-    [suggestion.message_id]: suggestion,
-  };
-  return {
-    ...state,
-    rooms: { ...state.rooms, [suggestion.room_id]: { ...room, suggestions } },
-  };
+  const suggestions = { ...room.suggestions, [suggestion.message_id]: suggestion };
+  return { ...state, rooms: { ...state.rooms, [suggestion.room_id]: { ...room, suggestions } } };
 }
 
 /** 拉到的一页消息并进来。`older` 表示这是往前翻的一页，否则是最新的一页。 */
@@ -135,8 +109,7 @@ export function mergePage(
   const newest = page.messages.at(-1)?.seq ?? 0;
   for (const mine of room.messages) {
     const theirs = byId.get(mine.id);
-    if (theirs ? mine.rev > theirs.rev : older || mine.seq > newest)
-      byId.set(mine.id, mine);
+    if (theirs ? mine.rev > theirs.rev : older || mine.seq > newest) byId.set(mine.id, mine);
   }
   const messages = [...byId.values()].sort((a, b) => a.seq - b.seq);
   const next: RoomChat = older
@@ -165,27 +138,17 @@ function drainPending(state: ChatState): ChatState {
       const message = room?.messages.find((m) => m.id === delta.message_id);
       if (!room) continue;
       // 消息已经写完，或者这个片段已经包含在手上的版本里：丢掉。
-      if (
-        message &&
-        (message.state !== "streaming" || delta.rev <= message.rev)
-      )
-        continue;
+      if (message && (message.state !== "streaming" || delta.rev <= message.rev)) continue;
       if (!message || delta.rev !== message.rev + 1) {
         rest.push(delta);
         continue;
       }
-      const updated = {
-        ...message,
-        content: message.content + delta.text,
-        rev: delta.rev,
-      };
+      const updated = { ...message, content: message.content + delta.text, rev: delta.rev };
       rooms = {
         ...rooms,
         [delta.room_id]: {
           ...room,
-          messages: room.messages.map((m) =>
-            m.id === updated.id ? updated : m,
-          ),
+          messages: room.messages.map((m) => (m.id === updated.id ? updated : m)),
         },
       };
       progressed = true;

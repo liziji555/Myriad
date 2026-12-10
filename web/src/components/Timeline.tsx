@@ -60,10 +60,7 @@ interface Props {
   /** 按消息 ID 索引的轮次级文件检查点（用于消息下方挂载回滚按钮）。 */
   checkpoints?: ReadonlyMap<string, CheckpointInfo>;
   /** 回滚指定轮次检查点改动。 */
-  onRewindCheckpoint?(
-    checkpointId: string,
-    force: boolean,
-  ): Promise<RewindReport>;
+  onRewindCheckpoint?(checkpointId: string, force: boolean): Promise<RewindReport>;
   /** 空房间里点了一句示例：把它填进输入框，由人自己决定发不发。 */
   onExample(text: string): void;
   /** 切到协作视图时主线藏起来；藏着的时候滚不动，回来时补滚一次。 */
@@ -636,13 +633,9 @@ function TaskMessage({
 /** 「💡 记住这条规矩」那一行：点了「记住」才存，存了马上生效，也能撤销。 */
 function RuleSuggestion({ suggestion }: { suggestion: ExperienceSuggestion }) {
   const [bar, setBar] = useState(offered);
-  const act = (action: RuleAction) =>
-    setBar((current) => ruleBar(current, action));
+  const act = (action: RuleAction) => setBar((current) => ruleBar(current, action));
   const failed = (error: unknown) =>
-    act({
-      type: "failed",
-      error: error instanceof Error ? error.message : String(error),
-    });
+    act({ type: "failed", error: error instanceof Error ? error.message : String(error) });
   const save = () => {
     if (bar.phase !== "offered") return;
     act({ type: "save" });
@@ -661,39 +654,29 @@ function RuleSuggestion({ suggestion }: { suggestion: ExperienceSuggestion }) {
   };
   if (bar.phase === "ignored") return null;
   const error = "error" in bar ? bar.error : undefined;
+  const busy = bar.phase === "saving" || bar.phase === "undoing";
   return (
     <p className="sa-msg-note sa-rule-suggestion" role="status">
       {bar.phase === "saved" || bar.phase === "undoing" ? (
         <>
           <span>✓ 已记住</span>
-          <button
-            type="button"
-            className="sa-link"
-            onClick={undo}
-            disabled={bar.phase === "undoing"}
-          >
+          <button type="button" className="sa-link" onClick={undo} disabled={busy}>
             撤销
           </button>
         </>
       ) : (
         <>
           <span>
-            💡 记住这条规矩：「{suggestion.body}」
-            {suggestion.scope ? "" : "（所有项目）"}
+            💡 记住这条规矩：「{suggestion.body}」{suggestion.scope ? "" : "（所有项目）"}
           </span>
-          <button
-            type="button"
-            className="sa-link"
-            onClick={save}
-            disabled={bar.phase === "saving"}
-          >
+          <button type="button" className="sa-link" onClick={save} disabled={busy}>
             记住
           </button>
           <button
             type="button"
             className="sa-link"
             onClick={() => act({ type: "ignore" })}
-            disabled={bar.phase === "saving"}
+            disabled={busy}
           >
             忽略
           </button>
@@ -720,10 +703,7 @@ function MessageItem({
   bots: readonly Bot[];
   onDecide: Decide;
   checkpoint?: CheckpointInfo;
-  onRewindCheckpoint?(
-    checkpointId: string,
-    force: boolean,
-  ): Promise<RewindReport>;
+  onRewindCheckpoint?(checkpointId: string, force: boolean): Promise<RewindReport>;
   work?: Work;
   chain?: ChainPart;
   /** 这句话是在 Bot 回复的中途插进去的。 */
@@ -927,10 +907,7 @@ function CheckpointBar({
   const fileListTitle = checkpoint.files.join("\n");
 
   return (
-    <div
-      className="sa-checkpoint-bar"
-      data-open={confirming || Boolean(conflict)}
-    >
+    <div className="sa-checkpoint-bar" data-open={confirming || Boolean(conflict)}>
       <div className="sa-checkpoint-row">
         <span className="sa-checkpoint-meta" title={fileListTitle}>
           <Icon name="undo" size={13} />
@@ -959,8 +936,7 @@ function CheckpointBar({
       {confirming && !summary && (
         <div className="sa-checkpoint-confirm">
           <p className="sa-checkpoint-desc">
-            将以下 {checkpoint.files.length}{" "}
-            个文件恢复到本轮对话修改之前的状态（本轮新建的文件会被删除）：
+            将以下 {checkpoint.files.length} 个文件恢复到本轮对话修改之前的状态（本轮新建的文件会被删除）：
           </p>
           <ul className="sa-checkpoint-files">
             {checkpoint.files.map((file) => (
