@@ -42,9 +42,14 @@ pub fn run(data_dir: &DataDir, command: VersionCommand) -> Result<ExitCode> {
         VersionCommand::List => {
             for v in engine.list_versions()? {
                 let mark = if v.active { "*" } else { " " };
+                let state = if v.state == sa_engine::VERSION_STATE_ACTIVE {
+                    String::new()
+                } else {
+                    format!("[{}] ", v.state)
+                };
                 writeln!(
                     out,
-                    "{mark} {:<5} {}  {:<8} {}",
+                    "{mark} {:<5} {}  {:<8} {state}{}",
                     v.id,
                     when(v.created_at),
                     v.created_by,

@@ -9,6 +9,7 @@ mod migrate;
 pub mod antigens;
 pub mod audit;
 pub mod bots;
+pub mod candidates;
 pub mod desks;
 pub mod effects;
 pub mod events;

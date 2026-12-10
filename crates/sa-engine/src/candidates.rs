@@ -1,0 +1,748 @@
+//! 进化候选（框架 03 第 4.1 节第 3 步，P7-1）：进化 Bot 读父版本的工作副本，
+//! 只改一处，写清改了什么、为什么，提交成一个状态为「候选」的配置版本。
+//! 候选不会成为 `HEAD`，现在的配置一点不动；后面的四道门和分级上线再决定它的去留。
+
+use crate::audit::{audit_in_tx, Audit};
+use crate::reflexes::{build, check_links, has_cycle, references, request_of};
+use crate::team::{check_harness, check_role};
+use crate::versions::{hash_of, load_tree, write_tree, Tree};
+use crate::{now_ms, to_json, Engine, EngineError, Result};
+use sa_protocol::{ConfigVersion, Harness, ModelTier, Reflex, ReflexId};
+use sa_store::candidates::{self, Candidate};
+use sa_store::{rooms, versions, Transaction};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+
+/// 职务写成这个的 Bot 在任务里多两个工具：读工作副本、提交候选。
+pub const EVOLUTION_ROLE: &str = "进化";
+
+/// 候选版本和候选的状态名。
+pub const CANDIDATE_STATE: &str = "候选";
+/// 淘汰的候选。
+pub const CANDIDATE_REJECTED: &str = "淘汰";
+
+/// 进化 Bot 现在能改的项：切换版本时真会生效的三项。
+pub const CANDIDATE_ITEMS: [&str; 3] = ["prompts", "team", "strategies"];
+
+/// 改法（框架 03 第 4.2 节）和各自能改的项。改技能、工具、参数、插件的几种，要等那些项收进版本后才能用；
+/// 「重组」要两个父版本，「核心源码」走 GitHub。
+pub const CANDIDATE_METHODS: [(&str, &[&str]); 6] = [
+    ("文本梯度", &["prompts", "strategies"]),
+    ("拜师", &["prompts"]),
+    ("失败变抗体", &["strategies"]),
+    ("策略基因", &["strategies"]),
+    ("路由调整", &["team"]),
+    ("协作方式", &["team"]),
+];
+
+/// 父版本的工作副本：进化 Bot 照着它改一处。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkingCopy {
+    pub parent: String,
+    /// 能改的三项，项 → 条目 → 内容。
+    pub items: BTreeMap<String, Tree>,
+}
+
+/// 提交的一处改动。
+#[derive(Debug, Clone, Default)]
+pub struct NewCandidate {
+    /// 父版本；为空时用当前正式版本。
+    pub parent: Option<String>,
+    pub method: String,
+    pub item: String,
+    /// 条目：Bot ID 或规则 ID。
+    pub entry: String,
+    /// 改成什么；`None` 表示去掉这个条目。
+    pub value: Option<Value>,
+    /// 变更说明：改了什么、为什么。
+    pub note: String,
+    /// 谁提交的：Bot 的名字，人用 `you`。
+    pub by: String,
+}
+
+fn invalid(message: impl Into<String>) -> EngineError {
+    EngineError::Invalid(message.into())
+}
+
+/// 找到父版本：给了就用它，没给用 `HEAD`。
+fn parent_of(tx: &sa_store::Connection, parent: Option<&str>) -> Result<ConfigVersion> {
+    let id = match parent.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(id) => id.to_string(),
+        None => versions::head(tx)?.ok_or_else(|| invalid("还没有配置版本，没有可以改的父版本"))?,
+    };
+    versions::get(tx, &id)?.ok_or_else(|| EngineError::NotFound(format!("没有版本 {id}")))
+}
+
+fn text(value: &Value, field: &str) -> Option<String> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 检查改动、整理成和快照一样的形状。返回 `None` 表示去掉。
+fn normalize(
+    item: &str,
+    entry: &str,
+    value: Option<&Value>,
+    old: Option<&Value>,
+    team: &Tree,
+) -> Result<Option<Value>> {
+    let Some(value) = value else {
+        return match item {
+            "prompts" => Err(invalid("人设不能单独去掉；要去掉 Bot，改 team")),
+            _ if old.is_none() => Err(invalid(format!("父版本的 {item} 里没有 {entry}，没法去掉"))),
+            "team" if old.and_then(|o| o["is_master"].as_bool()) == Some(true) => {
+                Err(invalid("主 Bot 不能去掉"))
+            }
+            _ => Ok(None),
+        };
+    };
+    if !value.is_object() {
+        return Err(invalid("改成的内容要是一个 JSON 对象"));
+    }
+    match item {
+        "prompts" => {
+            let bot = team
+                .get(entry)
+                .ok_or_else(|| invalid(format!("父版本里没有 Bot {entry}，没法改它的人设")))?;
+            let persona = value
+                .get("persona")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("人设要写在 persona 里"))?;
+            Ok(Some(json!({ "name": bot["name"], "persona": persona })))
+        }
+        "team" => {
+            let name = text(value, "name").ok_or_else(|| invalid("Bot 要有名字 name"))?;
+            let clash = team.iter().any(|(key, bot)| {
+                key != entry
+                    && bot["name"]
+                        .as_str()
+                        .is_some_and(|other| other.to_lowercase() == name.to_lowercase())
+            });
+            if clash {
+                return Err(invalid(format!("已经有 Bot 叫「{name}」了")));
+            }
+            let tier: ModelTier = serde_json::from_value(value["tier"].clone())
+                .map_err(|_| invalid("tier 读不出来"))?;
+            let harness: Harness = match value.get("harness") {
+                Some(h) => {
+                    serde_json::from_value(h.clone()).map_err(|_| invalid("harness 读不出来"))?
+                }
+                None => Harness::default(),
+            };
+            let is_master = value["is_master"].as_bool().unwrap_or(false);
+            let was_master = old.and_then(|o| o["is_master"].as_bool()).unwrap_or(false);
+            if is_master != was_master {
+                return Err(invalid("不能改谁是主 Bot"));
+            }
+            if is_master && harness != Harness::Builtin {
+                return Err(invalid(
+                    "主 Bot 需要使用内置引擎（builtin），才能调用创建和管理团队工具",
+                ));
+            }
+            let role = check_role(value["role"].as_str().unwrap_or_default())?;
+            let command = check_harness(
+                harness,
+                value["harness_command"].as_str().unwrap_or_default(),
+            )?;
+            Ok(Some(json!({
+                "name": name,
+                "tier": tier,
+                "role": role,
+                "harness": harness,
+                "harness_command": command,
+                "is_master": is_master,
+            })))
+        }
+        "strategies" => {
+            let parsed = rule_of(value)?;
+            let mut reflex = build(parsed.id.clone(), request_of(&parsed), 0, 0)?;
+            reflex.mode = parsed.mode;
+            if reflex.id.as_str() != entry {
+                return Err(invalid(format!(
+                    "规则的 id 是 {}，和要改的条目 {entry} 对不上",
+                    reflex.id
+                )));
+            }
+            let mut stored = to_json(&reflex);
+            if let Some(fields) = stored.as_object_mut() {
+                for volatile in ["enabled", "created_at", "updated_at"] {
+                    fields.remove(volatile);
+                }
+            }
+            Ok(Some(stored))
+        }
+        _ => Err(invalid(format!(
+            "现在只能改 {}",
+            CANDIDATE_ITEMS.join("、")
+        ))),
+    }
+}
+
+fn rule_of(value: &Value) -> Result<Reflex> {
+    let mut full = value.clone();
+    let fields = full
+        .as_object_mut()
+        .ok_or_else(|| invalid("规则要写成一个 JSON 对象"))?;
+    fields.insert("enabled".into(), json!(true));
+    fields.insert("created_at".into(), json!(0));
+    fields.insert("updated_at".into(), json!(0));
+    serde_json::from_value(full).map_err(|e| invalid(format!("规则读不出来：{e}")))
+}
+
+/// 改完后的整套规则还要连得上：引用的 Bot、房间和规则都在，去掉的规则没人引用。
+fn check_rules(
+    tx: &Transaction<'_>,
+    rules: &Tree,
+    team: &Tree,
+    entry: &str,
+    old: Option<&Value>,
+) -> Result<()> {
+    let mut all = HashMap::new();
+    for value in rules.values() {
+        let rule = rule_of(value)?;
+        all.insert(rule.id.clone(), rule);
+    }
+    let id = ReflexId::from(entry.to_string());
+    let Some(rule) = all.remove(&id) else {
+        if let Some(user) = all.values().find(|r| references(r, &id)) {
+            return Err(invalid(format!(
+                "规则 {entry} 还被「{}」引用，不能单独去掉",
+                user.name
+            )));
+        }
+        return Ok(());
+    };
+    if let Some(bot) = &rule.bot_id {
+        if !team.contains_key(bot.as_str()) {
+            return Err(invalid(format!("父版本的编制里没有 Bot {bot}")));
+        }
+    }
+    if let Some(room) = &rule.room_id {
+        if rooms::get(tx, room)?.is_none() {
+            return Err(invalid(format!("没有房间 {room}")));
+        }
+    }
+    // 停用的规则不进版本快照，父版本里这条规则原来就引用着的可以留着，新加的引用必须在快照里。
+    let inherited: Vec<ReflexId> = match old {
+        Some(old) => {
+            let old = rule_of(old)?;
+            old.inputs.into_iter().chain(old.inhibitors).collect()
+        }
+        None => Vec::new(),
+    };
+    let mut linked = rule.clone();
+    let kept = |x: &ReflexId| all.contains_key(x) || !inherited.contains(x);
+    linked.inputs.retain(kept);
+    linked.inhibitors.retain(kept);
+    // 停用的规则以后可能重新开启，成不成环要连它们一起算。
+    let mut graph = all.clone();
+    for stored in sa_store::reflexes::list(tx)? {
+        graph.entry(stored.id.clone()).or_insert(stored);
+    }
+    graph.insert(rule.id.clone(), rule.clone());
+    if has_cycle(&graph, &rule.id) {
+        return Err(invalid("规则之间不能互相引用成环（算上已停用的规则）"));
+    }
+    check_links(all, &linked)
+}
+
+fn submit_in_tx(tx: &Transaction<'_>, new: &NewCandidate) -> Result<Candidate> {
+    let method = new.method.trim();
+    let Some((_, items)) = CANDIDATE_METHODS.iter().find(|(m, _)| *m == method) else {
+        let names: Vec<&str> = CANDIDATE_METHODS.iter().map(|(m, _)| *m).collect();
+        return Err(invalid(format!(
+            "没有「{method}」这种改法，可选：{}",
+            names.join("、")
+        )));
+    };
+    let item = new.item.trim();
+    if !items.contains(&item) {
+        return Err(invalid(format!("「{method}」只能改 {}", items.join("、"))));
+    }
+    let entry = new.entry.trim();
+    if entry.is_empty() {
+        return Err(invalid("要写明改哪个条目"));
+    }
+    let note = new.note.trim();
+    if note.is_empty() {
+        return Err(invalid("要写变更说明：改了什么、为什么"));
+    }
+    let by = match new.by.trim() {
+        "" => "you",
+        by => by,
+    };
+
+    let parent = parent_of(tx, new.parent.as_deref())?;
+    let team = load_tree(tx, parent.items.get("team"))?;
+    let mut tree = load_tree(tx, parent.items.get(item))?;
+    let old = tree.get(entry).cloned();
+    let changed = normalize(item, entry, new.value.as_ref(), old.as_ref(), &team)?;
+    if changed == old {
+        return Err(invalid(format!(
+            "{item} 的 {entry} 和父版本 {} 一样，没有改动",
+            parent.id
+        )));
+    }
+    match &changed {
+        Some(value) => tree.insert(entry.to_string(), value.clone()),
+        None => tree.remove(entry),
+    };
+    if item == "strategies" {
+        check_rules(tx, &tree, &team, entry, old.as_ref())?;
+    }
+    let mut hashes = parent.items.clone();
+    hashes.insert(item.to_string(), write_tree(tx, &tree)?);
+    let pending = versions::list(tx)?
+        .into_iter()
+        .find(|v| v.state == CANDIDATE_STATE && v.items == hashes);
+    if let Some(same) = pending {
+        return Err(invalid(format!("候选 {} 已经是这样改的", same.id)));
+    }
+
+    let now = now_ms();
+    let seq = versions::next_number(tx)?;
+    let parents = vec![parent.id.clone()];
+    let version = ConfigVersion {
+        id: format!("v{seq}"),
+        hash: hash_of(&json!({ "parents": parents, "items": hashes }).to_string()),
+        parents,
+        core: env!("CARGO_PKG_VERSION").into(),
+        created_by: by.into(),
+        change: note.into(),
+        method: method.into(),
+        state: CANDIDATE_STATE.into(),
+        items: hashes,
+        created_at: now,
+        active: false,
+    };
+    versions::insert(tx, seq, &version)?;
+    let candidate = Candidate {
+        id: format!("c{seq}"),
+        version_id: version.id.clone(),
+        parent_version: parent.id.clone(),
+        method: method.into(),
+        item: item.into(),
+        entry: entry.into(),
+        note: note.into(),
+        state: CANDIDATE_STATE.into(),
+        reason: String::new(),
+        created_by: by.into(),
+        created_at: now,
+        updated_at: now,
+    };
+    candidates::insert(tx, &candidate)?;
+    let summary = format!(
+        "提交候选 {}（{}，从 {} 改 {item} 的 {entry}）",
+        candidate.id, method, parent.id
+    );
+    let audit = if by == "you" {
+        Audit::user("evolve.candidate_submitted", summary)
+    } else {
+        Audit::bot(by, "evolve.candidate_submitted", summary)
+    };
+    audit_in_tx(tx, audit.detail(note))?;
+    Ok(candidate)
+}
+
+impl Engine {
+    /// 父版本（为空时是当前正式版本）的工作副本。
+    pub fn working_copy(&self, parent: Option<&str>) -> Result<WorkingCopy> {
+        self.store.read(|c| {
+            Ok(parent_of(c, parent).and_then(|version| {
+                let mut items = BTreeMap::new();
+                for item in CANDIDATE_ITEMS {
+                    items.insert(item.to_string(), load_tree(c, version.items.get(item))?);
+                }
+                Ok(WorkingCopy {
+                    parent: version.id,
+                    items,
+                })
+            }))
+        })?
+    }
+
+    /// 在父版本上只改一处，记成一个候选版本；现在的配置和 `HEAD` 都不动。
+    pub fn submit_candidate(&self, new: &NewCandidate) -> Result<Candidate> {
+        self.store.write(|tx| {
+            // 校验没过要整个撤回（可能已经写了 blob）：`write` 只在存储错误时回滚，这里用保存点自己撤。
+            tx.execute_batch("SAVEPOINT submit_candidate")?;
+            let out = submit_in_tx(tx, new);
+            if out.is_ok() {
+                tx.execute_batch("RELEASE submit_candidate")?;
+            } else {
+                tx.execute_batch("ROLLBACK TO submit_candidate; RELEASE submit_candidate")?;
+            }
+            Ok(out)
+        })?
+    }
+
+    /// 全部候选，新的在前。
+    pub fn list_candidates(&self) -> Result<Vec<Candidate>> {
+        Ok(self.store.read(candidates::list)?)
+    }
+
+    pub fn get_candidate(&self, id: &str) -> Result<Candidate> {
+        let id = id.trim();
+        self.store
+            .read(|c| candidates::get(c, id))?
+            .ok_or_else(|| EngineError::NotFound(format!("没有候选 {id}")))
+    }
+
+    /// 人淘汰一个还在「候选」的候选，候选版本跟着标成淘汰；理由留着当以后的经验。
+    pub fn reject_candidate(&self, id: &str, reason: &str) -> Result<Candidate> {
+        let id = id.trim().to_string();
+        let reason = reason.trim().to_string();
+        self.store.write(|tx| {
+            let Some(mut candidate) = candidates::get(tx, &id)? else {
+                return Ok(Err(EngineError::NotFound(format!("没有候选 {id}"))));
+            };
+            if candidate.state != CANDIDATE_STATE {
+                return Ok(Err(invalid(format!(
+                    "候选 {id} 已经是「{}」了",
+                    candidate.state
+                ))));
+            }
+            if versions::head(tx)?.as_deref() == Some(candidate.version_id.as_str()) {
+                return Ok(Err(invalid(format!(
+                    "候选 {id} 的版本 {} 正在用，先切回别的版本再淘汰",
+                    candidate.version_id
+                ))));
+            }
+            let now = now_ms();
+            candidates::set_state(tx, &id, CANDIDATE_REJECTED, &reason, now)?;
+            versions::set_state(tx, &candidate.version_id, CANDIDATE_REJECTED)?;
+            audit_in_tx(
+                tx,
+                Audit::user("evolve.candidate_rejected", format!("淘汰了候选 {id}"))
+                    .detail(&reason),
+            )?;
+            candidate.state = CANDIDATE_REJECTED.into();
+            candidate.reason = reason.clone();
+            candidate.updated_at = now;
+            Ok(Ok(candidate))
+        })?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sa_store::Store;
+
+    fn engine() -> Engine {
+        let engine = Engine::new(Store::open_in_memory().unwrap()).unwrap();
+        engine.ensure_defaults().unwrap();
+        engine
+    }
+
+    fn persona_change(engine: &Engine, persona: &str) -> NewCandidate {
+        let master = engine.list_bots().unwrap().remove(0);
+        NewCandidate {
+            method: "文本梯度".into(),
+            item: "prompts".into(),
+            entry: master.id.to_string(),
+            value: Some(json!({ "persona": persona })),
+            note: "失败轨迹里它总忘了先跑测试，人设里加一句".into(),
+            by: "Evolver".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_candidate_changes_one_entry_without_touching_head() {
+        let engine = engine();
+        let head = engine.head_version().unwrap().unwrap();
+        let copy = engine.working_copy(None).unwrap();
+        assert_eq!(copy.parent, head);
+        assert!(!copy.items["team"].is_empty());
+
+        let candidate = engine
+            .submit_candidate(&persona_change(&engine, "改完先跑测试。"))
+            .unwrap();
+        assert_eq!(candidate.parent_version, head);
+        assert_eq!(candidate.state, CANDIDATE_STATE);
+        assert_eq!(engine.head_version().unwrap().unwrap(), head);
+        let master = engine.list_bots().unwrap().remove(0);
+        assert_ne!(master.persona, "改完先跑测试。");
+
+        let version = engine.get_version(&candidate.version_id).unwrap();
+        assert_eq!(version.state, CANDIDATE_STATE);
+        assert_eq!(version.method, "文本梯度");
+        assert_eq!(version.parents, vec![head.clone()]);
+        assert!(!version.active);
+        let diff = engine.diff_versions(&head, &version.id).unwrap();
+        assert_eq!(diff.items.len(), 1);
+        assert_eq!(diff.items[0].item, "prompts");
+        assert_eq!(diff.items[0].entries.len(), 1);
+        assert_eq!(engine.list_candidates().unwrap(), vec![candidate]);
+    }
+
+    #[test]
+    fn activating_a_candidate_applies_its_change() {
+        let engine = engine();
+        let candidate = engine
+            .submit_candidate(&persona_change(&engine, "改完先跑测试。"))
+            .unwrap();
+        engine.activate_version(&candidate.version_id).unwrap();
+        let master = engine.list_bots().unwrap().remove(0);
+        assert_eq!(master.persona, "改完先跑测试。");
+    }
+
+    #[test]
+    fn bad_changes_are_refused_and_leave_nothing_behind() {
+        let engine = engine();
+        let master = engine.list_bots().unwrap().remove(0);
+        let versions = engine.list_versions().unwrap().len();
+        let base = persona_change(&engine, "改完先跑测试。");
+        let cases = [
+            NewCandidate {
+                note: "  ".into(),
+                ..base.clone()
+            },
+            NewCandidate {
+                method: "核心源码".into(),
+                ..base.clone()
+            },
+            NewCandidate {
+                method: "路由调整".into(),
+                ..base.clone()
+            },
+            NewCandidate {
+                item: "skills".into(),
+                ..base.clone()
+            },
+            NewCandidate {
+                value: None,
+                ..base.clone()
+            },
+            NewCandidate {
+                value: Some(json!({ "persona": master.persona })),
+                ..base.clone()
+            },
+            NewCandidate {
+                entry: "b_missing".into(),
+                ..base.clone()
+            },
+            NewCandidate {
+                method: "协作方式".into(),
+                item: "team".into(),
+                value: None,
+                ..base.clone()
+            },
+            NewCandidate {
+                parent: Some("v999".into()),
+                ..base.clone()
+            },
+        ];
+        for case in cases {
+            assert!(engine.submit_candidate(&case).is_err(), "{case:?}");
+        }
+        assert_eq!(engine.list_versions().unwrap().len(), versions);
+        assert!(engine.list_candidates().unwrap().is_empty());
+
+        engine.submit_candidate(&base).unwrap();
+        assert!(
+            engine.submit_candidate(&base).is_err(),
+            "一样的候选只留一个"
+        );
+    }
+
+    #[test]
+    fn a_team_change_keeps_names_unique_and_the_master_fixed() {
+        let engine = engine();
+        let master = engine.list_bots().unwrap().remove(0);
+        let other = engine.create_bot("Coder", ModelTier::Cheap, "").unwrap();
+        engine.record_version("you", "加了 Coder").unwrap();
+        let copy = engine.working_copy(None).unwrap();
+        let mut profile = copy.items["team"][other.id.as_str()].clone();
+        let change = |profile: &Value| NewCandidate {
+            method: "路由调整".into(),
+            item: "team".into(),
+            entry: other.id.to_string(),
+            value: Some(profile.clone()),
+            note: "画像显示它在小模型上成功率太低".into(),
+            ..Default::default()
+        };
+        profile["name"] = json!(master.name.to_uppercase());
+        assert!(engine.submit_candidate(&change(&profile)).is_err());
+        profile["name"] = json!(other.name);
+        profile["is_master"] = json!(true);
+        assert!(engine.submit_candidate(&change(&profile)).is_err());
+        profile["is_master"] = json!(false);
+        profile["harness"] = json!("command");
+        assert!(
+            engine.submit_candidate(&change(&profile)).is_err(),
+            "自定义命令要写程序"
+        );
+        profile["harness"] = json!("builtin");
+        profile["tier"] = json!("strong");
+        let candidate = engine.submit_candidate(&change(&profile)).unwrap();
+        assert_eq!(candidate.created_by, "you");
+        let after = engine.version_item(&candidate.version_id, "team").unwrap();
+        assert_eq!(after[other.id.as_str()]["tier"], json!("strong"));
+    }
+
+    #[test]
+    fn the_master_bot_stays_on_the_builtin_engine() {
+        let engine = engine();
+        let master = engine.list_bots().unwrap().remove(0);
+        let copy = engine.working_copy(None).unwrap();
+        let mut profile = copy.items["team"][master.id.as_str()].clone();
+        profile["harness"] = json!("claude_code");
+        let err = engine
+            .submit_candidate(&NewCandidate {
+                method: "路由调整".into(),
+                item: "team".into(),
+                entry: master.id.to_string(),
+                value: Some(profile),
+                note: "换成外部 Agent 试试".into(),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("内置引擎"), "{err}");
+    }
+
+    fn sensor(id: &str, pattern: &str) -> Value {
+        json!({
+            "id": id, "name": "测试失败", "kind": "sensor", "bot_id": null, "room_id": null,
+            "event": "tool_result", "tool": null, "pattern": pattern, "judge": null,
+            "op": "or", "inputs": [], "inhibitors": [], "message": "测试挂了",
+            "lifespan": "permanent", "mode": "enforce"
+        })
+    }
+
+    fn rule_change(id: &str, value: Option<Value>) -> NewCandidate {
+        NewCandidate {
+            method: "失败变抗体".into(),
+            item: "strategies".into(),
+            entry: id.into(),
+            value,
+            note: "两次都是测试挂了才发现".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_rule_is_checked_like_a_saved_one() {
+        let engine = engine();
+        assert!(engine
+            .submit_candidate(&rule_change("r_new", Some(sensor("r_new", "(unclosed"))))
+            .is_err());
+        let candidate = engine
+            .submit_candidate(&rule_change("r_new", Some(sensor("r_new", "FAILED"))))
+            .unwrap();
+        let rules = engine
+            .version_item(&candidate.version_id, "strategies")
+            .unwrap();
+        assert_eq!(rules["r_new"]["pattern"], json!("FAILED"));
+    }
+
+    #[test]
+    fn a_rule_others_depend_on_cannot_be_removed_alone() {
+        let engine = engine();
+        let mut guard = sensor("r_guard", "");
+        guard["kind"] = json!("guard");
+        guard["event"] = json!(null);
+        guard["pattern"] = json!(null);
+        guard["tool"] = json!("shell");
+        guard["inputs"] = json!(["r_missing"]);
+        assert!(engine
+            .submit_candidate(&rule_change("r_guard", Some(guard.clone())))
+            .is_err());
+        let base = engine
+            .submit_candidate(&rule_change("r_sense", Some(sensor("r_sense", "FAILED"))))
+            .unwrap();
+        engine.activate_version(&base.version_id).unwrap();
+        guard["inputs"] = json!(["r_sense"]);
+        let with_guard = engine
+            .submit_candidate(&rule_change("r_guard", Some(guard)))
+            .unwrap();
+        engine.activate_version(&with_guard.version_id).unwrap();
+        let err = engine
+            .submit_candidate(&rule_change("r_sense", None))
+            .unwrap_err();
+        assert!(err.to_string().contains("引用"), "{err}");
+    }
+
+    #[test]
+    fn a_rule_may_keep_a_disabled_input() {
+        let engine = engine();
+        let base = engine
+            .submit_candidate(&rule_change("r_sense", Some(sensor("r_sense", "FAILED"))))
+            .unwrap();
+        engine.activate_version(&base.version_id).unwrap();
+        let mut logic = sensor("r_logic", "");
+        logic["kind"] = json!("logic");
+        logic["event"] = json!(null);
+        logic["pattern"] = json!(null);
+        logic["inputs"] = json!(["r_sense"]);
+        let with_logic = engine
+            .submit_candidate(&rule_change("r_logic", Some(logic.clone())))
+            .unwrap();
+        engine.activate_version(&with_logic.version_id).unwrap();
+        let sense = engine
+            .get_reflex(&ReflexId::from("r_sense".to_string()))
+            .unwrap()
+            .unwrap();
+        let mut off = crate::reflexes::request_of(&sense);
+        off.enabled = Some(false);
+        engine.update_reflex(&sense.id, off).unwrap();
+        logic["message"] = json!("测试又挂了");
+        engine
+            .submit_candidate(&rule_change("r_logic", Some(logic)))
+            .unwrap();
+        let mut other = sensor("r_other", "");
+        other["kind"] = json!("logic");
+        other["event"] = json!(null);
+        other["pattern"] = json!(null);
+        other["inputs"] = json!(["r_sense"]);
+        assert!(engine
+            .submit_candidate(&rule_change("r_other", Some(other)))
+            .is_err());
+        let mut sense = sensor("r_sense", "FAILED");
+        sense["kind"] = json!("logic");
+        sense["event"] = json!(null);
+        sense["pattern"] = json!(null);
+        sense["inputs"] = json!(["r_logic"]);
+        let err = engine
+            .submit_candidate(&rule_change("r_sense", Some(sense)))
+            .unwrap_err();
+        assert!(err.to_string().contains("成环"), "{err}");
+    }
+
+    #[test]
+    fn rejecting_marks_the_candidate_and_its_version() {
+        let engine = engine();
+        let candidate = engine
+            .submit_candidate(&persona_change(&engine, "改完先跑测试。"))
+            .unwrap();
+        let rejected = engine
+            .reject_candidate(&candidate.id, "搜索集上更差")
+            .unwrap();
+        assert_eq!(rejected.state, CANDIDATE_REJECTED);
+        assert_eq!(rejected.reason, "搜索集上更差");
+        assert_eq!(engine.get_candidate(&candidate.id).unwrap(), rejected);
+        let version = engine.get_version(&candidate.version_id).unwrap();
+        assert_eq!(version.state, CANDIDATE_REJECTED);
+        assert!(engine.reject_candidate(&candidate.id, "").is_err());
+        assert!(engine.activate_version(&candidate.version_id).is_err());
+    }
+
+    #[test]
+    fn a_candidate_in_use_cannot_be_rejected() {
+        let engine = engine();
+        let head = engine.head_version().unwrap().unwrap();
+        let candidate = engine
+            .submit_candidate(&persona_change(&engine, "改完先跑测试。"))
+            .unwrap();
+        engine.activate_version(&candidate.version_id).unwrap();
+        assert!(engine.reject_candidate(&candidate.id, "不好").is_err());
+        engine.activate_version(&head).unwrap();
+        engine.reject_candidate(&candidate.id, "不好").unwrap();
+    }
+}

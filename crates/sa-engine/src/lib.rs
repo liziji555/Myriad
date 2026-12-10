@@ -6,6 +6,7 @@
 mod antigens;
 mod audit;
 mod budget;
+mod candidates;
 pub mod cron;
 mod desks;
 mod experiences;
@@ -46,6 +47,10 @@ pub use audit::{
     Audit, AuditFilter, AUDIT_KEEP_DAYS, MAX_AUDIT_DETAIL_CHARS, MAX_AUDIT_SUMMARY_CHARS,
 };
 pub use budget::{micros_to_cost, NewNotice, TaskSpend, UsageBreakdown};
+pub use candidates::{
+    NewCandidate, WorkingCopy, CANDIDATE_ITEMS, CANDIDATE_METHODS, CANDIDATE_REJECTED,
+    CANDIDATE_STATE, EVOLUTION_ROLE,
+};
 pub use desks::Desk;
 pub use experiences::{
     text_similarity, DUPLICATE_SIMILARITY, FAILURE_EXPERIENCE_LIMIT, MAX_EXPERIENCE_CHARS,
@@ -85,6 +90,7 @@ pub use retire::RETIRE_AFTER;
 pub use routines::{
     RoutinePatch, MAX_ROOM_ROUTINES, MAX_ROUTINE_FAILURES, MAX_ROUTINE_TITLE_CHARS,
 };
+pub use sa_store::candidates::Candidate;
 pub use sa_store::external::Outbound;
 pub use sa_store::nodes::StepCheckRecord;
 pub use sa_store::replay::{ReplayCheck, ReplayRun, ReplayTask};

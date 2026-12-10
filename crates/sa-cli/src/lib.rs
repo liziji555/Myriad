@@ -6,6 +6,7 @@ mod cassette;
 mod chat;
 mod config;
 mod doctor;
+mod evolve;
 mod extensions;
 mod link;
 mod models;
@@ -131,6 +132,11 @@ enum Command {
         #[command(subcommand)]
         command: version::VersionCommand,
     },
+    /// 进化候选：列出、查看、手动提交（只改一处）、淘汰（不能和 sa serve 同时运行）
+    Evolve {
+        #[command(subcommand)]
+        command: evolve::EvolveCommand,
+    },
     /// 检查配置、密钥、数据库、端口是否正常（加 --json 导出脱敏诊断报告）
     Doctor {
         /// 以脱敏 JSON 格式导出诊断报告（不含密钥或聊天内容）
@@ -175,6 +181,7 @@ pub fn run() -> ExitCode {
         Command::Cassette { command } => cassette::run(&data_dir, command),
         Command::Replay { command } => replay::run(&data_dir, command),
         Command::Version { command } => version::run(&data_dir, command),
+        Command::Evolve { command } => evolve::run(&data_dir, command),
         Command::Doctor { json } => Ok(doctor::run_with_options(&data_dir, json)),
         Command::Update(args) => update::run(args).map(|()| ExitCode::SUCCESS),
     });
