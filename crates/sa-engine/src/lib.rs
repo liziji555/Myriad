@@ -61,7 +61,9 @@ pub use plans::{
     format_plan_brief, next_plan_steps, step_status_label, validate_plan_revision, PlanStepPatch,
     MAX_PLAN_REASON_CHARS, MAX_PLAN_STEPS, MAX_STEP_ID_CHARS, MAX_STEP_TEXT_CHARS,
 };
-pub use profile::{format_estimate, lang_of, model_of, FORM_CODE, MIN_SAMPLES, WEAK_BELOW};
+pub use profile::{
+    format_estimate, lang_of, model_of, FORM_CODE, MIN_SAMPLES, TASK_RUN_TIER, WEAK_BELOW,
+};
 pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, Suspect, TrialReport, REFLEX_TOOL};
 pub use result_card::{
     extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY, NODE_END_VETO_PREFIX,

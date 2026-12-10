@@ -4,8 +4,8 @@
 
 use crate::{Engine, Result};
 use sa_protocol::{
-    Bot, BotId, EstimateBasis, Harness, Node, NodeState, NodeVerdict, PlanEstimate, PlanStep,
-    SelfProfile, StepEstimate, StepStatus, TaskId,
+    Bot, BotId, EstimateBasis, Harness, ModelTier, Node, NodeState, NodeVerdict, PlanEstimate,
+    PlanStep, SelfProfile, StepEstimate, StepStatus, TaskId,
 };
 use sa_store::profile::{self, ProfileKey, Totals};
 use sa_store::{bots, plans, tasks, Connection};
@@ -54,22 +54,31 @@ pub fn lang_of(touches: &[String]) -> String {
         .unwrap_or_default()
 }
 
-/// 画像里「模型」这一维：内置 Bot 记档位，外部 harness 记 harness 名（它们自己管模型）。
-pub fn model_of(bot: &Bot) -> String {
+/// 内置任务运行默认用的档位；主控重试时可以指定别的档位。
+pub const TASK_RUN_TIER: ModelTier = ModelTier::Strong;
+
+/// 画像里「模型」这一维：内置 Bot 记实际跑的档位（不是 Bot 配置的档位），
+/// 外部 harness 记 harness 名（它们自己管模型）。
+pub fn model_of(bot: &Bot, tier: ModelTier) -> String {
     if bot.harness == Harness::Builtin {
-        bot.tier.as_str().to_string()
+        tier.as_str().to_string()
     } else {
         bot.harness.as_str().to_string()
     }
 }
 
-fn key_for(bot_id: &BotId, bot: Option<&Bot>, step: Option<&PlanStep>) -> ProfileKey {
+fn key_for(
+    bot_id: &BotId,
+    bot: Option<&Bot>,
+    tier: ModelTier,
+    step: Option<&PlanStep>,
+) -> ProfileKey {
     ProfileKey {
         form: FORM_CODE.into(),
         role: step.map(|s| s.role.trim().to_string()).unwrap_or_default(),
         lang: step.map(|s| lang_of(&s.touches)).unwrap_or_default(),
         bot_id: bot_id.to_string(),
-        model: bot.map(model_of).unwrap_or_default(),
+        model: bot.map(|b| model_of(b, tier)).unwrap_or_default(),
     }
 }
 
@@ -90,9 +99,10 @@ pub(crate) fn estimate_step(
     conn: &Connection,
     bot_id: &BotId,
     bot: Option<&Bot>,
+    tier: ModelTier,
     step: &PlanStep,
 ) -> sa_store::Result<StepEstimate> {
-    let key = key_for(bot_id, bot, Some(step));
+    let key = key_for(bot_id, bot, tier, Some(step));
     if let Some(entry) = profile::get(conn, &key)?.filter(|e| e.n >= MIN_SAMPLES) {
         let totals = Totals {
             n: entry.n,
@@ -137,7 +147,13 @@ pub(crate) fn estimate_plan(
     let owner = owner.unwrap_or_else(|| BotId::from(String::new()));
     let mut estimates = Vec::with_capacity(remaining.len());
     for step in &remaining {
-        estimates.push(estimate_step(conn, &owner, bot.as_ref(), step)?);
+        estimates.push(estimate_step(
+            conn,
+            &owner,
+            bot.as_ref(),
+            TASK_RUN_TIER,
+            step,
+        )?);
     }
     let by_id: HashMap<&str, (&PlanStep, &StepEstimate)> = remaining
         .iter()
@@ -205,7 +221,8 @@ pub(crate) fn after_node_finished(tx: &Connection, node: &Node, now: i64) -> sa_
         .as_deref()
         .and_then(|id| plan.as_ref()?.steps.iter().find(|s| s.id == id));
     let bot = bots::get(tx, &node.bot_id)?;
-    let key = key_for(&node.bot_id, bot.as_ref(), step);
+    let tier = node.model_tier.unwrap_or(TASK_RUN_TIER);
+    let key = key_for(&node.bot_id, bot.as_ref(), tier, step);
     let success = node.state == NodeState::Succeeded && node.verdict == Some(NodeVerdict::Success);
     let time_ms = node
         .ended_at
@@ -260,11 +277,16 @@ impl Engine {
         })?)
     }
 
-    /// 把 `step` 交给 `bot` 做的预估，路由给候选打分用。
-    pub fn estimate_step(&self, bot: &Bot, step: &PlanStep) -> Result<StepEstimate> {
+    /// 把 `step` 交给 `bot` 用 `tier` 档位做的预估，路由给候选打分用。
+    pub fn estimate_step(
+        &self,
+        bot: &Bot,
+        tier: ModelTier,
+        step: &PlanStep,
+    ) -> Result<StepEstimate> {
         Ok(self
             .store
-            .read(|conn| estimate_step(conn, &bot.id, Some(bot), step))?)
+            .read(|conn| estimate_step(conn, &bot.id, Some(bot), tier, step))?)
     }
 }
 
@@ -311,6 +333,17 @@ mod tests {
     }
 
     fn run(engine: &Engine, task: &Task, bot: &Bot, step: &str, ok: bool) {
+        run_on(engine, task, bot, step, ok, None);
+    }
+
+    fn run_on(
+        engine: &Engine,
+        task: &Task,
+        bot: &Bot,
+        step: &str,
+        ok: bool,
+        model_tier: Option<ModelTier>,
+    ) {
         let node = engine
             .create_node(NewNode {
                 source_kind: NodeSourceKind::TaskRun,
@@ -320,6 +353,7 @@ mod tests {
                 step_id: Some(step.into()),
                 bot_id: bot.id.clone(),
                 version_id: String::new(),
+                model_tier,
                 retry_of: None,
                 state: NodeState::Running,
             })
@@ -384,7 +418,7 @@ mod tests {
         let cell = &profile.entries[0];
         assert_eq!(
             (cell.role.as_str(), cell.lang.as_str(), cell.model.as_str()),
-            ("写代码", "rust", "mid")
+            ("写代码", "rust", "strong")
         );
         assert_eq!((cell.n, cell.success), (5, 1));
         assert_eq!(cell.failures.get("F-TEST"), Some(&4));
@@ -416,6 +450,26 @@ mod tests {
     }
 
     #[test]
+    fn nodes_are_credited_to_the_tier_they_ran_on() {
+        let (engine, bot, task) = setup();
+        engine
+            .update_plan(&task.id, vec![step("s1", &[])], "初始计划")
+            .unwrap();
+        for _ in 0..5 {
+            run_on(&engine, &task, &bot, "s1", true, Some(ModelTier::Cheap));
+        }
+        let profile = engine.self_profile().unwrap();
+        assert_eq!(profile.entries.len(), 1);
+        assert_eq!(profile.entries[0].model, "cheap");
+
+        // 默认按强档位跑，便宜档位的成绩不算这一格的。
+        let estimate = engine
+            .estimate_step(&bot, TASK_RUN_TIER, &step("s1", &[]))
+            .unwrap();
+        assert_eq!(estimate.basis, EstimateBasis::Form);
+    }
+
+    #[test]
     fn a_step_marked_done_before_its_node_ends_is_still_calibrated() {
         let (engine, bot, task) = setup();
         engine
@@ -434,6 +488,7 @@ mod tests {
                 step_id: Some("s1".into()),
                 bot_id: bot.id.clone(),
                 version_id: String::new(),
+                model_tier: None,
                 retry_of: None,
                 state: NodeState::Running,
             })
@@ -472,6 +527,7 @@ mod tests {
                 step_id: Some("s1".into()),
                 bot_id: bot.id.clone(),
                 version_id: String::new(),
+                model_tier: None,
                 retry_of: Some(node.id.clone()),
                 state: NodeState::Running,
             })
@@ -507,6 +563,7 @@ mod tests {
                 step_id: Some("s1".into()),
                 bot_id: bot.id.clone(),
                 version_id: String::new(),
+                model_tier: None,
                 retry_of: None,
                 state: NodeState::Running,
             })

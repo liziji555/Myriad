@@ -1752,6 +1752,7 @@ async fn task_nodes_and_node_detail_endpoints_work_over_http() {
             step_id: Some("s1".into()),
             bot_id: bot.id,
             version_id: String::new(),
+            model_tier: None,
             retry_of: None,
             state: sa_protocol::NodeState::Running,
         })
@@ -2081,6 +2082,7 @@ async fn node_trace_and_trace_search_endpoints_work_over_http() {
             step_id: None,
             bot_id: bot.id,
             version_id: String::new(),
+            model_tier: None,
             retry_of: None,
             state: sa_protocol::NodeState::Running,
         })

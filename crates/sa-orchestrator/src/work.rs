@@ -15,8 +15,8 @@ use sa_kernel::{
 };
 use sa_llm::RetryPolicy;
 use sa_protocol::{
-    ArtifactKind, Bot, CreateTaskRequest, Harness, MessageKind, MessageState, ModelTier,
-    PermissionMode, Report, ReportStatus, RoomId, RunState, Sender, Task, TaskId, TaskState,
+    ArtifactKind, Bot, CreateTaskRequest, Harness, MessageKind, MessageState, PermissionMode,
+    Report, ReportStatus, RoomId, RunState, Sender, Task, TaskId, TaskState,
 };
 use sa_tools::{Tool, ToolCtx, ToolError, ToolResult};
 use serde::Deserialize;
@@ -757,7 +757,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     })
                     .and_then(|d| d.model_tier)
             })
-            .unwrap_or(ModelTier::Strong);
+            .unwrap_or(sa_engine::TASK_RUN_TIER);
         let node = engine.create_node(sa_engine::NewNode {
             source_kind: sa_protocol::NodeSourceKind::TaskRun,
             source_id: run_id_str,
@@ -766,6 +766,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             step_id: step_id.clone(),
             bot_id,
             version_id: String::new(),
+            model_tier: Some(used_tier),
             retry_of,
             state: sa_protocol::NodeState::Running,
         })?;
@@ -783,7 +784,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     let run_model_tier = node_meta
         .as_ref()
         .map(|(_, _, _, _, _, (tier, _))| *tier)
-        .unwrap_or(ModelTier::Strong);
+        .unwrap_or(sa_engine::TASK_RUN_TIER);
     // 用节点登记的开始时间：登记后、走到这里前切了版本，节点也要留在旧规则上。
     let node_started = node_meta
         .as_ref()

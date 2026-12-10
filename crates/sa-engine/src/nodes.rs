@@ -5,8 +5,8 @@
 
 use crate::{now_ms, to_json, Engine, EngineError, Result};
 use sa_protocol::{
-    BotId, EventKind, FailureCode, FailureSignature, FailureSignatureRecord, Node, NodeId,
-    NodeSourceKind, NodeState, NodeVerdict, RoomId, TaskId,
+    BotId, EventKind, FailureCode, FailureSignature, FailureSignatureRecord, ModelTier, Node,
+    NodeId, NodeSourceKind, NodeState, NodeVerdict, RoomId, TaskId,
 };
 use sa_store::{events, nodes, tasks};
 use sha2::{Digest, Sha256};
@@ -22,6 +22,7 @@ pub struct NewNode {
     pub step_id: Option<String>,
     pub bot_id: BotId,
     pub version_id: String,
+    pub model_tier: Option<ModelTier>,
     pub retry_of: Option<NodeId>,
     pub state: NodeState,
 }
@@ -53,6 +54,7 @@ impl Engine {
             step_id: new.step_id,
             bot_id: new.bot_id,
             version_id: new.version_id,
+            model_tier: new.model_tier,
             state: new.state,
             verdict: None,
             verdict_note: String::new(),
@@ -483,6 +485,7 @@ mod tests {
                 step_id: Some("s1".into()),
                 bot_id: bot.id,
                 version_id: String::new(),
+                model_tier: None,
                 retry_of: None,
                 state: NodeState::Running,
             })
@@ -564,6 +567,7 @@ mod tests {
                 step_id: Some("s1".into()),
                 bot_id: bot.id,
                 version_id: String::new(),
+                model_tier: None,
                 retry_of: None,
                 state: NodeState::Running,
             })

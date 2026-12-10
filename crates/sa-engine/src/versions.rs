@@ -547,6 +547,7 @@ mod tests {
                 step_id: None,
                 bot_id: bot.id,
                 version_id: String::new(),
+                model_tier: None,
                 retry_of: None,
                 state: NodeState::Running,
             })
