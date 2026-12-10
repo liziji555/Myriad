@@ -1230,7 +1230,7 @@ pub(crate) async fn score_experience(shared: &Arc<Shared>, node_id: sa_protocol:
     let engine = shared.engine.clone();
     let result = db(move || {
         let node = engine.get_node(&node_id)?;
-        let (Some(task_id), Some(prev)) = (node.task_id.as_ref(), node.retry_of.as_ref()) else {
+        let Some(task_id) = node.task_id.as_ref() else {
             return Ok(());
         };
         let won = match node.verdict {
@@ -1238,11 +1238,39 @@ pub(crate) async fn score_experience(shared: &Arc<Shared>, node_id: sa_protocol:
             Some(NodeVerdict::Failure) => false,
             _ => return Ok(()),
         };
+        // 和 work.rs 找重试档位一样：从这个节点前面最近一个结束的节点往回找，跳过被打断的续跑，
+        // 停在触发这次重试的失败节点上。`retry_of` 在计划往前走时可能指向别的步骤，不能直接用。
+        let nodes = engine.list_task_nodes(task_id)?;
+        let before = nodes
+            .iter()
+            .position(|n| n.id == node.id)
+            .map_or(&nodes[..], |i| &nodes[..i]);
+        let mut cursor = before.iter().rev().find(|n| n.state.is_finished());
+        let mut failed = None;
+        for _ in 0..8 {
+            let Some(cur) = cursor else { break };
+            if cur.verdict == Some(NodeVerdict::Failure)
+                || matches!(cur.state, NodeState::Failed | NodeState::TimedOut)
+            {
+                failed = Some(cur.id.clone());
+                break;
+            }
+            if cur.state != NodeState::Interrupted {
+                break;
+            }
+            cursor = cur
+                .retry_of
+                .as_ref()
+                .and_then(|rid| before.iter().find(|n| &n.id == rid));
+        }
+        let Some(failed) = failed else {
+            return Ok(());
+        };
         let used = engine
             .list_master_decisions(task_id)?
             .into_iter()
             .rev()
-            .find(|d| d.action == MasterActionKind::Retry && d.node_id.as_ref() == Some(prev))
+            .find(|d| d.action == MasterActionKind::Retry && d.node_id.as_ref() == Some(&failed))
             .and_then(|d| experience_in_key(&d.approach_key));
         if let Some(id) = used {
             engine.record_experience_use(&id, won)?;
