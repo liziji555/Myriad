@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { delegateTarget, harnessChoices } from "./harnessPick";
+import { delegateTarget, harnessChoices, withDelegate } from "./harnessPick";
 import type { Bot, HarnessProbe } from "./types";
 
 const probe = (harness: HarnessProbe["harness"], available: boolean, version: string | null = null): HarnessProbe => ({
@@ -50,5 +50,14 @@ describe("delegateTarget", () => {
       kind: "create",
       name: "ClaudeCode2",
     });
+  });
+});
+
+describe("withDelegate", () => {
+  it("puts the mention first and swaps an earlier delegate instead of adding a second", () => {
+    expect(withDelegate("", "Codex", ["Codex"])).toBe("@Codex ");
+    expect(withDelegate("修一下登录", "Codex", ["Codex"])).toBe("@Codex 修一下登录");
+    expect(withDelegate("@ClaudeCode 修一下登录", "Codex", ["ClaudeCode", "Codex"])).toBe("@Codex 修一下登录");
+    expect(withDelegate("@小美 看看", "Codex", ["ClaudeCode", "Codex"])).toBe("@Codex @小美 看看");
   });
 });

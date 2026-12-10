@@ -52,3 +52,16 @@ export function delegateTarget(
   for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${base}${n}`;
   return { kind: "create", name };
 }
+
+/** 一个房间最多几个 Bot，和后端 `MAX_ROOM_MEMBERS` 一致。 */
+export const MAX_ROOM_MEMBERS = 6;
+
+/** 输入框里要填的东西：一句示例接在后面，或者派活时开头点名的那个 Bot。 */
+export type Prefill = string | { mention: string; replace: readonly string[] };
+
+/** 派活点名放在开头；开头已经点了 `replace` 里的哪个 Bot 就换掉，不会两个都叫上。 */
+export function withDelegate(draft: string, mention: string, replace: readonly string[]): string {
+  const lead = /^@(\S+)\s*/.exec(draft);
+  const rest = lead && replace.includes(lead[1]) ? draft.slice(lead[0].length) : draft.trimStart();
+  return `@${mention} ${rest}`;
+}

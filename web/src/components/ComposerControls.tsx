@@ -205,7 +205,7 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
             </p>
             {!delegates &&
               option("builtin", builtin, "内置", "直接调你接的模型，能用团队和记忆工具", () =>
-                pick(onHarness("builtin")),
+                builtin ? setOpen(null) : pick(onHarness("builtin")),
               )}
             {probes === null ? (
               <p className="sa-menu-empty">正在看本机装了哪些…</p>
@@ -220,7 +220,10 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
                   choice.note,
                   () => {
                     const probe = probes.find((p) => p.harness === choice.harness);
-                    if (probe) pick(delegates ? onDelegate(probe) : onHarness(choice.harness));
+                    if (!probe) return;
+                    // 选的就是现在用的：不动，免得把档案里配好的启动命令清掉。
+                    if (!delegates && host.harness === choice.harness) setOpen(null);
+                    else pick(delegates ? onDelegate(probe) : onHarness(choice.harness));
                   },
                   !choice.available,
                 ),
