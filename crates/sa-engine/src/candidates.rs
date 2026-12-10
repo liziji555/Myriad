@@ -3,6 +3,7 @@
 //! 候选不会成为 `HEAD`，现在的配置一点不动；后面的四道门和分级上线再决定它的去留。
 
 use crate::audit::{audit_in_tx, Audit};
+use crate::reflexes::{build, request_of};
 use crate::team::{check_harness, check_role};
 use crate::versions::{hash_of, load_tree, write_tree, Tree};
 use crate::{now_ms, to_json, Engine, EngineError, Result};
@@ -163,8 +164,10 @@ fn normalize(
             fields.insert("enabled".into(), json!(true));
             fields.insert("created_at".into(), json!(0));
             fields.insert("updated_at".into(), json!(0));
-            let reflex: Reflex =
+            let parsed: Reflex =
                 serde_json::from_value(full).map_err(|e| invalid(format!("规则读不出来：{e}")))?;
+            let mut reflex = build(parsed.id.clone(), request_of(&parsed), 0, 0)?;
+            reflex.mode = parsed.mode;
             if reflex.id.as_str() != entry {
                 return Err(invalid(format!(
                     "规则的 id 是 {}，和要改的条目 {entry} 对不上",
@@ -537,6 +540,41 @@ mod tests {
             })
             .unwrap_err();
         assert!(err.to_string().contains("内置引擎"), "{err}");
+    }
+
+    fn sensor(id: &str, pattern: &str) -> Value {
+        json!({
+            "id": id, "name": "测试失败", "kind": "sensor", "bot_id": null, "room_id": null,
+            "event": "tool_result", "tool": null, "pattern": pattern, "judge": null,
+            "op": "or", "inputs": [], "inhibitors": [], "message": "测试挂了",
+            "lifespan": "permanent", "mode": "enforce"
+        })
+    }
+
+    fn rule_change(id: &str, value: Option<Value>) -> NewCandidate {
+        NewCandidate {
+            method: "失败变抗体".into(),
+            item: "strategies".into(),
+            entry: id.into(),
+            value,
+            note: "两次都是测试挂了才发现".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_rule_is_checked_like_a_saved_one() {
+        let engine = engine();
+        assert!(engine
+            .submit_candidate(&rule_change("r_new", Some(sensor("r_new", "(unclosed"))))
+            .is_err());
+        let candidate = engine
+            .submit_candidate(&rule_change("r_new", Some(sensor("r_new", "FAILED"))))
+            .unwrap();
+        let rules = engine
+            .version_item(&candidate.version_id, "strategies")
+            .unwrap();
+        assert_eq!(rules["r_new"]["pattern"], json!("FAILED"));
     }
 
     #[test]
