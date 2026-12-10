@@ -44,7 +44,10 @@ pub use audit::{
 };
 pub use budget::{micros_to_cost, NewNotice, TaskSpend, UsageBreakdown};
 pub use desks::Desk;
-pub use experiences::{FAILURE_EXPERIENCE_LIMIT, MAX_EXPERIENCE_CHARS, MAX_SKILL_CHARS};
+pub use experiences::{
+    text_similarity, DUPLICATE_SIMILARITY, FAILURE_EXPERIENCE_LIMIT, MAX_EXPERIENCE_CHARS,
+    MAX_SKILL_CHARS,
+};
 pub use external::{Incoming, IncomingKind, Receipt, PAIRING_TTL_MS};
 pub use handoffs::{
     HandoffFilter, HandoffPatch, NewHandoff, MAX_HANDOFF_DEPTH, MAX_HANDOFF_FANOUT,

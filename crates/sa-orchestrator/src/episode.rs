@@ -389,22 +389,7 @@ fn normalize(text: &str) -> String {
         .collect()
 }
 
-/// 两段话有多像：相邻两个字组成的集合的重合程度，0 到 1。
-fn similarity(a: &str, b: &str) -> f64 {
-    if a == b {
-        return 1.0;
-    }
-    let grams = |text: &str| -> std::collections::HashSet<(char, char)> {
-        let chars: Vec<char> = text.chars().collect();
-        chars.windows(2).map(|pair| (pair[0], pair[1])).collect()
-    };
-    let (a, b) = (grams(a), grams(b));
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let shared = a.intersection(&b).count() as f64;
-    shared / (a.len() as f64 + b.len() as f64 - shared)
-}
+use sa_engine::text_similarity as similarity;
 
 #[cfg(test)]
 mod tests {

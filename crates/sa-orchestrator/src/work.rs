@@ -1921,6 +1921,7 @@ async fn dispatch_task_end_hook(
     bot: Option<String>,
     workdir: Option<&Path>,
 ) {
+    crate::distill::spawn(shared, task);
     if shared
         .plugins
         .registry()

@@ -16,6 +16,8 @@ pub(crate) mod codex_app_server;
 #[cfg(feature = "team-orchestration")]
 mod deliver;
 mod desks;
+#[cfg(feature = "team-orchestration")]
+mod distill;
 mod episode;
 mod extensions;
 mod github;
