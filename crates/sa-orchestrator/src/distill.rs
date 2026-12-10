@@ -78,7 +78,10 @@ async fn run(shared: &Arc<Shared>, task: &Task, feedback: Option<String>) {
     if let Some(feedback) = feedback {
         let requests = user_rules(&feedback)
             .into_iter()
-            .map(|rule| user_rule(task, rule, format!("feedback:{}", task.id)))
+            .map(|rule| {
+                let request = user_rule(task, rule, format!("feedback:{}", task.id));
+                (request, feedback.clone())
+            })
             .collect();
         kept += save_rules(shared, task, requests).await;
     }
@@ -122,17 +125,19 @@ async fn keep_user_rules(shared: &Arc<Shared>, task: &Task) -> usize {
             continue;
         }
         for rule in user_rules(&message.content) {
-            requests.push(user_rule(task, rule, format!("message:{}", message.id)));
+            let request = user_rule(task, rule, format!("message:{}", message.id));
+            requests.push((request, message.content.clone()));
         }
     }
     save_rules(shared, task, requests).await
 }
 
-/// 你定的规矩按任务所在的项目存：话里没说「所有项目」「全局」的，只在这个项目里算数。
+/// 你定的规矩按任务所在的项目存：整段话里没说「所有项目」「全局」的，只在这个项目里算数。
+/// 每条带上它出自的整段话，和对话里「记住」的建议按同一段话定范围。
 async fn save_rules(
     shared: &Arc<Shared>,
     task: &Task,
-    requests: Vec<SaveExperienceRequest>,
+    requests: Vec<(SaveExperienceRequest, String)>,
 ) -> usize {
     if requests.is_empty() {
         return 0;
@@ -143,8 +148,8 @@ async fn save_rules(
         let share = engine.get_room(&room)?.share;
         let project = crate::project_scope(&root, share.as_deref());
         let mut saved = 0;
-        for request in requests {
-            let scope = match sa_engine::rule_scope(&request.body, Some(&project)) {
+        for (request, said) in requests {
+            let scope = match sa_engine::rule_scope(&said, Some(&project)) {
                 Ok(scope) => scope,
                 Err(error) => {
                     tracing::warn!("规矩没存上：{error}");
