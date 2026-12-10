@@ -548,6 +548,27 @@ fn in_scope(reflex: &Reflex, scope: &ReflexScope) -> bool {
             .is_none_or(|room| *room == scope.room_id)
 }
 
+/// 把一条已有的规则原样写回成保存请求，改一两项后拿去 `update_reflex` 或 `trial_reflex`。
+pub(crate) fn request_of(reflex: &Reflex) -> SaveReflexRequest {
+    SaveReflexRequest {
+        name: reflex.name.clone(),
+        kind: reflex.kind,
+        bot_id: reflex.bot_id.clone(),
+        room_id: reflex.room_id.clone(),
+        event: reflex.event,
+        tool: reflex.tool.clone(),
+        pattern: reflex.pattern.clone(),
+        judge: reflex.judge.clone(),
+        op: Some(reflex.op),
+        inputs: Some(reflex.inputs.clone()),
+        inhibitors: Some(reflex.inhibitors.clone()),
+        message: Some(reflex.message.clone()),
+        lifespan: Some(reflex.lifespan),
+        enabled: Some(reflex.enabled),
+        mode: None,
+    }
+}
+
 pub(crate) fn build(
     id: ReflexId,
     request: SaveReflexRequest,

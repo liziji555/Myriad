@@ -38,7 +38,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
 
-pub use antigens::{ANTIGEN_AFTER, ANTIGEN_WINDOW_MS};
+pub use antigens::{AntibodyCheck, ANTIGEN_AFTER, ANTIGEN_WINDOW_MS};
 pub use audit::{
     Audit, AuditFilter, AUDIT_KEEP_DAYS, MAX_AUDIT_DETAIL_CHARS, MAX_AUDIT_SUMMARY_CHARS,
 };

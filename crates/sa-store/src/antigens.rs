@@ -11,6 +11,18 @@ pub struct DraftNotice {
     pub code: String,
     pub detail: String,
     pub occurrences: u32,
+    /// 回放验证的结果：通过、没通过；还没验或者没有可回放的轨迹时为空。
+    pub verified: Option<bool>,
+    pub verify_note: String,
+}
+
+/// 还没回放验证过的草稿。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedDraft {
+    pub reflex_id: ReflexId,
+    pub code: String,
+    pub detail_hash: String,
+    pub detail: String,
 }
 
 pub fn record_occurrence(
@@ -106,7 +118,7 @@ pub fn insert_draft(
 /// 取走还没告诉主 Bot 的草稿，先起草的在前。规则已经被删了的不再提。
 pub fn take_unannounced(conn: &Connection, now: Millis) -> Result<Vec<DraftNotice>> {
     let mut stmt = conn.prepare(
-        "SELECT reflex_id, code, detail, occurrences FROM reflex_drafts
+        "SELECT reflex_id, code, detail, occurrences, verify_passed, verify_note FROM reflex_drafts
          WHERE announced_at IS NULL AND reflex_id IS NOT NULL
          ORDER BY created_at, id",
     )?;
@@ -117,6 +129,8 @@ pub fn take_unannounced(conn: &Connection, now: Millis) -> Result<Vec<DraftNotic
                 code: row.get(1)?,
                 detail: row.get(2)?,
                 occurrences: row.get(3)?,
+                verified: row.get(4)?,
+                verify_note: row.get(5)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -125,4 +139,39 @@ pub fn take_unannounced(conn: &Connection, now: Millis) -> Result<Vec<DraftNotic
         [now],
     )?;
     Ok(notices)
+}
+
+/// 规则还在、还没回放验证过的草稿，先起草的在前。
+pub fn unverified(conn: &Connection) -> Result<Vec<UnverifiedDraft>> {
+    let mut stmt = conn.prepare(
+        "SELECT reflex_id, code, detail_hash, detail FROM reflex_drafts
+         WHERE verified_at IS NULL AND reflex_id IS NOT NULL
+         ORDER BY created_at, id",
+    )?;
+    let drafts = stmt
+        .query_map([], |row| {
+            Ok(UnverifiedDraft {
+                reflex_id: ReflexId::from(row.get::<_, String>(0)?),
+                code: row.get(1)?,
+                detail_hash: row.get(2)?,
+                detail: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(drafts)
+}
+
+pub fn record_verification(
+    conn: &Connection,
+    reflex_id: &ReflexId,
+    passed: Option<bool>,
+    note: &str,
+    now: Millis,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE reflex_drafts SET verified_at = ?2, verify_passed = ?3, verify_note = ?4
+         WHERE reflex_id = ?1",
+        params![reflex_id.as_str(), now, passed, note],
+    )?;
+    Ok(())
 }

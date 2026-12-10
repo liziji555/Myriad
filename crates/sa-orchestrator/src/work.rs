@@ -1868,6 +1868,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             if let Some(nid) = scored_node {
                 crate::master::score_experience(shared, nid).await;
             }
+            verify_antibodies(shared, &task.id).await;
             if let Some(nid) = failed_node_for_master {
                 let engine = shared.engine.clone();
                 if let Ok(failed_node) = db(move || engine.get_node(&nid)).await {
@@ -1884,6 +1885,33 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         Err(error) => {
             tracing::error!(task = %task.id, "运行结果没记上：{error}");
         }
+    }
+}
+
+/// 节点结束后把新起草的失败免疫规则拿历史轨迹回放验证，结果写进任务轨迹。
+async fn verify_antibodies(shared: &Shared, task_id: &TaskId) {
+    let engine = shared.engine.clone();
+    let checks = match db(move || engine.verify_antibodies()).await {
+        Ok(checks) => checks,
+        Err(error) => {
+            tracing::warn!(task = %task_id, "抗体回放验证没跑成：{error}");
+            return;
+        }
+    };
+    for check in checks {
+        shared.engine.append_task_trace(
+            task_id,
+            "antibody",
+            serde_json::json!({
+                "reflex": check.reflex_id,
+                "failures": check.failures,
+                "caught": check.caught,
+                "baseline": check.baseline,
+                "false_alarms": check.false_alarms,
+                "passed": check.passed,
+                "experience": check.experience,
+            }),
+        );
     }
 }
 
