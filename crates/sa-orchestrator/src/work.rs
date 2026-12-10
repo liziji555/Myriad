@@ -785,6 +785,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
         .as_ref()
         .map(|(_, _, _, _, _, tier)| *tier)
         .unwrap_or(sa_engine::TASK_RUN_TIER);
+    let node_started = sa_engine::now_ms();
 
     let traces_dir = shared.traces.lock().unwrap().clone();
     let trace = match (node_meta.as_ref(), traces_dir) {
@@ -925,6 +926,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                                     room_id: task.room_id.clone(),
                                     bot_id: bot.id.clone(),
                                     session: session_id.to_string(),
+                                    started_at: Some(node_started),
                                 }),
                                 cancel: cancel.clone(),
                             };
@@ -1034,6 +1036,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     room_id: task.room_id.clone(),
                     bot_id: bot.id.clone(),
                     session: session_id.to_string(),
+                    started_at: Some(node_started),
                 };
                 let plugin_hooks = shared
                     .plugins

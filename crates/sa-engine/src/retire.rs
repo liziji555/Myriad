@@ -181,6 +181,7 @@ mod tests {
             room_id: engine.list_rooms().unwrap().remove(0).id,
             bot_id: engine.list_bots().unwrap().remove(0).id,
             session: "s1".into(),
+            started_at: None,
         };
         let guard = engine
             .create_reflex(SaveReflexRequest {

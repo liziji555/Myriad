@@ -7,8 +7,8 @@
 use crate::{now_ms, Audit, Engine, EngineError, Result};
 use regex::{Regex, RegexBuilder};
 use sa_protocol::{
-    BotId, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexMode, ReflexOp, RoomId,
-    SaveReflexRequest,
+    BotId, Millis, Reflex, ReflexEvent, ReflexId, ReflexKind, ReflexLifespan, ReflexMode, ReflexOp,
+    RoomId, SaveReflexRequest,
 };
 use sa_store::reflexes::{self as store, ReflexState, PERMANENT_SCOPE};
 use sa_store::{bots, rooms, Connection, Transaction};
@@ -46,6 +46,8 @@ pub struct ReflexScope {
     pub bot_id: BotId,
     /// 会话 ID。保持到会话结束的规则在这里亮着。
     pub session: String,
+    /// 这个节点开始的时间。之后切换了配置版本，这个节点仍按切换前的规则判断；`None` 时总按当前规则。
+    pub started_at: Option<Millis>,
 }
 
 /// 工具执行前的判断：拦不拦，以及这次调用触发的提醒。
@@ -294,11 +296,11 @@ impl Engine {
         tool: Option<&str>,
         text: &str,
     ) -> Result<Vec<Suspect>> {
-        if !self.store.read(store::any_enabled)? {
+        if !self.store.read(|c| may_fire(c, scope))? {
             return Ok(vec![]);
         }
         let eval = self.store.read(|c| {
-            let reflexes = store::list(c)?;
+            let reflexes = rules_for(c, scope)?;
             let states = store::states(c, &[scope.session.as_str(), PERMANENT_SCOPE])?;
             Ok::<_, sa_store::StoreError>(Eval::new(scope, reflexes, states, 0))
         })?;
@@ -325,7 +327,7 @@ impl Engine {
         text: &str,
         vetoed: &HashSet<ReflexId>,
     ) -> Result<Vec<String>> {
-        if !self.store.read(store::any_enabled)? {
+        if !self.store.read(|c| may_fire(c, scope))? {
             return Ok(vec![]);
         }
         self.store.write(|tx| {
@@ -359,7 +361,7 @@ impl Engine {
         input: &str,
         vetoed: &HashSet<ReflexId>,
     ) -> Result<GuardVerdict> {
-        if !self.store.read(store::any_enabled)? {
+        if !self.store.read(|c| may_fire(c, scope))? {
             return Ok(GuardVerdict::default());
         }
         let verdict = self.store.write(|tx| {
@@ -518,6 +520,24 @@ fn short(text: &str) -> String {
         out.push('…');
     }
     out
+}
+
+/// 这个范围该用的规则：节点开始后切换过版本，用第一次切换前的那份；否则用当前的。
+fn rules_for(conn: &Connection, scope: &ReflexScope) -> sa_store::Result<Vec<Reflex>> {
+    if let Some(since) = scope.started_at {
+        if let Some(rules) = store::snapshot_after(conn, since)? {
+            return Ok(rules);
+        }
+    }
+    store::list(conn)
+}
+
+fn may_fire(conn: &Connection, scope: &ReflexScope) -> sa_store::Result<bool> {
+    Ok(store::any_enabled(conn)?
+        || match scope.started_at {
+            Some(since) => store::has_snapshot_after(conn, since)?,
+            None => false,
+        })
 }
 
 fn in_scope(reflex: &Reflex, scope: &ReflexScope) -> bool {
@@ -751,22 +771,31 @@ struct Eval {
     hits: Vec<(ReflexId, &'static str)>,
     /// 判断模型这次否了的传感器。
     vetoed: HashSet<ReflexId>,
+    /// 用的是切换前的旧规则、和现在库里那条已经不一样的规则：只给这个节点判断，
+    /// 不写共享的永久状态，也不记命中，免得算到新规则头上。
+    stale: HashSet<ReflexId>,
 }
 
 impl Eval {
     /// 这个范围里一条生效的规则都没有时返回 `None`。
     fn load(tx: &Transaction<'_>, scope: &ReflexScope) -> Result<Option<Self>> {
-        let reflexes = store::list(tx)?;
+        let reflexes = rules_for(tx, scope)?;
         if !reflexes.iter().any(|r| r.enabled && in_scope(r, scope)) {
             return Ok(None);
         }
+        let current: HashMap<ReflexId, Reflex> = store::list(tx)?
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        let stale = reflexes
+            .iter()
+            .filter(|r| current.get(&r.id) != Some(*r))
+            .map(|r| r.id.clone())
+            .collect();
         let states = store::states(tx, &[scope.session.as_str(), PERMANENT_SCOPE])?;
-        Ok(Some(Self::new(
-            scope,
-            reflexes,
-            states,
-            store::next_seq(tx)?,
-        )))
+        let mut eval = Self::new(scope, reflexes, states, store::next_seq(tx)?);
+        eval.stale = stale;
+        Ok(Some(eval))
     }
 
     fn new(
@@ -794,6 +823,7 @@ impl Eval {
             notes: vec![],
             hits: vec![],
             vetoed: HashSet::new(),
+            stale: HashSet::new(),
         }
     }
 
@@ -1025,6 +1055,9 @@ impl Eval {
 
     fn save(&self, tx: &Transaction<'_>) -> Result<()> {
         for key in &self.dirty {
+            if key.0 == PERMANENT_SCOPE && self.stale.contains(&key.1) {
+                continue;
+            }
             let state = self.states[key];
             if state == ReflexState::default() {
                 store::clear_state(tx, &key.0, &key.1)?;
@@ -1033,7 +1066,7 @@ impl Eval {
             }
         }
         let now = now_ms();
-        for (id, outcome) in &self.hits {
+        for (id, outcome) in self.hits.iter().filter(|(id, _)| !self.stale.contains(id)) {
             store::record_hit(
                 tx,
                 id,
@@ -1061,6 +1094,7 @@ mod tests {
             room_id,
             bot_id,
             session: "s1".into(),
+            started_at: None,
         };
         (engine, scope)
     }
@@ -1159,6 +1193,7 @@ mod tests {
 
         let other = ReflexScope {
             session: "s2".into(),
+            started_at: None,
             ..scope.clone()
         };
         assert_eq!(
@@ -1233,6 +1268,7 @@ mod tests {
 
         let other = ReflexScope {
             session: "s2".into(),
+            started_at: None,
             ..scope.clone()
         };
         user(&engine, &other, "stop");
@@ -1260,6 +1296,7 @@ mod tests {
 
         let other = ReflexScope {
             session: "s2".into(),
+            started_at: None,
             ..scope.clone()
         };
         user(&engine, &other, "read");
@@ -1505,6 +1542,7 @@ mod tests {
             .unwrap();
         let other = ReflexScope {
             session: "s2".into(),
+            started_at: None,
             ..scope.clone()
         };
         assert!(engine.reflex_take_pending(&other).unwrap().is_empty());
