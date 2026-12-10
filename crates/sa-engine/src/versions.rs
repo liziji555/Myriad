@@ -232,14 +232,21 @@ impl Engine {
     }
 
     /// 某个版本里的主 Bot（人设、档位、职责都按那个版本），不切换版本、不写数据库。
-    pub fn version_master(&self, id: &str) -> Result<Bot> {
+    /// 那个版本里有好几个主 Bot 时，`prefer` 是其中之一就用它，不然用编号最小的那个。
+    pub fn version_master(&self, id: &str, prefer: Option<&BotId>) -> Result<Bot> {
         let version = self.get_version(id)?;
         let (found, existing) = self.store.read(|c| {
             let team = load_tree(c, version.items.get("team"))?;
             let prompts = load_tree(c, version.items.get("prompts"))?;
-            let found = team
+            let masters: Vec<_> = team
                 .iter()
-                .find(|(_, p)| p.get("is_master").and_then(Value::as_bool) == Some(true))
+                .filter(|(_, p)| p.get("is_master").and_then(Value::as_bool) == Some(true))
+                .collect();
+            let found = masters
+                .iter()
+                .copied()
+                .find(|(key, _)| prefer.is_some_and(|p| p.as_str() == key.as_str()))
+                .or(masters.first().copied())
                 .map(|(key, profile)| {
                     let persona = prompts
                         .get(key)
