@@ -225,7 +225,7 @@ fn clip(text: &str, max: usize) -> String {
 
 /// 给模型看的材料：任务、每个节点的结论和每次工具调用。调用前的方括号是证据要引用的编号。
 fn material(task: &Task, traces: &[(Node, Vec<Value>)]) -> String {
-    let mut out = format!(
+    let out = format!(
         "任务：{}\n范围：{}\n验收：{}\n结果：{} {}\n",
         task.title,
         task.scope,
@@ -233,17 +233,24 @@ fn material(task: &Task, traces: &[(Node, Vec<Value>)]) -> String {
         task.state.as_str(),
         task.note
     );
+    let mut out = sa_engine::redact_secrets(&out);
     for (node, records) in traces {
         let signatures: Vec<String> = node
             .signatures
             .iter()
-            .map(|s| format!("{} {}", s.code.as_str(), s.detail))
+            .map(|s| {
+                format!(
+                    "{} {}",
+                    s.code.as_str(),
+                    sa_engine::redact_secrets(&s.detail)
+                )
+            })
             .collect();
         out.push_str(&format!(
             "\n节点 {}：结论 {}，{}；失败签名：{}\n",
             node.id,
             node.verdict.map_or("无", |v| v.as_str()),
-            node.verdict_note,
+            sa_engine::redact_secrets(&node.verdict_note),
             if signatures.is_empty() {
                 "无".to_string()
             } else {
@@ -572,6 +579,18 @@ mod tests {
         assert_eq!(vetted.entries[0].code, None);
         assert!(vetted.page.is_none());
         assert!(parse("没什么好记的").is_none());
+    }
+
+    #[test]
+    fn secrets_in_signatures_are_hidden_from_the_distiller() {
+        let secret = "sk-live-0123456789abcdefghijklmn";
+        let traces = traced(vec![FailureSignature {
+            code: FailureCode::Test,
+            detail_hash: "h1".into(),
+            detail: format!("token {secret} rejected"),
+        }]);
+        let text = material(&task(), &traces);
+        assert!(!text.contains(secret), "{text}");
     }
 
     #[test]
