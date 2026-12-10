@@ -99,8 +99,9 @@ async fn keep_user_rules(shared: &Arc<Shared>, task: &Task) -> usize {
     };
     let mut requests = Vec::new();
     for message in messages {
-        // 别的任务里说的不算这个任务的。
+        // 别的任务里说的不算这个任务的；从 GitHub 等外面转进来的话不是你说的。
         if message.sender != Sender::User
+            || message.origin.is_some()
             || message.task_id.as_ref().is_some_and(|id| id != &task.id)
         {
             continue;
