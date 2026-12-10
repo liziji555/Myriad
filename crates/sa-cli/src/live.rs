@@ -57,6 +57,8 @@ impl LiveClient {
             bail!("访问令牌无效，无法连接运行中的 sa serve。");
         }
         let base = format!("http://{addr}");
+        // 没有内置加密后端的 rustls 需要先选一个；已经选过时返回 Err，可以忽略。
+        let _ = rustls::crypto::ring::default_provider().install_default();
         // 进化进程连服务时带上身份，服务也按进化进程对待它。
         let mut headers = reqwest::header::HeaderMap::new();
         if sa_engine::Role::from_env() == sa_engine::Role::Evolution {
