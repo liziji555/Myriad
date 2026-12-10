@@ -97,6 +97,11 @@ impl DataDir {
         self.root.join("replay").join("runs")
     }
 
+    /// 受保护目录：留出集考卷、它的成绩和完整性记录。进化进程读不到（P6-4）。
+    pub fn protected(&self) -> PathBuf {
+        self.root.join("protected")
+    }
+
     pub fn token(&self) -> PathBuf {
         self.root.join("token")
     }

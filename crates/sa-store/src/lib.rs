@@ -95,6 +95,8 @@ pub struct Inspection {
     pub schema_version: i64,
     /// `PRAGMA integrity_check` 报告的问题；为空表示通过。
     pub integrity_problems: Vec<String>,
+    /// 审计里记过往留出集里移考卷：受保护目录整个不见时，就不是新装。
+    pub holdout_added: bool,
 }
 
 /// 以只读方式检查一个已有的数据库文件，不创建、不迁移。
@@ -106,9 +108,17 @@ pub fn inspect(path: &Path) -> Result<Inspection> {
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let integrity_problems = rows.into_iter().filter(|r| r != "ok").collect();
+    let holdout_added = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM audit WHERE action = 'replay.holdout_added')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
     Ok(Inspection {
         schema_version,
         integrity_problems,
+        holdout_added,
     })
 }
 

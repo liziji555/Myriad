@@ -142,6 +142,7 @@ pub fn collect(data_dir: &DataDir, env: &dyn Fn(&str) -> Option<String>) -> Vec<
         checks.push(Check::new("MCP 服务", Status::Ok, detail));
     }
     checks.push(check_database(data_dir));
+    checks.push(check_protected(data_dir));
     if let Some(config) = &config {
         checks.push(check_port(SocketAddr::new(
             config.server.host,
@@ -158,6 +159,28 @@ pub fn collect(data_dir: &DataDir, env: &dyn Fn(&str) -> Option<String>) -> Vec<
         )
     });
     checks
+}
+
+/// 受保护目录（留出集和它的成绩）和上次记下的哈希对不对得上。
+fn check_protected(data_dir: &DataDir) -> Check {
+    if sa_engine::Role::from_env() == sa_engine::Role::Evolution {
+        return Check::new("受保护文件", Status::Ok, "进化进程看不到，跳过");
+    }
+    let holdout_added = sa_store::inspect(&data_dir.database())
+        .map(|report| report.holdout_added)
+        .unwrap_or(false);
+    match sa_engine::protected::dir_problems(&data_dir.protected(), holdout_added) {
+        Ok(problems) if problems.is_empty() => Check::new("受保护文件", Status::Ok, "没被改过"),
+        Ok(problems) => Check::new(
+            "受保护文件",
+            Status::Fail,
+            format!(
+                "被改过：{}。看过没问题后用 sa replay holdout check --accept 认可",
+                problems.join("；")
+            ),
+        ),
+        Err(err) => Check::new("受保护文件", Status::Fail, format!("读不了：{err}")),
+    }
 }
 
 fn check_data_dir(data_dir: &DataDir) -> Check {
@@ -438,6 +461,23 @@ mod tests {
         assert!(checks
             .iter()
             .all(|c| c.name != "端口" && c.name != "模型密钥"));
+    }
+
+    #[test]
+    fn a_deleted_protected_dir_fails_once_holdout_was_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = data_dir(&dir);
+        std::fs::create_dir_all(data_dir.root()).unwrap();
+        let store = sa_store::Store::open(&data_dir.database()).unwrap();
+        assert_eq!(check_protected(&data_dir).status, Status::Ok);
+
+        let engine = sa_engine::Engine::new(store).unwrap();
+        engine.audit(sa_engine::Audit::user(
+            sa_engine::protected::HOLDOUT_ADDED,
+            "考卷移进了留出集",
+        ));
+        drop(engine);
+        assert_eq!(check_protected(&data_dir).status, Status::Fail);
     }
 
     #[test]

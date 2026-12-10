@@ -16,6 +16,7 @@ mod messages;
 mod nodes;
 mod plans;
 mod profile;
+pub mod protected;
 mod queue;
 mod reflexes;
 mod replay;
@@ -35,6 +36,7 @@ use sa_protocol::{
 };
 use sa_store::{bots, events, rooms, Store, StoreError};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
@@ -70,10 +72,11 @@ pub use plans::{
 pub use profile::{
     format_estimate, lang_of, model_of, FORM_CODE, MIN_SAMPLES, TASK_RUN_TIER, WEAK_BELOW,
 };
+pub use protected::{Protected, Role, SUITE_HOLDOUT};
 pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, Suspect, TrialReport, REFLEX_TOOL};
 pub use replay::{
-    compare_runs, new_replay_run_id, sign_test, MetricComparison, ReplayComparison, BASELINE_SIZE,
-    SUITE_BASELINE, SUITE_HISTORY,
+    compare_runs, compare_versions, new_replay_run_id, sign_test, MetricComparison,
+    ReplayComparison, BASELINE_SIZE, SUITE_BASELINE, SUITE_HISTORY,
 };
 pub use result_card::{
     extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY, NODE_END_VETO_PREFIX,
@@ -141,6 +144,8 @@ pub struct Engine {
     /// 步骤变化和结束时才把整条消息写回数据库。
     drafts: Mutex<HashMap<MessageId, Message>>,
     live: broadcast::Sender<MessageDelta>,
+    /// 节点结果要不要算进画像、免疫草稿和规则退休的统计。回放时关掉：考试的成败不是平时的成绩。
+    learning: AtomicBool,
 }
 
 impl Engine {
@@ -152,7 +157,17 @@ impl Engine {
             head: watch::Sender::new(head),
             drafts: Mutex::new(HashMap::new()),
             live: broadcast::Sender::new(LIVE_BUFFER),
+            learning: AtomicBool::new(true),
         })
+    }
+
+    /// 节点结果要不要算进画像、免疫草稿和规则退休的统计。默认要；回放时关掉。
+    pub fn set_learning(&self, enabled: bool) {
+        self.learning.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn learning(&self) -> bool {
+        self.learning.load(Ordering::Relaxed)
     }
 
     /// 全新的数据库里放一个默认 Bot 和一个默认房间，让界面打开就有东西。

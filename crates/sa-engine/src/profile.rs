@@ -583,4 +583,31 @@ mod tests {
             .unwrap();
         assert!(engine.self_profile().unwrap().entries.is_empty());
     }
+
+    #[test]
+    fn nodes_finished_while_learning_is_off_are_not_counted_and_draft_nothing() {
+        let (engine, bot, task) = setup();
+        engine
+            .update_plan(&task.id, vec![step("s1", &[])], "初始计划")
+            .unwrap();
+        engine.set_learning(false);
+        for _ in 0..3 {
+            run(&engine, &task, &bot, "s1", false);
+        }
+        assert!(engine.self_profile().unwrap().entries.is_empty());
+        let drafts = engine.list_reflexes().unwrap();
+        assert!(
+            drafts.iter().all(|r| !r.name.starts_with("免疫·")),
+            "{drafts:?}"
+        );
+
+        engine.set_learning(true);
+        run(&engine, &task, &bot, "s1", false);
+        assert_eq!(engine.self_profile().unwrap().entries.len(), 1);
+        assert!(engine
+            .list_reflexes()
+            .unwrap()
+            .iter()
+            .all(|r| !r.name.starts_with("免疫·")));
+    }
 }

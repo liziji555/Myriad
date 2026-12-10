@@ -296,8 +296,10 @@ impl Engine {
                         detail,
                     );
                     let now = now_ms();
-                    sa_store::nodes::record_signature(tx, &sig, now)?;
-                    crate::antigens::after_failure(tx, &sig, now);
+                    if self.learning() {
+                        sa_store::nodes::record_signature(tx, &sig, now)?;
+                        crate::antigens::after_failure(tx, &sig, now);
+                    }
                 }
                 // 人让它继续，就是同意它再花一份任务的额度。
                 let spent = sa_store::usage::task_cost(tx, &task.id)?;
@@ -635,7 +637,7 @@ impl Engine {
             }
             if let Some((node_id, finish)) = &node_finish {
                 if let Ok((_, node_seq)) =
-                    crate::nodes::finish_node_in_tx(tx, node_id, finish, now)?
+                    crate::nodes::finish_node_in_tx(tx, node_id, finish, now, self.learning())?
                 {
                     seq = node_seq;
                 }
