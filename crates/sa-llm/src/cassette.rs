@@ -59,6 +59,11 @@ impl Cassettes {
         self.mode
     }
 
+    /// 录下的响应放在哪个目录。
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// 给模型套上录制层；`Off` 时原样返回。`roots` 是每次运行都可能不同的目录（工作目录、数据目录），规范化时换成占位符。
     pub fn wrap(
         self: &Arc<Self>,

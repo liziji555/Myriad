@@ -36,6 +36,8 @@ mod plan;
 mod project_docs;
 mod reflex;
 mod reflex_judge;
+#[cfg(feature = "evolution")]
+mod replay_turn;
 mod room;
 mod router;
 mod routines;
@@ -54,9 +56,13 @@ pub mod workdir;
 pub use budget::{Budget, Price};
 pub use episode::{MAX_BOT_TURNS, MAX_HOP, MAX_PAIR_ASKS};
 pub use github::{GitHub, DEFAULT_API_BASE};
+#[cfg(feature = "evolution")]
+pub use replay_turn::{IsolatedOutcome, IsolatedTurn};
 pub use routines::Routines;
 #[cfg(feature = "adapters")]
 pub use sa_adapters::telegram::Telegram;
+#[cfg(feature = "evolution")]
+pub use sa_kernel::TurnEnd;
 #[cfg(feature = "adapters")]
 pub use telegram::TelegramOptions;
 pub use watchdog::Watchdog;
