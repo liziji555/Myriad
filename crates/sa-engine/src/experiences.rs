@@ -213,15 +213,15 @@ impl Engine {
 
 /// 判断「是不是同一条」用的键：去掉空白和标点，英文转小写。
 /// 技能候选带脚本，标点和大小写都有意义，只去掉首尾空白。
-const SENTENCE_MARKS: &str = "，。、！？；：,.!?;:…\"'“”‘’「」『』（）()";
+const MEANINGFUL_SYMBOLS: &str = "+#*/\\<>=&|%$@~^_-";
 
 fn body_key(kind: ExperienceKind, body: &str) -> String {
     match kind {
         ExperienceKind::Skill => body.trim().to_string(),
-        // 只去掉空白和断句标点；`+`、`#` 这类符号是内容（`C` 和 `C++` 是两回事）。
+        // 去掉空白和标点；`+`、`#` 这类符号是内容（`C` 和 `C++` 是两回事）。
         ExperienceKind::Strategy | ExperienceKind::Antibody => body
             .chars()
-            .filter(|c| !c.is_whitespace() && !SENTENCE_MARKS.contains(*c))
+            .filter(|c| c.is_alphanumeric() || MEANINGFUL_SYMBOLS.contains(*c))
             .flat_map(char::to_lowercase)
             .collect(),
     }
@@ -456,6 +456,8 @@ mod tests {
         assert_eq!(cpp.body, "以后都用 C++ 写");
         let again = engine.save_experience(strategy("以后都用 C 写")).unwrap();
         assert_eq!(again.id, c.id);
+        let dashed = engine.save_experience(strategy("以后都用 C——写")).unwrap();
+        assert_eq!(dashed.id, c.id);
     }
 
     #[test]
