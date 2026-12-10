@@ -67,6 +67,8 @@ impl LiveClient {
         }
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(2))
+            // 服务只在本机地址上听，令牌不能经过系统代理。
+            .no_proxy()
             .default_headers(headers)
             .build()
             .context("初始化 HTTP 客户端失败")?;
