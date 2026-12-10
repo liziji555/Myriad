@@ -149,10 +149,18 @@ impl App {
         orchestrator.use_checkpoints(data_dir.root().join("checkpoints"));
         orchestrator.use_traces(data_dir.root().join("traces"));
         orchestrator.use_artifacts(data_dir.root().join("artifacts"));
+        #[cfg(feature = "evolution")]
         orchestrator.use_cassettes(sa_llm::Cassettes::new(
             data_dir.cassettes(),
             config.cassettes.mode,
         ));
+        #[cfg(not(feature = "evolution"))]
+        if config.cassettes.mode == sa_llm::CassetteMode::Replay {
+            tracing::warn!(
+                "配置里写了 [cassettes] mode = \"replay\"，但这个版本没有编进自进化特性，\
+                 不会回放录下的响应，每次都真的调用模型。要回放请用 --features evolution 编译。"
+            );
+        }
         orchestrator.use_hooks(config.hooks.clone());
         orchestrator.use_truncated_recoveries(2);
         Ok(Self {

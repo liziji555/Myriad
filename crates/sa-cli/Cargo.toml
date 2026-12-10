@@ -15,7 +15,9 @@ adapters = ["dep:sa-adapters", "sa-orchestrator/adapters", "sa-server/adapters"]
 web-tools = ["sa-tools/web-tools", "sa-orchestrator/web-tools", "sa-server/web-tools"]
 routines = ["sa-orchestrator/routines", "sa-server/routines"]
 team-orchestration = ["sa-orchestrator/team-orchestration", "sa-server/team-orchestration"]
-full = ["adapters", "web-tools", "routines", "team-orchestration"]
+# 自进化的离线重型命令：sa cassette / sa replay / sa evolve 和留出集核对。
+evolution = ["sa-orchestrator/evolution", "sa-server/evolution"]
+full = ["adapters", "web-tools", "routines", "team-orchestration", "evolution"]
 
 [dependencies]
 chrono.workspace = true

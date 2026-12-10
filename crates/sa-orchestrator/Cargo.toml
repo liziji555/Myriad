@@ -11,6 +11,7 @@ adapters = ["dep:sa-adapters"]
 web-tools = ["sa-tools/web-tools"]
 routines = []
 team-orchestration = []
+evolution = []
 
 [[test]]
 name = "telegram"

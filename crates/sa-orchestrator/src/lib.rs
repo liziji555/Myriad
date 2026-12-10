@@ -19,7 +19,7 @@ mod desks;
 #[cfg(feature = "team-orchestration")]
 mod distill;
 mod episode;
-#[cfg(feature = "team-orchestration")]
+#[cfg(all(feature = "team-orchestration", feature = "evolution"))]
 mod evolve;
 mod extensions;
 mod github;

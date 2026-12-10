@@ -9,16 +9,19 @@ use sa_engine::{AuditFilter, BotPatch, BotProfileOptions, Engine, EngineError, R
 use sa_protocol::{
     ApprovalId, AuditPage, Bot, BotId, CheckpointInfo, ConfigVersion, CreateBotRequest,
     CreateLinkRequest, CreateRoomRequest, CreateRoutineRequest, CreateTaskRequest,
-    DecideApprovalRequest, EditQueuedRequest, Experience, ExperienceId, ExperienceState,
-    Extensions, HarnessDesk, Health, ImportReport, ImportTemplateRequest, KnowledgeId,
-    KnowledgePage, Link, LinkId, Message, MessagePage, ModelSettings, ModelTier, Notice, NoticeId,
-    Pairing, PermissionRule, PostMessageRequest, QueuedId, Reflex, ReflexId, ReflexStats,
-    RewindReport, RewindRequest, Room, RoomId, RoomQueue, Routine, RoutineId, RuleId,
-    SaveExperienceRequest, SaveKnowledgeRequest, SaveModelsRequest, SaveReflexRequest, SelfProfile,
-    SetExperienceStateRequest, Share, ShareCall, SharePoll, ShareReply, StopResponse, Task,
-    TaskActionRequest, TaskDetail, TaskId, TeamTemplate, TemplateFile, TestModelRequest,
-    TestModelResult, UpdateBotRequest, UpdateRoomRequest, UpdateRoutineRequest, UsageSummary,
-    VersionDiff,
+    DecideApprovalRequest, EditQueuedRequest, Extensions, HarnessDesk, Health, ImportReport,
+    ImportTemplateRequest, KnowledgeId, KnowledgePage, Link, LinkId, Message, MessagePage,
+    ModelSettings, ModelTier, Notice, NoticeId, Pairing, PermissionRule, PostMessageRequest,
+    QueuedId, Reflex, ReflexId, ReflexStats, RewindReport, RewindRequest, Room, RoomId, RoomQueue,
+    Routine, RoutineId, RuleId, SaveKnowledgeRequest, SaveModelsRequest, SaveReflexRequest, Share,
+    ShareCall, SharePoll, ShareReply, StopResponse, Task, TaskActionRequest, TaskDetail, TaskId,
+    TeamTemplate, TemplateFile, TestModelRequest, TestModelResult, UpdateBotRequest,
+    UpdateRoomRequest, UpdateRoutineRequest, UsageSummary, VersionDiff,
+};
+#[cfg(feature = "evolution")]
+use sa_protocol::{
+    Experience, ExperienceId, ExperienceState, SaveExperienceRequest, SelfProfile,
+    SetExperienceStateRequest,
 };
 use serde::Deserialize;
 
@@ -623,6 +626,7 @@ pub async fn get_node(
     Ok(Json(node))
 }
 
+#[cfg(feature = "evolution")]
 #[derive(Deserialize)]
 pub struct TracePageQuery {
     #[serde(default)]
@@ -630,6 +634,7 @@ pub struct TracePageQuery {
     limit: Option<usize>,
 }
 
+#[cfg(feature = "evolution")]
 #[derive(serde::Serialize)]
 pub struct TracePage {
     items: Vec<serde_json::Value>,
@@ -637,6 +642,7 @@ pub struct TracePage {
 }
 
 /// 一个节点的轨迹，分页读。
+#[cfg(feature = "evolution")]
 pub async fn node_trace(
     State(state): State<AppState>,
     Path(node_id): Path<sa_protocol::NodeId>,
@@ -649,6 +655,7 @@ pub async fn node_trace(
     Ok(Json(TracePage { items, total }))
 }
 
+#[cfg(feature = "evolution")]
 #[derive(Deserialize)]
 pub struct TraceSearchQuery {
     node: Option<String>,
@@ -659,12 +666,14 @@ pub struct TraceSearchQuery {
     limit: Option<u32>,
 }
 
+#[cfg(feature = "evolution")]
 #[derive(serde::Serialize)]
 pub struct TraceItems {
     items: Vec<serde_json::Value>,
 }
 
 /// 按节点、任务、失败签名（如 `F-TEST`）、开始时间（毫秒）和文字查轨迹。
+#[cfg(feature = "evolution")]
 pub async fn search_traces(
     State(state): State<AppState>,
     Query(query): Query<TraceSearchQuery>,
@@ -695,6 +704,7 @@ pub struct VersionList {
 
 /// 全部配置版本，新的在前。
 /// 自我画像：每一格的历史成绩和每个配置版本的预估准确度（P3-4）。
+#[cfg(feature = "evolution")]
 pub async fn self_profile(State(state): State<AppState>) -> Result<Json<SelfProfile>, AppError> {
     Ok(Json(
         blocking(&state, |engine| engine.self_profile()).await?,
@@ -1240,6 +1250,7 @@ pub async fn api_not_found() -> AppError {
     AppError::new(StatusCode::NOT_FOUND, "not_found", "没有这个接口")
 }
 
+#[cfg(feature = "evolution")]
 #[derive(Deserialize)]
 pub struct ExperienceQuery {
     state: Option<String>,
@@ -1250,6 +1261,7 @@ pub struct ExperienceQuery {
 }
 
 /// 经验库：给了失败签名按签名取，给了文字按全文搜，都没给就按状态列。
+#[cfg(feature = "evolution")]
 pub async fn list_experiences(
     State(state): State<AppState>,
     query: Result<Query<ExperienceQuery>, QueryRejection>,
@@ -1282,6 +1294,7 @@ pub async fn list_experiences(
     ))
 }
 
+#[cfg(feature = "evolution")]
 pub async fn create_experience(
     State(state): State<AppState>,
     body: Result<Json<SaveExperienceRequest>, JsonRejection>,
@@ -1291,6 +1304,7 @@ pub async fn create_experience(
     Ok((StatusCode::CREATED, Json(experience)))
 }
 
+#[cfg(feature = "evolution")]
 pub async fn get_experience(
     State(state): State<AppState>,
     Path(id): Path<ExperienceId>,
@@ -1300,6 +1314,7 @@ pub async fn get_experience(
     ))
 }
 
+#[cfg(feature = "evolution")]
 pub async fn set_experience_state(
     State(state): State<AppState>,
     Path(id): Path<ExperienceId>,

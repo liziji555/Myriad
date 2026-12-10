@@ -2,10 +2,12 @@
 
 mod app;
 mod audit;
+#[cfg(feature = "evolution")]
 mod cassette;
 mod chat;
 mod config;
 mod doctor;
+#[cfg(feature = "evolution")]
 mod evolve;
 mod extensions;
 mod link;
@@ -14,6 +16,7 @@ mod paths;
 mod plugin;
 mod profile;
 mod remote;
+#[cfg(feature = "evolution")]
 mod replay;
 mod routine;
 mod scaffold;
@@ -34,6 +37,12 @@ pub use serve::serve_until;
 pub use update::{check_desktop_update, download_desktop_installer, DesktopUpdateInfo};
 
 use clap::{Parser, Subcommand};
+
+/// 默认构建没有编进自进化命令时的提示。
+#[cfg(not(feature = "evolution"))]
+const EVOLUTION_MISSING: &str =
+    "这个版本没有编进自进化命令（sa cassette / sa replay / sa evolve）。\n\
+要用的话，从源码用 `cargo build --release -p sa-cli --features evolution,team-orchestration` 编一个带自进化的版本（回放任务要用团队任务编排）。";
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -118,11 +127,13 @@ enum Command {
         json: bool,
     },
     /// 录下的模型响应：录了多少条，回放命中多少次
+    #[cfg(feature = "evolution")]
     Cassette {
         #[command(subcommand)]
         command: cassette::CassetteCommand,
     },
     /// 回放任务：验收通过的代码任务存成的考卷（不能和 sa serve 同时运行）
+    #[cfg(feature = "evolution")]
     Replay {
         #[command(subcommand)]
         command: replay::ReplayCommand,
@@ -133,9 +144,17 @@ enum Command {
         command: version::VersionCommand,
     },
     /// 进化候选：列出、查看、手动提交（只改一处）、淘汰（不能和 sa serve 同时运行）
+    #[cfg(feature = "evolution")]
     Evolve {
         #[command(subcommand)]
         command: evolve::EvolveCommand,
+    },
+    /// 自进化命令（cassette、replay、evolve）：这个版本没编进来
+    #[cfg(not(feature = "evolution"))]
+    #[command(name = "evolve", alias = "replay", alias = "cassette", hide = true)]
+    Evolution {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<String>,
     },
     /// 检查配置、密钥、数据库、端口是否正常（加 --json 导出脱敏诊断报告）
     Doctor {
@@ -178,10 +197,18 @@ pub fn run() -> ExitCode {
         Command::Audit(args) => audit::run(&data_dir, args),
         Command::Trace { command } => trace::run(&data_dir, command),
         Command::Profile { json } => profile::run(&data_dir, json),
+        #[cfg(feature = "evolution")]
         Command::Cassette { command } => cassette::run(&data_dir, command),
+        #[cfg(feature = "evolution")]
         Command::Replay { command } => replay::run(&data_dir, command),
         Command::Version { command } => version::run(&data_dir, command),
+        #[cfg(feature = "evolution")]
         Command::Evolve { command } => evolve::run(&data_dir, command),
+        #[cfg(not(feature = "evolution"))]
+        Command::Evolution { .. } => {
+            eprintln!("{EVOLUTION_MISSING}");
+            Ok(ExitCode::FAILURE)
+        }
         Command::Doctor { json } => Ok(doctor::run_with_options(&data_dir, json)),
         Command::Update(args) => update::run(args).map(|()| ExitCode::SUCCESS),
     });

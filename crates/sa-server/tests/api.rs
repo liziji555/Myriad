@@ -2056,6 +2056,7 @@ async fn artifacts_are_read_in_pages_over_http() {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
+#[cfg(feature = "evolution")]
 #[tokio::test]
 async fn node_trace_and_trace_search_endpoints_work_over_http() {
     let (app, engine) = app();
@@ -2205,6 +2206,7 @@ async fn editing_a_prompt_creates_a_version_that_can_be_rolled_back() {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
+#[cfg(feature = "evolution")]
 #[tokio::test]
 async fn the_self_profile_starts_empty() {
     let (app, _engine) = app();
@@ -2215,6 +2217,7 @@ async fn the_self_profile_starts_empty() {
     assert_eq!(profile["calibration"], serde_json::json!([]));
 }
 
+#[cfg(feature = "evolution")]
 #[tokio::test]
 async fn experiences_and_knowledge_pages_round_trip_over_http() {
     let (app, _engine) = app();
