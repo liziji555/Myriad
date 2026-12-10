@@ -1040,9 +1040,18 @@ impl Eval {
                 reflex.message.clone()
             };
             if reflex.mode == ReflexMode::Observe {
+                // 旧版本的规则已经换了内容，误拦记到它头上会算给现在这条。
+                let misfire = if self.stale.contains(&reflex.id) {
+                    String::new()
+                } else {
+                    format!(
+                        "不该拦的话用 reflex 工具 action=misfire、id={} 记一次误拦。",
+                        reflex.id
+                    )
+                };
                 self.notes.push(format!(
-                    "【规则「{}」观察中，这次没拦】本来会拦下：{reason}。不该拦的话用 reflex 工具 action=misfire、id={} 记一次误拦。",
-                    reflex.name, reflex.id
+                    "【规则「{}」观察中，这次没拦】本来会拦下：{reason}。{misfire}",
+                    reflex.name
                 ));
                 self.hits.push((reflex.id.clone(), "shadow"));
                 continue;
