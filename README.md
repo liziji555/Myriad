@@ -3,7 +3,7 @@
 > 简洁、轻快、可 DIY 的 Rust + Tauri 2 Agent Harness 地基（原名 SuperAgent，命令行仍为 `sa`，完全兼容 v1 数据与配置）。
 
 **2.0 核心特性**：
-- **极简轻量内核**：CLI 二进制 **14.5 MB**（空闲内存 ~12.6 MB，冷启动 ~90 ms），桌面端 **17.0 MB**；非核心模块（Telegram/GitHub 渠道、联网工具、定时任务、多 Bot 任务编排）已解耦为可选特性（`--features full` 可编回完整版），旧版 `v1.2.3` 数据库与配置零改动直接升级。
+- **极简轻量内核**：发布版 CLI 二进制约 **16.7 MB**（含多 Bot 任务编排，空闲内存 ~15.3 MB，冷启动 ~70 ms）；其余非核心模块（Telegram/GitHub 渠道、联网工具、定时任务）已解耦为可选特性（`--features full` 可编回完整版），旧版 `v1.2.3` 数据库与配置零改动直接升级。
 - **开箱即用的基础能力**：内置 Agent + Claude Code / Codex / OpenCode / Gemini / Kimi / ACP 驱动、13 个本地编码工具、审批卡、文件检查点回滚、跨会话记忆、规划模式、MCP 与本地技能。
 - **T3 风格极简三栏外壳与双色主题引擎**：默认跟随系统明暗（深色 Obsidian / 浅色 Paper / 冷灰 Slate），支持「底色 + 强调色」实时双色 DIY；右侧详情栏默认收起，全部面板按需懒加载。
 - **自己动手 DIY 插件**：提供 `sa plugin new / test / install` 全流程脚手架与协议测试，并内置 3 个零依赖官方示范插件（`plugins/web-reader`、`plugins/safety-guard`、`plugins/quick-notes`）。
