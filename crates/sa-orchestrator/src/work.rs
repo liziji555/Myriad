@@ -1843,6 +1843,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
     {
         Ok(committed_task) => {
             if outcome_was_dropped && committed_task.state == TaskState::Dropped {
+                crate::distill::spawn(shared, &committed_task);
                 dispatch_task_end_hook(
                     shared,
                     &committed_task,
@@ -1850,6 +1851,9 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                     Some(fence.root()),
                 )
                 .await;
+            } else if stopped {
+                // 被人停下或取消：这次运行的轨迹已经写完，现在提炼。
+                crate::distill::spawn(shared, &committed_task);
             }
             if let Some(nid) = failed_node_for_master {
                 let engine = shared.engine.clone();
@@ -1921,7 +1925,6 @@ async fn dispatch_task_end_hook(
     bot: Option<String>,
     workdir: Option<&Path>,
 ) {
-    crate::distill::spawn(shared, task);
     if shared
         .plugins
         .registry()
@@ -3047,6 +3050,7 @@ impl Orchestrator {
             Ok(task)
         })
         .await?;
+        crate::distill::spawn(&self.shared, &task);
         kick(&self.shared);
         Ok(task)
     }
@@ -3122,6 +3126,7 @@ impl Orchestrator {
         })
         .await?;
         cleanup(shared, id).await;
+        crate::distill::spawn(shared, &task);
         dispatch_task_end_hook(shared, &task, None, Some(shared.settings.fence.root())).await;
         Ok(task)
     }
@@ -3155,9 +3160,10 @@ impl Orchestrator {
             Ok(task)
         })
         .await?;
-        // 有运行在进行：停下它，目录由它收尾时删。没有：现在就删。
+        // 有运行在进行：停下它，目录由它收尾时删，轨迹写完后由它提炼。没有：现在就删、现在提炼。
         if !self.stop_task(id) {
             cleanup(&self.shared, id).await;
+            crate::distill::spawn(&self.shared, &task);
         }
         dispatch_task_end_hook(
             &self.shared,
