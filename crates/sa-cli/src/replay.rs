@@ -260,10 +260,10 @@ async fn attempt(
     dir: &Path,
     run: &mut ReplayRun,
 ) -> Result<App> {
+    // 先开 App：它会把模型和 GitHub 这些密钥从命令的环境变量里藏起来，改前那遍验收命令也拿不到。
+    let app = open(dir)?;
     let before = run_checks(dir, &replay.checks).await?;
     run.passed_before = Some(before.iter().all(|check| check.passed));
-
-    let app = open(dir)?;
     let cassettes = data_dir.cassettes();
     app.orchestrator.use_cassettes(sa_llm::Cassettes::new(
         cassettes.clone(),
