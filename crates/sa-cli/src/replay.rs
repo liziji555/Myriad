@@ -233,7 +233,7 @@ pub(crate) async fn replay_one(
         created_at: sa_engine::now_ms(),
     };
     let result = match add_worktree(&repo, &dir, &replay.start_commit).await {
-        Ok(()) => attempt(data_dir, replay, options, open, &dir, &mut run).await,
+        Ok(workspace) => attempt(data_dir, replay, options, open, &workspace, &mut run).await,
         Err(error) => Err(error),
     };
     remove_worktree(&repo, &dir).await;
@@ -422,15 +422,24 @@ async fn run_checks(dir: &Path, checks: &[String]) -> Result<Vec<ReplayCheck>> {
     Ok(out)
 }
 
-/// 在 `dir` 开一个停在 `commit` 上的 git 工作树。
-async fn add_worktree(repo: &Path, dir: &Path, commit: &str) -> Result<()> {
+/// 在 `dir` 开一个停在 `commit` 上的 git 工作树，返回工作目录：
+/// 原来的工作目录是仓库里的子目录时，回放也在对应的子目录里做。
+async fn add_worktree(repo: &Path, dir: &Path, commit: &str) -> Result<PathBuf> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let dir_arg = dir.to_string_lossy();
     git(repo, &["worktree", "add", "--detach", &dir_arg, commit])
         .await
-        .with_context(|| format!("没能在 {} 的 {commit} 上开独立目录", repo.display()))
+        .with_context(|| format!("没能在 {} 的 {commit} 上开独立目录", repo.display()))?;
+    let prefix = git(repo, &["rev-parse", "--show-prefix"]).await?;
+    let workspace = dir.join(prefix.trim().trim_end_matches('/'));
+    anyhow::ensure!(
+        workspace.is_dir(),
+        "起始提交里没有工作目录 {}",
+        prefix.trim()
+    );
+    Ok(workspace)
 }
 
 /// 删掉回放用的独立目录。仓库已经没了时直接删文件夹。
@@ -448,7 +457,7 @@ async fn remove_worktree(repo: &Path, dir: &Path) {
     }
 }
 
-async fn git(repo: &Path, args: &[&str]) -> Result<()> {
+async fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let output = tokio::process::Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -457,7 +466,7 @@ async fn git(repo: &Path, args: &[&str]) -> Result<()> {
         .await
         .context("找不到 git")?;
     if output.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim())
     }
@@ -622,6 +631,26 @@ mod tests {
             engine.list_experiences(None, 100).unwrap().is_empty(),
             "回放不该提炼经验"
         );
+    }
+
+    #[tokio::test]
+    async fn a_replay_of_a_subdirectory_workspace_works_in_the_same_subdirectory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("ws");
+        std::fs::create_dir_all(repo.join("app")).unwrap();
+        std::fs::write(repo.join("app").join("a.txt"), "一\n").unwrap();
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "init"]);
+        let commit = git_in(&repo, &["rev-parse", "HEAD"]);
+        let dir = tmp.path().join("replay").join("rr_x");
+        let workspace = add_worktree(&repo.join("app"), &dir, &commit)
+            .await
+            .unwrap();
+        assert_eq!(workspace, dir.join("app"));
+        assert!(workspace.join("a.txt").is_file());
+        remove_worktree(&repo.join("app"), &dir).await;
+        assert!(!dir.exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]
