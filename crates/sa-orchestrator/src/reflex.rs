@@ -807,6 +807,7 @@ mod tests {
                 room_id: room,
                 bot_id: bot.id.clone(),
                 session: "s".into(),
+                started_at: None,
             },
             bot,
             transcript: dir.path().join("none.jsonl"),

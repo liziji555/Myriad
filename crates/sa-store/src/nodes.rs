@@ -129,6 +129,16 @@ pub fn list_active_by_source_kind(conn: &Connection, kind: NodeSourceKind) -> Re
     rows.map(|row| row?).collect()
 }
 
+/// 还没结束的节点里最早的开始时间。
+pub fn oldest_active_start(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MIN(started_at) FROM nodes
+         WHERE state NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out', 'interrupted', 'reported')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// 同一房间同一 Bot 在 `node` 跑的这段时间里还有没有别的节点在跑。
 pub fn overlaps_another(
     conn: &Connection,
