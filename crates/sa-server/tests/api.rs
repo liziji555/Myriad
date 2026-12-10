@@ -2359,6 +2359,21 @@ async fn evolve_candidates_are_listed_submitted_and_rejected_over_http() {
         .await
         .unwrap();
     assert_eq!(neither.status(), StatusCode::BAD_REQUEST);
+    let both = serde_json::json!({
+        "method": "文本梯度",
+        "item": "prompts",
+        "entry": master.id.to_string(),
+        "value": { "persona": "两个都给" },
+        "remove": true,
+        "note": "既改又删",
+    })
+    .to_string();
+    let both = app
+        .clone()
+        .oneshot(post("/api/evolve/candidates", &both))
+        .await
+        .unwrap();
+    assert_eq!(both.status(), StatusCode::BAD_REQUEST);
 
     let detail: sa_server::CandidateDetail = json(
         app.clone()

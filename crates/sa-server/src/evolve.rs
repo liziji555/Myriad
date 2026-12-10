@@ -124,7 +124,14 @@ pub async fn submit_candidate(
 ) -> Result<(StatusCode, Json<Candidate>), AppError> {
     let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
     let value = match (body.value, body.remove) {
-        (_, true) => None,
+        (Some(_), true) => {
+            return Err(AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                "value 和 remove 只能给一个",
+            ))
+        }
+        (None, true) => None,
         (Some(value), false) => Some(value),
         (None, false) => {
             return Err(AppError::new(
