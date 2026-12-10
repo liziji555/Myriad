@@ -41,7 +41,13 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
                 for t in &tasks {
                     let title = t.prompt.lines().next().unwrap_or("");
                     let short: String = t.start_commit.chars().take(7).collect();
-                    writeln!(out, "{}\t{}\t{short}\t{title}\t{}", t.id, t.suite, t.check)?;
+                    writeln!(
+                        out,
+                        "{}\t{}\t{short}\t{title}\t{}",
+                        t.id,
+                        t.suite,
+                        t.checks.join("；")
+                    )?;
                 }
             }
             Ok(ExitCode::SUCCESS)

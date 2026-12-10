@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use sa_protocol::{Millis, TaskId};
 use serde::Serialize;
 
-const COLUMNS: &str = "id, suite, repo, start_commit, prompt, check_cmd, source_task, created_at";
+const COLUMNS: &str = "id, suite, repo, start_commit, prompt, checks, source_task, created_at";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReplayTask {
@@ -16,8 +16,8 @@ pub struct ReplayTask {
     pub repo: String,
     pub start_commit: String,
     pub prompt: String,
-    /// 改之后要通过的验收命令。
-    pub check: String,
+    /// 改之后要通过的验收命令，按计划顺序，每条单独跑（不拼成一行，免得 `||`、`set -e`、`#` 互相影响）。
+    pub checks: Vec<String>,
     pub source_task: Option<TaskId>,
     pub created_at: Millis,
 }
@@ -31,7 +31,7 @@ pub fn insert(conn: &Connection, task: &ReplayTask) -> Result<()> {
             task.repo,
             task.start_commit,
             task.prompt,
-            task.check,
+            serde_json::to_string(&task.checks).unwrap_or_else(|_| "[]".into()),
             task.source_task.as_ref().map(TaskId::as_str),
             task.created_at,
         ],
@@ -73,7 +73,9 @@ fn read(row: &Row<'_>) -> rusqlite::Result<ReplayTask> {
         repo: row.get(2)?,
         start_commit: row.get(3)?,
         prompt: row.get(4)?,
-        check: row.get(5)?,
+        checks: serde_json::from_str(&row.get::<_, String>(5)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e))
+        })?,
         source_task: row.get::<_, Option<String>>(6)?.map(TaskId::from),
         created_at: row.get(7)?,
     })

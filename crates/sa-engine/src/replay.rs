@@ -77,7 +77,7 @@ impl Engine {
                 repo: workdir.source.clone(),
                 start_commit: workdir.base_ref.trim().to_string(),
                 prompt: prompt.trim().to_string(),
-                check: join_checks(&checks),
+                checks,
                 source_task: Some(task_id.clone()),
                 created_at: now_ms(),
             };
@@ -90,31 +90,5 @@ impl Engine {
     /// 按存进来的先后列出回放任务；`suite` 为空时列出全部。
     pub fn list_replay_tasks(&self, suite: Option<&str>) -> Result<Vec<ReplayTask>> {
         Ok(self.store.read(|c| store::list(c, suite))?)
-    }
-}
-
-/// 多条命令各自加括号再用 `&&` 连起来，后一条里的 `||` 不会吞掉前一条的失败。
-fn join_checks(checks: &[String]) -> String {
-    match checks {
-        [only] => only.clone(),
-        _ => checks
-            .iter()
-            .map(|c| format!("({c})"))
-            .collect::<Vec<_>>()
-            .join(" && "),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::join_checks;
-
-    #[test]
-    fn a_fallback_in_one_check_does_not_hide_another_check_failing() {
-        assert_eq!(join_checks(&["cargo test".into()]), "cargo test");
-        assert_eq!(
-            join_checks(&["false".into(), "test -f a || true".into()]),
-            "(false) && (test -f a || true)"
-        );
     }
 }

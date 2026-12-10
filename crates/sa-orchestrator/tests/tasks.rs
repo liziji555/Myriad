@@ -1305,7 +1305,7 @@ async fn an_accepted_git_task_with_a_check_command_becomes_a_replay_task() {
     let replay = &saved[0];
     assert_eq!(replay.suite, sa_engine::SUITE_BASELINE);
     assert_eq!(replay.start_commit, start_commit);
-    assert_eq!(replay.check, "test -f b.txt");
+    assert_eq!(replay.checks, ["test -f b.txt"]);
     assert_eq!(replay.source_task.as_ref(), Some(&task.id));
     assert!(replay.prompt.starts_with("加 b.txt"), "{}", replay.prompt);
     assert_eq!(
