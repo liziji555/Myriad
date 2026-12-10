@@ -212,7 +212,9 @@ pub(crate) async fn replay_one(
     open: &dyn Fn(&Path) -> Result<App>,
 ) -> Result<ReplayRun> {
     let id = sa_engine::new_replay_run_id();
+    // git 在仓库里跑，数据目录是相对路径时要先换成绝对路径。
     let dir = data_dir.replay_runs().join(&id);
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
     let repo = PathBuf::from(&replay.repo);
     let started = Instant::now();
     let mut run = ReplayRun {
