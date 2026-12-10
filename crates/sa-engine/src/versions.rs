@@ -231,24 +231,33 @@ impl Engine {
         Ok(self.store.read(|c| load_tree(c, version.items.get(item)))?)
     }
 
-    /// 某个版本里的一个 Bot（人设、档位、职责都按那个版本），不切换版本、不写数据库。
-    pub fn version_bot(&self, id: &str, bot: &BotId) -> Result<Bot> {
+    /// 某个版本里的主 Bot（人设、档位、职责都按那个版本），不切换版本、不写数据库。
+    pub fn version_master(&self, id: &str) -> Result<Bot> {
         let version = self.get_version(id)?;
-        let (profile, persona, existing) = self.store.read(|c| {
+        let (found, existing) = self.store.read(|c| {
             let team = load_tree(c, version.items.get("team"))?;
             let prompts = load_tree(c, version.items.get("prompts"))?;
-            let persona = prompts
-                .get(bot.as_str())
-                .and_then(|p| p.get("persona"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            Ok((team.get(bot.as_str()).cloned(), persona, bots::get(c, bot)?))
+            let found = team
+                .iter()
+                .find(|(_, p)| p.get("is_master").and_then(Value::as_bool) == Some(true))
+                .map(|(key, profile)| {
+                    let persona = prompts
+                        .get(key)
+                        .and_then(|p| p.get("persona"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    (key.clone(), profile.clone(), persona)
+                });
+            let existing = match &found {
+                Some((key, ..)) => bots::get(c, &BotId::from(key.clone()))?,
+                None => None,
+            };
+            Ok((found, existing))
         })?;
-        let profile = profile.ok_or_else(|| {
-            EngineError::NotFound(format!("版本 {} 里没有 Bot {bot}", version.id))
-        })?;
-        bot_in_version(bot.as_str(), &profile, &persona, existing, now_ms())
+        let (key, profile, persona) = found
+            .ok_or_else(|| EngineError::NotFound(format!("版本 {} 里没有主 Bot", version.id)))?;
+        bot_in_version(&key, &profile, &persona, existing, now_ms())
     }
 
     /// 从 `from` 到 `to` 逐项比较，只列有变化的项和条目。
