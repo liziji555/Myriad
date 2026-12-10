@@ -193,7 +193,7 @@ impl TraceRecorder {
     pub fn input(&self, text: &str, steer: bool) {
         self.push(
             "input",
-            json!({ "steer": steer, "content": clip_output(text) }),
+            json!({ "steer": steer, "content": clip_output(&redact_secrets(text)) }),
         );
     }
 
