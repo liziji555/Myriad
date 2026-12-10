@@ -195,7 +195,13 @@ fn rule_of(value: &Value) -> Result<Reflex> {
 }
 
 /// 改完后的整套规则还要连得上：引用的 Bot、房间和规则都在，去掉的规则没人引用。
-fn check_rules(tx: &Transaction<'_>, rules: &Tree, team: &Tree, entry: &str) -> Result<()> {
+fn check_rules(
+    tx: &Transaction<'_>,
+    rules: &Tree,
+    team: &Tree,
+    entry: &str,
+    old: Option<&Value>,
+) -> Result<()> {
     let mut all = HashMap::new();
     for value in rules.values() {
         let rule = rule_of(value)?;
@@ -221,13 +227,19 @@ fn check_rules(tx: &Transaction<'_>, rules: &Tree, team: &Tree, entry: &str) -> 
             return Err(invalid(format!("没有房间 {room}")));
         }
     }
-    // 停用的规则不进版本快照，但还在库里，别的规则照样能引用它。
-    for stored in sa_store::reflexes::list(tx)? {
-        if stored.id != id {
-            all.entry(stored.id.clone()).or_insert(stored);
+    // 停用的规则不进版本快照，父版本里这条规则原来就引用着的可以留着，新加的引用必须在快照里。
+    let inherited: Vec<ReflexId> = match old {
+        Some(old) => {
+            let old = rule_of(old)?;
+            old.inputs.into_iter().chain(old.inhibitors).collect()
         }
-    }
-    check_links(all, &rule)
+        None => Vec::new(),
+    };
+    let mut linked = rule.clone();
+    let kept = |x: &ReflexId| all.contains_key(x) || !inherited.contains(x);
+    linked.inputs.retain(kept);
+    linked.inhibitors.retain(kept);
+    check_links(all, &linked)
 }
 
 fn submit_in_tx(tx: &Transaction<'_>, new: &NewCandidate) -> Result<Candidate> {
@@ -272,7 +284,7 @@ fn submit_in_tx(tx: &Transaction<'_>, new: &NewCandidate) -> Result<Candidate> {
         None => tree.remove(entry),
     };
     if item == "strategies" {
-        check_rules(tx, &tree, &team, entry)?;
+        check_rules(tx, &tree, &team, entry, old.as_ref())?;
     }
     let mut hashes = parent.items.clone();
     hashes.insert(item.to_string(), write_tree(tx, &tree)?);
@@ -675,6 +687,14 @@ mod tests {
         engine
             .submit_candidate(&rule_change("r_logic", Some(logic)))
             .unwrap();
+        let mut other = sensor("r_other", "");
+        other["kind"] = json!("logic");
+        other["event"] = json!(null);
+        other["pattern"] = json!(null);
+        other["inputs"] = json!(["r_sense"]);
+        assert!(engine
+            .submit_candidate(&rule_change("r_other", Some(other)))
+            .is_err());
     }
 
     #[test]
