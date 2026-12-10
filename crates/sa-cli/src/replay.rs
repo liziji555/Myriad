@@ -226,16 +226,20 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        ReplayCommand::Save { task } => match engine.save_replay_task(&TaskId::from(task))? {
-            Ok(t) => {
-                writeln!(out, "{}（{}）", t.id, t.suite)?;
-                Ok(ExitCode::SUCCESS)
+        ReplayCommand::Save { task } => {
+            // 已经移进留出集的不再存回搜索集。进化进程看不到留出集，这一步不查。
+            if Role::from_env() == Role::Core {
+                let holdout = protected(data_dir, &engine).holdout_tasks()?;
+                if let Some(t) = holdout
+                    .iter()
+                    .find(|t| t.source_task.as_ref().is_some_and(|s| s.as_str() == task))
+                {
+                    writeln!(out, "{}（{}）", t.id, t.suite)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
             }
-            Err(reason) => {
-                eprintln!("存不了：{reason}");
-                Ok(ExitCode::FAILURE)
-            }
-        },
+            save(&engine, &task, &mut out)
+        }
         ReplayCommand::Runs { replay, json } => {
             let runs = engine.list_replay_runs(replay.as_deref())?;
             if json {
@@ -264,6 +268,19 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
         }
         ReplayCommand::Holdout { command } => holdout(data_dir, &engine, command, &mut out),
         ReplayCommand::Run { .. } => unreachable!("上面已经处理"),
+    }
+}
+
+fn save(engine: &Engine, task: &str, out: &mut impl Write) -> Result<ExitCode> {
+    match engine.save_replay_task(&TaskId::from(task.to_string()))? {
+        Ok(t) => {
+            writeln!(out, "{}（{}）", t.id, t.suite)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(reason) => {
+            eprintln!("存不了：{reason}");
+            Ok(ExitCode::FAILURE)
+        }
     }
 }
 
