@@ -1106,6 +1106,7 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
                         require_approval: false,
                     });
                 }
+                #[cfg(feature = "evolution")]
                 if bot.role.trim() == sa_engine::EVOLUTION_ROLE {
                     tools.register(crate::evolve::CandidateWorkcopyTool {
                         engine: shared.engine.clone(),

@@ -149,6 +149,7 @@ impl App {
         orchestrator.use_checkpoints(data_dir.root().join("checkpoints"));
         orchestrator.use_traces(data_dir.root().join("traces"));
         orchestrator.use_artifacts(data_dir.root().join("artifacts"));
+        #[cfg(feature = "evolution")]
         orchestrator.use_cassettes(sa_llm::Cassettes::new(
             data_dir.cassettes(),
             config.cassettes.mode,

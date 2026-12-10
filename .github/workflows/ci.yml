@@ -37,6 +37,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
+      - name: 自进化特性（evolution）测试
+        run: cargo test -p sa-cli -p sa-server --features sa-cli/evolution,sa-server/evolution
       - name: 插件协议化石兼容测试（02 §8.3）
         run: cargo test -p sa-plugin --test fossil_compat -- --nocapture
       - name: SDK 与 Schema 一致性及三语言单元测试（P2-8）

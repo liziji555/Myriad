@@ -134,6 +134,26 @@ pub(crate) struct GithubHook {
     pub options: github_events::Options,
 }
 
+/// 轨迹、画像、经验库这些自进化接口只在带 `evolution` 特性的版本里有。
+fn evolution_routes() -> Router<AppState> {
+    let router = Router::new();
+    #[cfg(feature = "evolution")]
+    let router = router
+        .route("/nodes/{node_id}/trace", get(routes::node_trace))
+        .route("/trace/search", get(routes::search_traces))
+        .route("/profile", get(routes::self_profile))
+        .route(
+            "/experiences",
+            get(routes::list_experiences).post(routes::create_experience),
+        )
+        .route("/experiences/{id}", get(routes::get_experience))
+        .route(
+            "/experiences/{id}/state",
+            post(routes::set_experience_state),
+        );
+    router
+}
+
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/rooms", get(routes::list_rooms).post(routes::create_room))
@@ -227,19 +247,7 @@ pub fn router(state: AppState) -> Router {
         .route("/tasks/{task_id}/result", get(routes::task_result))
         .route("/tasks/{task_id}/diff", get(routes::task_diff))
         .route("/nodes/{node_id}", get(routes::get_node))
-        .route("/nodes/{node_id}/trace", get(routes::node_trace))
-        .route("/trace/search", get(routes::search_traces))
         .route("/artifacts/{artifact}", get(routes::get_artifact))
-        .route("/profile", get(routes::self_profile))
-        .route(
-            "/experiences",
-            get(routes::list_experiences).post(routes::create_experience),
-        )
-        .route("/experiences/{id}", get(routes::get_experience))
-        .route(
-            "/experiences/{id}/state",
-            post(routes::set_experience_state),
-        )
         .route(
             "/knowledge",
             get(routes::list_knowledge).post(routes::create_knowledge),
@@ -311,6 +319,7 @@ pub fn router(state: AppState) -> Router {
         .route("/templates/rooms/{room_id}", get(routes::export_room))
         .route("/templates/import", post(routes::import_team))
         .route("/events", get(sse::events))
+        .merge(evolution_routes())
         .fallback(routes::api_not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),

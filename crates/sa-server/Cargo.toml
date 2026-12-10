@@ -11,12 +11,13 @@ adapters = ["dep:sa-adapters", "sa-orchestrator/adapters"]
 web-tools = ["sa-orchestrator/web-tools"]
 routines = ["sa-orchestrator/routines"]
 team-orchestration = ["sa-orchestrator/team-orchestration"]
+evolution = ["sa-orchestrator/evolution"]
 
 [dependencies]
 axum.workspace = true
 futures-util.workspace = true
 mime_guess.workspace = true
-rust-embed.workspace = true
+miniz_oxide.workspace = true
 sa-adapters = { workspace = true, optional = true }
 sa-engine.workspace = true
 sa-orchestrator.workspace = true
@@ -26,6 +27,9 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[build-dependencies]
+miniz_oxide.workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1"
