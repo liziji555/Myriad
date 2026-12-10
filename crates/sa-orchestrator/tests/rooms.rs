@@ -484,7 +484,23 @@ async fn a_turn_that_used_tools_leaves_a_redacted_trace() {
         })
         .unwrap();
     assert!(other_harness.is_empty(), "{other_harness:?}");
+
+    // 删掉房间，轨迹跟着删，搜不出来。
     rig.orchestrator.shutdown().await;
+    rig.engine.delete_room(&rig.room).unwrap();
+    assert!(!dir
+        .path()
+        .join("data/traces/rooms")
+        .join(rig.room.as_str())
+        .exists());
+    let gone = rig
+        .engine
+        .search_traces(&sa_engine::TraceQuery {
+            chats: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(gone.is_empty(), "{gone:?}");
 }
 
 #[tokio::test]

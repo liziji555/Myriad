@@ -355,6 +355,15 @@ impl Engine {
             .retain(|_, draft| &draft.room_id != id);
         self.publish(seq);
         self.audit(Audit::user("room.deleted", format!("删掉了房间「{name}」")).room(id));
+        // 房间里的对话轮次轨迹跟着删掉，删掉的消息不能再被搜出来。
+        if let Some(dir) = self.traces.lock().unwrap().clone() {
+            let room_traces = dir.join("rooms").join(id.as_str());
+            if let Err(error) = std::fs::remove_dir_all(&room_traces) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(path = %room_traces.display(), "房间的对话轨迹没删掉：{error}");
+                }
+            }
+        }
         Ok(())
     }
 
