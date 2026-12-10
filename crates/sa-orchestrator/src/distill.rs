@@ -80,7 +80,7 @@ async fn run(shared: &Arc<Shared>, task: &Task, feedback: Option<String>) {
             .into_iter()
             .map(|rule| user_rule(task, rule, format!("feedback:{}", task.id)))
             .collect();
-        kept += save_all(shared, requests).await;
+        kept += save_rules(shared, task, requests).await;
     }
     let distilled = distill(shared, task).await;
     if kept + distilled == 0 {
@@ -125,7 +125,41 @@ async fn keep_user_rules(shared: &Arc<Shared>, task: &Task) -> usize {
             requests.push(user_rule(task, rule, format!("message:{}", message.id)));
         }
     }
-    save_all(shared, requests).await
+    save_rules(shared, task, requests).await
+}
+
+/// 你定的规矩按任务所在的项目存：话里没说「所有项目」「全局」的，只在这个项目里算数。
+async fn save_rules(
+    shared: &Arc<Shared>,
+    task: &Task,
+    requests: Vec<SaveExperienceRequest>,
+) -> usize {
+    if requests.is_empty() {
+        return 0;
+    }
+    let (engine, room) = (shared.engine.clone(), task.room_id.clone());
+    let root = shared.settings.fence.root_display();
+    db(move || {
+        let share = engine.get_room(&room)?.share;
+        let project = crate::project_scope(&root, share.as_deref());
+        let mut saved = 0;
+        for request in requests {
+            let scope = match sa_engine::rule_scope(&request.body, Some(&project)) {
+                Ok(scope) => scope,
+                Err(error) => {
+                    tracing::warn!("规矩没存上：{error}");
+                    continue;
+                }
+            };
+            match engine.save_scoped_experience(request, scope) {
+                Ok(_) => saved += 1,
+                Err(error) => tracing::warn!("规矩没存上：{error}"),
+            }
+        }
+        Ok(saved)
+    })
+    .await
+    .unwrap_or(0)
 }
 
 fn user_rule(task: &Task, rule: String, evidence: String) -> SaveExperienceRequest {

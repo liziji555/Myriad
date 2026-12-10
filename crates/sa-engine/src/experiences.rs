@@ -208,12 +208,7 @@ impl Engine {
         let Some(body) = suggest_rule(&message.content, after_interrupt) else {
             return Ok(None);
         };
-        let lower = message.content.to_lowercase();
-        let scope = if GLOBAL_MARKERS.iter().any(|m| lower.contains(m)) {
-            None
-        } else {
-            clean_scope(project.map(str::to_string))?
-        };
+        let scope = rule_scope(&message.content, project)?;
         let key = experience_key(
             None,
             None,
@@ -505,6 +500,15 @@ fn experience_key(
         key.push(scope);
     }
     serde_json::json!(key).to_string()
+}
+
+/// 一句规矩算在哪：话里说了「所有项目」「全局」就是全局，否则是 `project` 这个项目。
+pub fn rule_scope(text: &str, project: Option<&str>) -> Result<Option<String>> {
+    let lower = text.to_lowercase();
+    if GLOBAL_MARKERS.iter().any(|m| lower.contains(m)) {
+        return Ok(None);
+    }
+    clean_scope(project.map(str::to_string))
 }
 
 fn clean_scope(scope: Option<String>) -> Result<Option<String>> {
