@@ -111,7 +111,7 @@ impl<'a> Protected<'a> {
         };
         self.engine.remove_replay_task(id)?;
         self.engine.audit(
-            Audit::user("replay.holdout_added", format!("考卷 {id} 移进了留出集"))
+            Audit::user(HOLDOUT_ADDED, format!("考卷 {id} 移进了留出集"))
                 .detail(task.prompt.lines().next().unwrap_or_default()),
         );
         Ok(task)
@@ -242,22 +242,14 @@ impl<'a> Protected<'a> {
         self.seal()
     }
 
-    /// 文件对不上的地方；整个目录连同 `integrity.json` 都没了、数据库里却记着存过留出集，也算一条。
+    /// 文件对不上的地方，见 [`dir_problems`]。
     fn problems(&self) -> Result<Vec<String>> {
-        let problems = integrity_problems(&self.root).map_err(io)?;
-        if !problems.is_empty() || self.root.join(INTEGRITY).exists() {
-            return Ok(problems);
-        }
         let filter = AuditFilter {
-            action: Some("replay.holdout_added".into()),
+            action: Some(HOLDOUT_ADDED.into()),
             ..AuditFilter::default()
         };
-        if self.engine.list_audit(&filter, 1)?.entries.is_empty() {
-            return Ok(problems);
-        }
-        Ok(vec![format!(
-            "{INTEGRITY} 和留出集都不见了，以前存过留出集"
-        )])
+        let holdout_added = !self.engine.list_audit(&filter, 1)?.entries.is_empty();
+        dir_problems(&self.root, holdout_added).map_err(io)
     }
 
     fn seal(&self) -> Result<()> {
@@ -270,6 +262,21 @@ impl<'a> Protected<'a> {
             .and_then(|()| std::fs::rename(&temp, self.root.join(INTEGRITY)))
             .map_err(io)
     }
+}
+
+/// 往留出集里移考卷时记的审计动作。
+pub const HOLDOUT_ADDED: &str = "replay.holdout_added";
+
+/// [`integrity_problems`]，再加上一条：整个目录连同 `integrity.json` 都没了，
+/// 而 `holdout_added`（审计里记过往留出集移考卷）说明以前存过，就不当成新装。
+pub fn dir_problems(root: &Path, holdout_added: bool) -> std::io::Result<Vec<String>> {
+    let problems = integrity_problems(root)?;
+    if problems.is_empty() && holdout_added && !root.join(INTEGRITY).exists() {
+        return Ok(vec![format!(
+            "{INTEGRITY} 和留出集都不见了，以前存过留出集"
+        )]);
+    }
+    Ok(problems)
 }
 
 /// 受保护目录和上次记下的哈希哪里对不上，每条一句话；没有问题时为空。目录还不存在算没问题。
@@ -457,7 +464,7 @@ mod tests {
         let c = protected.compare_holdout("v_a", "v_b").unwrap();
         assert_eq!((c.pairs, c.success.better), (1, 1));
         assert!(integrity_problems(tmp.path()).unwrap().is_empty());
-        assert!(actions(&engine).contains(&"replay.holdout_added".to_string()));
+        assert!(actions(&engine).contains(&HOLDOUT_ADDED.to_string()));
     }
 
     #[test]
