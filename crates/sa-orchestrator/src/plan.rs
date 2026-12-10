@@ -180,6 +180,10 @@ impl Tool for PlanUpdateTool {
     }
 
     fn description(&self) -> String {
+        if self.progress_only {
+            return "推进当前任务已有计划步骤的状态、写结论（`step_updates`）。步骤表本身不能改。"
+                .into();
+        }
         "新建或更新任务的落盘计划（结构化步骤表）。计划持久化在数据库里，重启后可从下一个未完成步骤继续。\
          新建或大改计划时传完整 `steps`；仅推进已有步骤状态或写结论时可传 `step_updates`。\
          注意：已标记 `done` 的步骤结论不可修改或删除；未填 `effect` 的步骤按 `external` 算。短任务（一步能做完）不必建计划。"
@@ -187,7 +191,7 @@ impl Tool for PlanUpdateTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "task_id": {
@@ -239,7 +243,13 @@ impl Tool for PlanUpdateTool {
                     }
                 }
             }
-        })
+        });
+        if self.progress_only {
+            if let Some(props) = schema["properties"].as_object_mut() {
+                props.remove("steps");
+            }
+        }
+        schema
     }
 
     fn title(&self, input: &Value) -> String {
