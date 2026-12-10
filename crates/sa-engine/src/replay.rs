@@ -120,7 +120,7 @@ pub fn new_replay_run_id() -> String {
 }
 
 /// 两个配置版本在同一批考卷上的一项指标。
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MetricComparison {
     /// 版本 A 的值：成功率是比例，花费是每道题的平均元数，用时是中位数秒数。
     pub a: f64,
@@ -136,7 +136,7 @@ pub struct MetricComparison {
 }
 
 /// `sa replay compare` 的结果（[03] 第 5 节第 3 道门用它）。
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReplayComparison {
     pub version_a: String,
     pub version_b: String,

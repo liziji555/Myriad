@@ -1,16 +1,21 @@
-//! `sa replay`：回放任务。直接读数据目录，不能和 `sa serve` 同时运行。
+//! `sa replay`：回放任务。`sa serve` 或桌面端开着时，list / save / runs / compare 走它的接口；
+//! run 和 holdout 要独占数据目录，只能在服务没开时用。
 //!
 //! `sa replay run` 把考卷在独立目录里从起始提交重跑一遍：录过的模型响应直接回放，
 //! 跑完逐条执行验收命令，记下成败、花费、用时和录制命中，再删掉独立目录。轨迹跟着重跑开的任务留下。
 
 use crate::app::{init_logging, open_state, App, RunArgs};
+use crate::live::{encode_segment, LiveClient};
 use crate::paths::DataDir;
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use sa_engine::{Engine, Protected, ReplayCheck, ReplayRun, ReplayTask, Role, SUITE_HOLDOUT};
+use sa_engine::{
+    Engine, Protected, ReplayCheck, ReplayComparison, ReplayRun, ReplayTask, Role, SUITE_HOLDOUT,
+};
 use sa_protocol::{
     ApprovalDecision, CreateTaskRequest, MessageKind, RunState, StepState, Task, TaskId, TaskState,
 };
+use sa_server::SaveReplayRequest;
 use sa_tools::{Fence, Tool, ToolCtx};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -120,7 +125,32 @@ fn protected<'a>(data_dir: &DataDir, engine: &'a Engine) -> Protected<'a> {
 
 pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
     init_logging(tracing::Level::WARN);
+    dispatch(data_dir, command)
+}
+
+pub(crate) fn dispatch(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
     let mut out = std::io::stdout();
+    if matches!(
+        command,
+        ReplayCommand::List { .. }
+            | ReplayCommand::Save { .. }
+            | ReplayCommand::Runs { .. }
+            | ReplayCommand::Compare { .. }
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        if let Some(client) = runtime.block_on(crate::live::connect_unless_free(data_dir))? {
+            return runtime.block_on(online(&client, command, &mut out));
+        }
+    } else {
+        data_dir.create()?;
+        if crate::app::try_acquire_data_dir_lock(&data_dir.lock())?.is_none() {
+            anyhow::bail!(
+                "sa serve 或桌面端正开着这个数据目录。sa replay run 和 sa replay holdout 要独占它，先关掉服务再运行。"
+            );
+        }
+    }
     if let ReplayCommand::Run {
         ids,
         suite,
@@ -206,24 +236,7 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
             if suite.as_deref() == Some(SUITE_HOLDOUT) {
                 anyhow::bail!("留出集在受保护目录里，用 sa replay holdout list 看。");
             }
-            let tasks = engine.list_replay_tasks(suite.as_deref())?;
-            if json {
-                writeln!(out, "{}", serde_json::to_string_pretty(&tasks)?)?;
-            } else if tasks.is_empty() {
-                eprintln!("还没有回放任务。");
-            } else {
-                for t in &tasks {
-                    let title = t.prompt.lines().next().unwrap_or("");
-                    let short: String = t.start_commit.chars().take(7).collect();
-                    writeln!(
-                        out,
-                        "{}\t{}\t{short}\t{title}\t{}",
-                        t.id,
-                        t.suite,
-                        t.checks.join("；")
-                    )?;
-                }
-            }
+            print_tasks(&mut out, &engine.list_replay_tasks(suite.as_deref())?, json)?;
             Ok(ExitCode::SUCCESS)
         }
         ReplayCommand::Save { task } => {
@@ -241,16 +254,7 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
             save(&engine, &task, &mut out)
         }
         ReplayCommand::Runs { replay, json } => {
-            let runs = engine.list_replay_runs(replay.as_deref())?;
-            if json {
-                writeln!(out, "{}", serde_json::to_string_pretty(&runs)?)?;
-            } else if runs.is_empty() {
-                eprintln!("还没有回放结果。");
-            } else {
-                for run in &runs {
-                    print_run(&mut out, run)?;
-                }
-            }
+            print_runs(&mut out, &engine.list_replay_runs(replay.as_deref())?, json)?;
             Ok(ExitCode::SUCCESS)
         }
         ReplayCommand::Compare { a, b, suite, json } => {
@@ -259,16 +263,106 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
             } else {
                 engine.compare_replay_versions(&a, &b, suite.as_deref())?
             };
-            if json {
-                writeln!(out, "{}", serde_json::to_string_pretty(&comparison)?)?;
-            } else {
-                print_comparison(&mut out, &comparison)?;
-            }
+            print_compare(&mut out, &comparison, json)?;
             Ok(ExitCode::SUCCESS)
         }
         ReplayCommand::Holdout { command } => holdout(data_dir, &engine, command, &mut out),
         ReplayCommand::Run { .. } => unreachable!("上面已经处理"),
     }
+}
+
+/// `sa serve` 开着时：list / save / runs / compare 走它的接口，输出和离线时一样。
+async fn online(
+    client: &LiveClient,
+    command: ReplayCommand,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    match command {
+        ReplayCommand::List { suite, json } => {
+            if suite.as_deref() == Some(SUITE_HOLDOUT) {
+                anyhow::bail!("留出集在受保护目录里，用 sa replay holdout list 看。");
+            }
+            let path = match &suite {
+                Some(suite) => format!("/api/replay/tasks?suite={}", encode_segment(suite)),
+                None => "/api/replay/tasks".to_string(),
+            };
+            let tasks: Vec<ReplayTask> = client.get(&path).await?;
+            print_tasks(out, &tasks, json)?;
+        }
+        ReplayCommand::Save { task } => {
+            let t: ReplayTask = client
+                .post("/api/replay/save", &SaveReplayRequest { task })
+                .await?;
+            writeln!(out, "{}（{}）", t.id, t.suite)?;
+        }
+        ReplayCommand::Runs { replay, json } => {
+            let path = match &replay {
+                Some(replay) => format!("/api/replay/runs?replay={}", encode_segment(replay)),
+                None => "/api/replay/runs".to_string(),
+            };
+            let runs: Vec<ReplayRun> = client.get(&path).await?;
+            print_runs(out, &runs, json)?;
+        }
+        ReplayCommand::Compare { a, b, suite, json } => {
+            let mut path = format!(
+                "/api/replay/compare?a={}&b={}",
+                encode_segment(&a),
+                encode_segment(&b)
+            );
+            if let Some(suite) = &suite {
+                path.push_str(&format!("&suite={}", encode_segment(suite)));
+            }
+            let comparison: ReplayComparison = client.get(&path).await?;
+            print_compare(out, &comparison, json)?;
+        }
+        ReplayCommand::Run { .. } | ReplayCommand::Holdout { .. } => {
+            unreachable!("只有 list / save / runs / compare 会走接口")
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_tasks(out: &mut impl Write, tasks: &[ReplayTask], json: bool) -> Result<()> {
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(tasks)?)?;
+    } else if tasks.is_empty() {
+        eprintln!("还没有回放任务。");
+    } else {
+        for t in tasks {
+            let title = t.prompt.lines().next().unwrap_or("");
+            let short: String = t.start_commit.chars().take(7).collect();
+            writeln!(
+                out,
+                "{}\t{}\t{short}\t{title}\t{}",
+                t.id,
+                t.suite,
+                t.checks.join("；")
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn print_runs(out: &mut impl Write, runs: &[ReplayRun], json: bool) -> Result<()> {
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(runs)?)?;
+    } else if runs.is_empty() {
+        eprintln!("还没有回放结果。");
+    } else {
+        for run in runs {
+            print_run(out, run)?;
+        }
+    }
+    Ok(())
+}
+
+fn print_compare(out: &mut impl Write, comparison: &ReplayComparison, json: bool) -> Result<()> {
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(comparison)?)?;
+    } else {
+        print_comparison(out, comparison)?;
+    }
+    Ok(())
 }
 
 fn save(engine: &Engine, task: &str, out: &mut impl Write) -> Result<ExitCode> {
