@@ -38,8 +38,8 @@ impl Engine {
                 "经验最多 {max} 个字，这条有 {chars} 个"
             )));
         }
-        let key = body_key(req.kind, &body);
-        if key.is_empty() {
+        let content = body_key(req.kind, &body);
+        if content.is_empty() {
             return Err(EngineError::Invalid("经验内容不能只有标点".into()));
         }
         if req.detail_hash.is_some() && req.code.is_none() {
@@ -57,6 +57,12 @@ impl Engine {
             .detail_hash
             .map(|h| h.trim().to_string())
             .filter(|h| !h.is_empty());
+        // 同一句话针对不同的失败签名算两条，各自按签名查得到。
+        let key = format!(
+            "{}|{}|{content}",
+            req.code.map(FailureCode::as_str).unwrap_or(""),
+            detail_hash.as_deref().unwrap_or("")
+        );
         Ok(self.store.write(|tx| {
             let now = now_ms();
             if let Some(existing) = store::find_by_key(tx, req.kind, &key)? {
@@ -325,11 +331,15 @@ mod tests {
             kind: ExperienceKind::Skill,
             ..strategy(body)
         };
-        let a = engine.save_experience(skill("清理：rm -rf build/")).unwrap();
+        let a = engine
+            .save_experience(skill("清理：rm -rf build/"))
+            .unwrap();
         let b = engine.save_experience(skill("清理：rm -rf build")).unwrap();
         assert_ne!(a.id, b.id);
         assert_eq!(b.body, "清理：rm -rf build");
-        let again = engine.save_experience(skill("  清理：rm -rf build/ ")).unwrap();
+        let again = engine
+            .save_experience(skill("  清理：rm -rf build/ "))
+            .unwrap();
         assert_eq!(again.id, a.id);
     }
 
@@ -389,6 +399,29 @@ mod tests {
         let ids: Vec<_> = found.iter().map(|e| e.id.clone()).collect();
         assert_eq!(ids, vec![exact.id, general_good.id, general_bad.id]);
         assert!(found[1].score > found[2].score);
+    }
+
+    #[test]
+    fn the_same_advice_for_two_different_failures_is_found_for_both() {
+        let engine = engine();
+        let save = |hash: &str| {
+            engine
+                .save_experience(SaveExperienceRequest {
+                    code: Some(FailureCode::Test),
+                    detail_hash: Some(hash.into()),
+                    ..strategy("测试失败时，先删掉旧的测试数据库")
+                })
+                .unwrap()
+        };
+        let a = save("aaa");
+        let b = save("bbb");
+        assert_ne!(a.id, b.id);
+        for (hash, id) in [("aaa", &a.id), ("bbb", &b.id)] {
+            let found = engine
+                .experiences_for_failure(FailureCode::Test, hash, 3)
+                .unwrap();
+            assert_eq!(found.iter().map(|e| &e.id).collect::<Vec<_>>(), vec![id]);
+        }
     }
 
     #[test]
