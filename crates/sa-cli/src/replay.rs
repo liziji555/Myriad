@@ -298,7 +298,8 @@ fn holdout(
                     .map(|t| t.id)
                     .filter(|id| !ids.contains(id))
                     .collect();
-                history.sort_by_key(|_| uuid::Uuid::new_v4());
+                // 每道题只抽一次随机键：比较时现抽，排序会前后矛盾。
+                history.sort_by_cached_key(|_| uuid::Uuid::new_v4());
                 ids.extend(history.into_iter().take(count));
             }
             if ids.is_empty() {
