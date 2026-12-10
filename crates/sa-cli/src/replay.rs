@@ -64,6 +64,19 @@ pub enum ReplayCommand {
         #[arg(long)]
         json: bool,
     },
+    /// 按考卷配对比较两个配置版本的回放结果：成功率、花费、用时的差异和符号检验 p 值
+    Compare {
+        /// 版本 A（对照，通常是现行版本），编号开头即可
+        a: String,
+        /// 版本 B（要比较的版本）
+        b: String,
+        /// 只看这个任务集：baseline 或 history
+        #[arg(long, value_name = "任务集")]
+        suite: Option<String>,
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
@@ -180,6 +193,15 @@ pub fn run(data_dir: &DataDir, command: ReplayCommand) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        ReplayCommand::Compare { a, b, suite, json } => {
+            let comparison = engine.compare_replay_versions(&a, &b, suite.as_deref())?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&comparison)?)?;
+            } else {
+                print_comparison(&mut out, &comparison)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         ReplayCommand::Run { .. } => unreachable!("上面已经处理"),
     }
 }
@@ -202,6 +224,53 @@ fn print_run(out: &mut impl Write, run: &ReplayRun) -> Result<()> {
         run.cassette_hits + run.cassette_misses,
         run.note
     )?;
+    Ok(())
+}
+
+fn print_comparison(out: &mut impl Write, c: &sa_engine::ReplayComparison) -> Result<()> {
+    let short = |id: &str| id.chars().take(12).collect::<String>();
+    writeln!(
+        out,
+        "A {} 对 B {}：配对 {} 道（两边都跑过但出错的 {} 道、只有一边跑过的 {} 道不算）",
+        short(&c.version_a),
+        short(&c.version_b),
+        c.pairs,
+        c.errored,
+        c.unpaired
+    )?;
+    writeln!(out, "指标\tA\tB\t变化\tB 好/差/平\tp 值")?;
+    let rows = [
+        (
+            "成功率",
+            &c.success,
+            format!("{:.1}%", c.success.a * 100.0),
+            format!("{:.1}%", c.success.b * 100.0),
+        ),
+        (
+            "花费（元/道）",
+            &c.cost,
+            format!("{:.4}", c.cost.a),
+            format!("{:.4}", c.cost.b),
+        ),
+        (
+            "用时（中位，秒）",
+            &c.duration,
+            format!("{:.1}", c.duration.a),
+            format!("{:.1}", c.duration.b),
+        ),
+    ];
+    for (name, m, a, b) in rows {
+        let change = m
+            .change
+            .map(|x| format!("{:+.1}%", x * 100.0))
+            .unwrap_or_else(|| "—".into());
+        writeln!(
+            out,
+            "{name}\t{a}\t{b}\t{change}\t{}/{}/{}\t{:.4}",
+            m.better, m.worse, m.ties, m.p_value
+        )?;
+    }
+    writeln!(out, "p 值是单侧符号检验「B 比 A 好」，持平的不计。")?;
     Ok(())
 }
 
@@ -638,6 +707,48 @@ mod tests {
         assert!(
             engine.list_experiences(None, 100).unwrap().is_empty(),
             "回放不该提炼经验"
+        );
+    }
+
+    #[test]
+    fn a_comparison_prints_each_metric_with_its_p_value() {
+        let run = |replay: &str, version: &str, verdict: &str, cost: i64| ReplayRun {
+            id: format!("rr_{replay}_{version}"),
+            replay_id: replay.into(),
+            task_id: None,
+            version_id: Some(version.into()),
+            verdict: verdict.into(),
+            passed_before: Some(false),
+            cost_micros: cost,
+            duration_ms: 2000,
+            cassette_hits: 0,
+            cassette_misses: 0,
+            checks: Vec::new(),
+            note: String::new(),
+            created_at: 1,
+        };
+        let runs = vec![
+            run("rt_1", "va", "failed", 200_000),
+            run("rt_1", "vb", "passed", 100_000),
+            run("rt_2", "va", "passed", 200_000),
+            run("rt_2", "vb", "passed", 100_000),
+        ];
+        let comparison = sa_engine::compare_runs(&runs, "va", "vb");
+        let mut out = Vec::new();
+        print_comparison(&mut out, &comparison).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("配对 2 道"), "{text}");
+        assert!(
+            text.contains("成功率\t50.0%\t100.0%\t+100.0%\t1/0/1\t0.5000"),
+            "{text}"
+        );
+        assert!(
+            text.contains("花费（元/道）\t0.2000\t0.1000\t-50.0%\t2/0/0\t0.2500"),
+            "{text}"
+        );
+        assert!(
+            text.contains("用时（中位，秒）\t2.0\t2.0\t+0.0%\t0/0/2\t1.0000"),
+            "{text}"
         );
     }
 

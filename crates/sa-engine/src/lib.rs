@@ -71,7 +71,10 @@ pub use profile::{
     format_estimate, lang_of, model_of, FORM_CODE, MIN_SAMPLES, TASK_RUN_TIER, WEAK_BELOW,
 };
 pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, Suspect, TrialReport, REFLEX_TOOL};
-pub use replay::{new_replay_run_id, BASELINE_SIZE, SUITE_BASELINE, SUITE_HISTORY};
+pub use replay::{
+    compare_runs, new_replay_run_id, sign_test, MetricComparison, ReplayComparison, BASELINE_SIZE,
+    SUITE_BASELINE, SUITE_HISTORY,
+};
 pub use result_card::{
     extract_check_counts, one_line_conclusion, DEFAULT_CURRENCY, NODE_END_VETO_PREFIX,
 };
