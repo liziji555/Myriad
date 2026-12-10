@@ -1323,3 +1323,48 @@ async fn accepted_task_is_distilled_into_candidates_backed_by_its_trace() {
     );
     orch.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_rule_written_when_rejecting_takes_effect_word_for_word() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = json!({ "status": "done", "summary": "改好了" }).to_string();
+    let (engine, orch, _mock, room_id) = boot(
+        dir.path(),
+        vec![
+            MockReply::tool_calls("", &[("call_report", "report", &report)]),
+            MockReply::text("完成。"),
+        ],
+    );
+    let bot = engine.list_bots().unwrap().remove(0);
+    let task = orch
+        .create_task(
+            &room_id,
+            CreateTaskRequest {
+                title: "改登录".into(),
+                scope: "修登录页".into(),
+                acceptance: None,
+                owner_bot_id: Some(bot.id),
+            },
+        )
+        .await
+        .unwrap();
+    wait_task_state(&engine, &task.id, TaskState::Review).await;
+    orch.reject_task(&task.id, "按钮没对齐。以后都先截图再交！".into())
+        .await
+        .unwrap();
+
+    let mut saved = Vec::new();
+    for _ in 0..200 {
+        saved = engine.list_experiences(None, 50).unwrap();
+        if !saved.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0].body, "以后都先截图再交！");
+    assert_eq!(saved[0].origin, sa_protocol::ExperienceOrigin::User);
+    assert_eq!(saved[0].state, sa_protocol::ExperienceState::Active);
+    assert_eq!(saved[0].evidence, [format!("feedback:{}", task.id)]);
+    orch.shutdown().await;
+}

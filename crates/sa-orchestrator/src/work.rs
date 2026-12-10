@@ -3035,7 +3035,7 @@ impl Orchestrator {
     pub async fn reject_task(&self, id: &TaskId, note: String) -> Result<Task, OrchestratorError> {
         self.check_running()?;
         let _not_while_accepting = self.shared.works.accepting.lock().await;
-        let (engine, task_id) = (self.shared.engine.clone(), id.clone());
+        let (engine, task_id, feedback) = (self.shared.engine.clone(), id.clone(), note.clone());
         let task = db(move || {
             if engine.get_task(&task_id)?.state != TaskState::Review {
                 return Err(EngineError::Invalid("只有等验收的任务才能打回".into()));
@@ -3054,7 +3054,7 @@ impl Orchestrator {
             Ok(task)
         })
         .await?;
-        crate::distill::spawn(&self.shared, &task);
+        crate::distill::spawn_with_feedback(&self.shared, &task, Some(feedback));
         kick(&self.shared);
         Ok(task)
     }

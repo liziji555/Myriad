@@ -55,18 +55,30 @@ const DISTILL_PROMPT: &str = "你是经验提炼员。下面是一个任务的�
 
 /// 任务结束后在后台提炼。
 pub(crate) fn spawn(shared: &Arc<Shared>, task: &Task) {
+    spawn_with_feedback(shared, task, None);
+}
+
+/// 同上，再加上你打回时写的话：它不在房间对话里，单独带进来找规矩。
+pub(crate) fn spawn_with_feedback(shared: &Arc<Shared>, task: &Task, feedback: Option<String>) {
     let (shared, task) = (shared.clone(), task.clone());
     tokio::spawn(async move {
         let cancel = shared.shutdown.clone();
         tokio::select! {
             _ = cancel.cancelled() => {}
-            _ = run(&shared, &task) => {}
+            _ = run(&shared, &task, feedback) => {}
         }
     });
 }
 
-async fn run(shared: &Arc<Shared>, task: &Task) {
-    let kept = keep_user_rules(shared, task).await;
+async fn run(shared: &Arc<Shared>, task: &Task, feedback: Option<String>) {
+    let mut kept = keep_user_rules(shared, task).await;
+    if let Some(feedback) = feedback {
+        let requests = user_rules(&feedback)
+            .into_iter()
+            .map(|rule| user_rule(task, rule, format!("feedback:{}", task.id)))
+            .collect();
+        kept += save_all(shared, requests).await;
+    }
     let distilled = distill(shared, task).await;
     if kept + distilled == 0 {
         return;
@@ -107,19 +119,23 @@ async fn keep_user_rules(shared: &Arc<Shared>, task: &Task) -> usize {
             continue;
         }
         for rule in user_rules(&message.content) {
-            requests.push(SaveExperienceRequest {
-                kind: ExperienceKind::Strategy,
-                body: rule,
-                origin: Some(ExperienceOrigin::User),
-                state: None,
-                code: None,
-                detail_hash: None,
-                source_task: Some(task.id.clone()),
-                evidence: Some(vec![format!("message:{}", message.id)]),
-            });
+            requests.push(user_rule(task, rule, format!("message:{}", message.id)));
         }
     }
     save_all(shared, requests).await
+}
+
+fn user_rule(task: &Task, rule: String, evidence: String) -> SaveExperienceRequest {
+    SaveExperienceRequest {
+        kind: ExperienceKind::Strategy,
+        body: rule,
+        origin: Some(ExperienceOrigin::User),
+        state: None,
+        code: None,
+        detail_hash: None,
+        source_task: Some(task.id.clone()),
+        evidence: Some(vec![evidence]),
+    }
 }
 
 /// 一段话里像在定规矩的句子，原样拿出来（去掉首尾空白）。
