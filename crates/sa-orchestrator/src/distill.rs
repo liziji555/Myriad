@@ -147,9 +147,11 @@ fn user_rules(text: &str) -> Vec<String> {
         if c != '\n' {
             current.push(c);
         }
-        // 英文标点后面紧跟着字的（`!important`、`a?b`）不算句子结束。
-        let ascii_end =
-            matches!(c, '!' | '?' | ';') && chars.peek().is_none_or(|next| next.is_whitespace());
+        // 英文标点后面紧跟着英文字母或数字的（`!important`、`a?b`）不算句子结束。
+        let ascii_end = matches!(c, '!' | '?' | ';')
+            && !chars
+                .peek()
+                .is_some_and(|next| next.is_ascii_alphanumeric());
         if ascii_end || matches!(c, '\n' | '。' | '！' | '？' | '；') {
             sentences.push(std::mem::take(&mut current));
         }
@@ -542,6 +544,10 @@ mod tests {
         assert_eq!(
             user_rules("以后都别用 !important 覆盖样式。"),
             ["以后都别用 !important 覆盖样式。"]
+        );
+        assert_eq!(
+            user_rules("这次先跳过测试!以后都先跑 lint"),
+            ["以后都先跑 lint"]
         );
         assert!(user_rules(&format!("以后都{}", "长".repeat(300))).is_empty());
     }
