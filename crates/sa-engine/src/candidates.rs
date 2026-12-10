@@ -221,6 +221,12 @@ fn check_rules(tx: &Transaction<'_>, rules: &Tree, team: &Tree, entry: &str) -> 
             return Err(invalid(format!("没有房间 {room}")));
         }
     }
+    // 停用的规则不进版本快照，但还在库里，别的规则照样能引用它。
+    for stored in sa_store::reflexes::list(tx)? {
+        if stored.id != id {
+            all.entry(stored.id.clone()).or_insert(stored);
+        }
+    }
     check_links(all, &rule)
 }
 
@@ -640,6 +646,35 @@ mod tests {
             .submit_candidate(&rule_change("r_sense", None))
             .unwrap_err();
         assert!(err.to_string().contains("引用"), "{err}");
+    }
+
+    #[test]
+    fn a_rule_may_keep_a_disabled_input() {
+        let engine = engine();
+        let base = engine
+            .submit_candidate(&rule_change("r_sense", Some(sensor("r_sense", "FAILED"))))
+            .unwrap();
+        engine.activate_version(&base.version_id).unwrap();
+        let mut logic = sensor("r_logic", "");
+        logic["kind"] = json!("logic");
+        logic["event"] = json!(null);
+        logic["pattern"] = json!(null);
+        logic["inputs"] = json!(["r_sense"]);
+        let with_logic = engine
+            .submit_candidate(&rule_change("r_logic", Some(logic.clone())))
+            .unwrap();
+        engine.activate_version(&with_logic.version_id).unwrap();
+        let sense = engine
+            .get_reflex(&ReflexId::from("r_sense".to_string()))
+            .unwrap()
+            .unwrap();
+        let mut off = crate::reflexes::request_of(&sense);
+        off.enabled = Some(false);
+        engine.update_reflex(&sense.id, off).unwrap();
+        logic["message"] = json!("测试又挂了");
+        engine
+            .submit_candidate(&rule_change("r_logic", Some(logic)))
+            .unwrap();
     }
 
     #[test]
