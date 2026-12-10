@@ -72,8 +72,11 @@ impl Engine {
         Ok(self.store.write(|tx| {
             let now = now_ms();
             let mut existing = store::find_by_key(tx, req.kind, &key)?;
-            // 技能带脚本，差一个字就是另一回事，只按原文合并。
-            if existing.is_none() && req.kind != ExperienceKind::Skill {
+            // 技能带脚本，差一个字就是另一回事，只按原文合并。你说的话多一个「不」意思就反了，也只按原文合并。
+            if existing.is_none()
+                && req.kind != ExperienceKind::Skill
+                && origin != ExperienceOrigin::User
+            {
                 existing = store::list_scope(
                     tx,
                     req.kind,
@@ -511,6 +514,15 @@ mod tests {
             .save_experience(strategy("当构建超时时，先清掉缓存目录，避免旧产物占满磁盘"))
             .unwrap();
         assert_ne!(other.id, first.id);
+        // 你改口加了个「不」：意思反了，另存一条，不去激活原来那条。
+        let negated = engine
+            .save_experience(strategy(&base.replace("先删掉", "不先删掉")))
+            .unwrap();
+        assert_ne!(negated.id, first.id);
+        assert_eq!(
+            engine.get_experience(&first.id).unwrap().state,
+            ExperienceState::Candidate
+        );
     }
 
     #[test]
