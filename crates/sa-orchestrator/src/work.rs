@@ -776,16 +776,19 @@ async fn run_task(shared: &Arc<Shared>, task: Task, cancel: &CancellationToken) 
             start_cost,
             initial_step_statuses,
             prior_unresolved_failure,
-            used_tier,
+            (used_tier, node.started_at),
         ))
     })
     .await
     .ok();
     let run_model_tier = node_meta
         .as_ref()
-        .map(|(_, _, _, _, _, tier)| *tier)
+        .map(|(_, _, _, _, _, (tier, _))| *tier)
         .unwrap_or(sa_engine::TASK_RUN_TIER);
-    let node_started = sa_engine::now_ms();
+    // 用节点登记的开始时间：登记后、走到这里前切了版本，节点也要留在旧规则上。
+    let node_started = node_meta
+        .as_ref()
+        .map_or_else(sa_engine::now_ms, |(.., (_, started))| *started);
 
     let traces_dir = shared.traces.lock().unwrap().clone();
     let trace = match (node_meta.as_ref(), traces_dir) {

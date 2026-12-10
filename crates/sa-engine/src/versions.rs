@@ -682,6 +682,39 @@ mod tests {
     }
 
     #[test]
+    fn an_old_rule_deleted_while_a_node_still_uses_it_does_not_break_evaluation() {
+        let engine = engine();
+        let sensor = engine
+            .create_reflex(SaveReflexRequest {
+                name: "打招呼".into(),
+                kind: ReflexKind::Sensor,
+                event: Some(sa_protocol::ReflexEvent::UserMessage),
+                tool: None,
+                pattern: Some("hi".into()),
+                message: Some("先问好".into()),
+                mode: None,
+                ..guard("打招呼")
+            })
+            .unwrap();
+        engine.record_version("you", "加规则").unwrap();
+        start_node(&engine);
+        let running = crate::ReflexScope {
+            room_id: engine.list_rooms().unwrap().remove(0).id,
+            bot_id: master(&engine).id,
+            session: "s1".into(),
+            started_at: Some(crate::now_ms()),
+        };
+        std::thread::sleep(std::time::Duration::from_millis(2));
+
+        engine.activate_version("v1").unwrap();
+        engine.delete_reflex(&sensor.id).unwrap();
+        let notes = engine
+            .reflex_sense(&running, sa_protocol::ReflexEvent::UserMessage, None, "hi")
+            .unwrap();
+        assert!(notes.iter().any(|n| n.contains("先问好")), "{notes:?}");
+    }
+
+    #[test]
     fn rolling_back_turns_off_rules_and_bots_the_version_did_not_have() {
         let engine = engine();
         let rule = engine.create_reflex(guard("别删")).unwrap();
