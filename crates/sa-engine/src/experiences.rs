@@ -258,10 +258,12 @@ fn is_punctuation(c: char) -> bool {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
         _ => c,
     };
-    (c.is_ascii_punctuation() && !ASCII_SYMBOLS.contains(c))
-        || ('\u{2000}'..='\u{206F}').contains(&c)
-        || ('\u{3000}'..='\u{303F}').contains(&c)
-        || ('\u{FF5F}'..='\u{FF65}').contains(&c)
+    !c.is_alphanumeric()
+        && (c.is_ascii_punctuation() && !ASCII_SYMBOLS.contains(c)
+            || "¡«»¿·§¶".contains(c)
+            || ('\u{2000}'..='\u{206F}').contains(&c)
+            || ('\u{3000}'..='\u{303F}').contains(&c)
+            || ('\u{FF5F}'..='\u{FF65}').contains(&c))
 }
 
 /// 判断「是不是同一条」用的键：去掉空白和标点，英文转小写。
@@ -392,6 +394,9 @@ mod tests {
             .unwrap();
         let b = engine.save_experience(skill("清理：rm -rf build")).unwrap();
         assert_ne!(a.id, b.id);
+        let quoted = engine.save_experience(strategy("先读「README」")).unwrap();
+        let guillemets = engine.save_experience(strategy("先读«README»")).unwrap();
+        assert_eq!(quoted.id, guillemets.id);
         assert_eq!(b.body, "清理：rm -rf build");
         let again = engine
             .save_experience(skill("  清理：rm -rf build/ "))
@@ -556,6 +561,11 @@ mod tests {
         let le = engine.save_experience(strategy("重试次数 ≤ 3")).unwrap();
         let ge = engine.save_experience(strategy("重试次数 ≥ 3")).unwrap();
         assert_ne!(le.id, ge.id);
+        let a = engine
+            .save_experience(strategy("先处理工单一〇一"))
+            .unwrap();
+        let b = engine.save_experience(strategy("先处理工单一一")).unwrap();
+        assert_ne!(a.id, b.id);
     }
 
     #[test]
