@@ -2185,3 +2185,102 @@ pub struct VersionDiff {
     pub to: String,
     pub items: Vec<VersionItemDiff>,
 }
+
+/// 经验条目的种类（03 自进化 第 3 节）：策略、技能、抗体。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ExperienceKind {
+    /// 「在什么情况下，做什么，避免什么」。
+    Strategy,
+    /// 技能候选：描述加脚本草稿。
+    Skill,
+    /// 抗体：针对某个失败签名的拦截规则草稿。
+    Antibody,
+}
+
+str_enum!(ExperienceKind {
+    Strategy => "strategy",
+    Skill => "skill",
+    Antibody => "antibody",
+});
+
+/// 经验是谁写的。你写的（`user`）原样生效，进化不能删改。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ExperienceOrigin {
+    User,
+    Distilled,
+    Antigen,
+}
+
+str_enum!(ExperienceOrigin {
+    User => "user",
+    Distilled => "distilled",
+    Antigen => "antigen",
+});
+
+/// 经验的状态：候选不参与检索，生效的参与，退役的留档。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ExperienceState {
+    Candidate,
+    Active,
+    Retired,
+}
+
+str_enum!(ExperienceState {
+    Candidate => "candidate",
+    Active => "active",
+    Retired => "retired",
+});
+
+/// 经验库里的一条：策略、技能或抗体，以及它被用过几次、帮上忙几次。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Experience {
+    pub id: crate::ExperienceId,
+    pub kind: ExperienceKind,
+    pub origin: ExperienceOrigin,
+    pub state: ExperienceState,
+    pub body: String,
+    /// 针对的失败签名代码；不针对某种失败时为空。
+    #[ts(optional)]
+    pub code: Option<FailureCode>,
+    /// 针对的具体失败（签名哈希）；只针对代码时为空。
+    #[ts(optional)]
+    pub detail_hash: Option<String>,
+    /// 从哪个任务提炼出来的。
+    #[ts(optional)]
+    pub source_task: Option<TaskId>,
+    /// 证据：轨迹、节点或命令输出的引用。
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    pub uses: u32,
+    pub wins: u32,
+    /// 成绩：`(wins + 1) / (uses + 2)`，没用过的是 0.5。
+    pub score: f64,
+    #[ts(type = "number")]
+    pub created_at: Millis,
+    #[ts(type = "number")]
+    pub updated_at: Millis,
+}
+
+/// 知识页：现象、根因、证据和适用范围。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct KnowledgePage {
+    pub id: crate::KnowledgeId,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[ts(optional)]
+    pub source_task: Option<TaskId>,
+    #[ts(type = "number")]
+    pub created_at: Millis,
+    #[ts(type = "number")]
+    pub updated_at: Millis,
+}
