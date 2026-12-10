@@ -156,6 +156,12 @@ impl<'a> Protected<'a> {
         compare_versions(&self.holdout_runs()?, a, b)
     }
 
+    /// 受保护目录和上次记下的哪里对不上；进化进程被拒绝，连有没有改过都不告诉它。
+    pub fn check(&self) -> Result<Vec<String>> {
+        self.guard("核对受保护目录")?;
+        integrity_problems(&self.root).map_err(io)
+    }
+
     /// 人看过受保护目录里的改动后认可它：按现在的内容重新记哈希。
     pub fn accept(&self) -> Result<()> {
         self.guard("认可受保护目录的改动")?;
@@ -450,11 +456,12 @@ mod tests {
             .record_holdout_run(&run("rt_1", "v", "passed"))
             .is_err());
         assert!(evolution.accept().is_err());
+        assert!(evolution.check().is_err());
         let denied = actions(&engine)
             .into_iter()
             .filter(|a| a == "protected.denied")
             .count();
-        assert_eq!(denied, 4);
+        assert_eq!(denied, 5);
         assert!(!tmp.path().join(SCORES).exists());
     }
 

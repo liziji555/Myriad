@@ -326,7 +326,7 @@ fn holdout(
                 protected.accept()?;
                 writeln!(out, "已按现在的内容重新记下受保护目录。")?;
             } else {
-                let problems = sa_engine::protected::integrity_problems(&data_dir.protected())?;
+                let problems = protected.check()?;
                 if !problems.is_empty() {
                     for problem in &problems {
                         writeln!(out, "{problem}")?;

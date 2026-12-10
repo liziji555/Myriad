@@ -163,6 +163,9 @@ pub fn collect(data_dir: &DataDir, env: &dyn Fn(&str) -> Option<String>) -> Vec<
 
 /// 受保护目录（留出集和它的成绩）和上次记下的哈希对不对得上。
 fn check_protected(data_dir: &DataDir) -> Check {
+    if sa_engine::Role::from_env() == sa_engine::Role::Evolution {
+        return Check::new("受保护文件", Status::Ok, "进化进程看不到，跳过");
+    }
     match sa_engine::protected::integrity_problems(&data_dir.protected()) {
         Ok(problems) if problems.is_empty() => Check::new("受保护文件", Status::Ok, "没被改过"),
         Ok(problems) => Check::new(
