@@ -38,7 +38,7 @@ impl Engine {
                 "经验最多 {max} 个字，这条有 {chars} 个"
             )));
         }
-        let key = body_key(&body);
+        let key = body_key(req.kind, &body);
         if key.is_empty() {
             return Err(EngineError::Invalid("经验内容不能只有标点".into()));
         }
@@ -204,11 +204,16 @@ impl Engine {
 }
 
 /// 判断「是不是同一条」用的键：去掉空白和标点，英文转小写。
-fn body_key(body: &str) -> String {
-    body.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+/// 技能候选带脚本，标点和大小写都有意义，只去掉首尾空白。
+fn body_key(kind: ExperienceKind, body: &str) -> String {
+    match kind {
+        ExperienceKind::Skill => body.trim().to_string(),
+        ExperienceKind::Strategy | ExperienceKind::Antibody => body
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect(),
+    }
 }
 
 fn terms(text: &str) -> Vec<String> {
@@ -311,6 +316,21 @@ mod tests {
         // 你又说了一遍，候选直接生效。
         assert_eq!(again.state, ExperienceState::Active);
         assert_eq!(engine.list_experiences(None, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn skill_scripts_that_differ_only_in_punctuation_are_kept_apart() {
+        let engine = engine();
+        let skill = |body: &str| SaveExperienceRequest {
+            kind: ExperienceKind::Skill,
+            ..strategy(body)
+        };
+        let a = engine.save_experience(skill("清理：rm -rf build/")).unwrap();
+        let b = engine.save_experience(skill("清理：rm -rf build")).unwrap();
+        assert_ne!(a.id, b.id);
+        assert_eq!(b.body, "清理：rm -rf build");
+        let again = engine.save_experience(skill("  清理：rm -rf build/ ")).unwrap();
+        assert_eq!(again.id, a.id);
     }
 
     #[test]
