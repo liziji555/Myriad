@@ -175,14 +175,24 @@ impl Engine {
                 "两边是同一个版本 {version_a}"
             )));
         }
-        Ok(compare_runs(&runs, &version_a, &version_b))
+        let comparison = compare_runs(&runs, &version_a, &version_b);
+        if comparison.pairs == 0 {
+            return Err(EngineError::Invalid(format!(
+                "两个版本没有都跑成的考卷（出错 {} 道、只有一边跑过 {} 道），没法比较",
+                comparison.errored, comparison.unpaired
+            )));
+        }
+        Ok(comparison)
     }
 }
 
 /// 回放结果里以 `prefix` 开头的那个版本编号。
 fn run_version(runs: &[ReplayRun], prefix: &str) -> Result<String> {
     let prefix = prefix.trim();
-    if runs.iter().any(|run| run.version_id.as_deref() == Some(prefix)) {
+    if runs
+        .iter()
+        .any(|run| run.version_id.as_deref() == Some(prefix))
+    {
         return Ok(prefix.to_string());
     }
     let mut found: Vec<&str> = runs
@@ -442,6 +452,22 @@ mod tests {
         ));
         assert!(matches!(
             engine.compare_replay_versions("v_b", "v_bbb2", None),
+            Err(EngineError::Invalid(_))
+        ));
+        // 完整编号刚好是另一个编号的开头时，用完整的那个。
+        engine
+            .record_replay_run(&run("rt_1", "v_bbb", "passed", 0, 1000, 10))
+            .unwrap();
+        let exact = engine
+            .compare_replay_versions("v_aaa1", "v_bbb", None)
+            .unwrap();
+        assert_eq!((exact.version_b.as_str(), exact.pairs), ("v_bbb", 1));
+        // 没有两边都跑成的考卷时报错，不给一组全是 0 的指标。
+        engine
+            .record_replay_run(&run("rt_1", "v_ccc", "error", 0, 10, 11))
+            .unwrap();
+        assert!(matches!(
+            engine.compare_replay_versions("v_aaa1", "v_ccc", None),
             Err(EngineError::Invalid(_))
         ));
     }
