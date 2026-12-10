@@ -276,8 +276,8 @@ impl Engine {
     /// 发 `version.activated`。正在跑的节点不受影响，下一个节点用这个版本的配置。
     pub fn activate_version(&self, id: &str) -> Result<ConfigVersion> {
         let id = id.trim().to_string();
-        let now = now_ms();
         let (version, seq) = self.store.write(|tx| {
+            let now = now_ms();
             // 中途发现恢复不了（比如重名）要整个撤回：`write` 只在返回存储错误时回滚，这里用保存点自己撤。
             tx.execute_batch("SAVEPOINT activate_version")?;
             let out = activate_in_tx(tx, &id, now);

@@ -45,7 +45,6 @@ impl Engine {
                 "新节点不能直接以结束态创建，结束时请通过 finish_node 写入结论".into(),
             ));
         }
-        let now = now_ms();
         let mut node = Node {
             id: NodeId::new(),
             source_kind: new.source_kind,
@@ -62,11 +61,13 @@ impl Engine {
             signatures: vec![],
             retry_of: new.retry_of,
             cost: 0.0,
-            started_at: now,
+            started_at: 0,
             ended_at: None,
             trajectory_path: String::new(),
         };
         let (node, seq) = self.store.write(|tx| {
+            // 在写锁里取开始时间，和切换版本的时间先后一致，节点才会配到对的规则快照。
+            node.started_at = now_ms();
             if node.version_id.is_empty() {
                 crate::versions::record_in_tx(tx, "auto", "开始节点前发现配置变了")?;
                 node.version_id = sa_store::versions::head(tx)?.unwrap_or_default();
@@ -77,7 +78,7 @@ impl Engine {
                 Some(&node.room_id),
                 EventKind::NodeUpdated,
                 &to_json(&node),
-                now,
+                node.started_at,
             )?;
             Ok((node, seq))
         })?;
