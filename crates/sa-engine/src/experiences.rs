@@ -213,15 +213,27 @@ impl Engine {
 
 /// 判断「是不是同一条」用的键：去掉空白和标点，英文转小写。
 /// 技能候选带脚本，标点和大小写都有意义，只去掉首尾空白。
-const MEANINGFUL_SYMBOLS: &str = "+#*/\\<>=&|%$@~^_-";
+const ASCII_SYMBOLS: &str = "+#*/\\<>=&|%$@~^_-";
+
+fn is_punctuation(c: char) -> bool {
+    // 全角标点按对应的半角算。
+    let c = match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        _ => c,
+    };
+    (c.is_ascii_punctuation() && !ASCII_SYMBOLS.contains(c))
+        || ('\u{2000}'..='\u{206F}').contains(&c)
+        || ('\u{3000}'..='\u{303F}').contains(&c)
+        || ('\u{FF5F}'..='\u{FF65}').contains(&c)
+}
 
 fn body_key(kind: ExperienceKind, body: &str) -> String {
     match kind {
         ExperienceKind::Skill => body.trim().to_string(),
-        // 去掉空白和标点；`+`、`#` 这类符号是内容（`C` 和 `C++` 是两回事）。
+        // 只去掉空白和标点；`+`、`≤` 这类符号是内容（`C` 和 `C++` 是两回事）。
         ExperienceKind::Strategy | ExperienceKind::Antibody => body
             .chars()
-            .filter(|c| c.is_alphanumeric() || MEANINGFUL_SYMBOLS.contains(*c))
+            .filter(|c| !c.is_whitespace() && !c.is_control() && !is_punctuation(*c))
             .flat_map(char::to_lowercase)
             .collect(),
     }
@@ -456,8 +468,13 @@ mod tests {
         assert_eq!(cpp.body, "以后都用 C++ 写");
         let again = engine.save_experience(strategy("以后都用 C 写")).unwrap();
         assert_eq!(again.id, c.id);
-        let dashed = engine.save_experience(strategy("以后都用 C——写")).unwrap();
+        let dashed = engine
+            .save_experience(strategy("以后都用 C——写！"))
+            .unwrap();
         assert_eq!(dashed.id, c.id);
+        let le = engine.save_experience(strategy("重试次数 ≤ 3")).unwrap();
+        let ge = engine.save_experience(strategy("重试次数 ≥ 3")).unwrap();
+        assert_ne!(le.id, ge.id);
     }
 
     #[test]
