@@ -231,6 +231,42 @@ impl Engine {
         Ok(self.store.read(|c| load_tree(c, version.items.get(item)))?)
     }
 
+    /// 某个版本里的主 Bot（人设、档位、职责都按那个版本），不切换版本、不写数据库。
+    /// 那个版本里有好几个主 Bot 时，`prefer` 是其中之一就用它，不然用编号最小的那个。
+    pub fn version_master(&self, id: &str, prefer: Option<&BotId>) -> Result<Bot> {
+        let version = self.get_version(id)?;
+        let (found, existing) = self.store.read(|c| {
+            let team = load_tree(c, version.items.get("team"))?;
+            let prompts = load_tree(c, version.items.get("prompts"))?;
+            let masters: Vec<_> = team
+                .iter()
+                .filter(|(_, p)| p.get("is_master").and_then(Value::as_bool) == Some(true))
+                .collect();
+            let found = masters
+                .iter()
+                .copied()
+                .find(|(key, _)| prefer.is_some_and(|p| p.as_str() == key.as_str()))
+                .or(masters.first().copied())
+                .map(|(key, profile)| {
+                    let persona = prompts
+                        .get(key)
+                        .and_then(|p| p.get("persona"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    (key.clone(), profile.clone(), persona)
+                });
+            let existing = match &found {
+                Some((key, ..)) => bots::get(c, &BotId::from(key.clone()))?,
+                None => None,
+            };
+            Ok((found, existing))
+        })?;
+        let (key, profile, persona) = found
+            .ok_or_else(|| EngineError::NotFound(format!("版本 {} 里没有主 Bot", version.id)))?;
+        bot_in_version(&key, &profile, &persona, existing, now_ms())
+    }
+
     /// 从 `from` 到 `to` 逐项比较，只列有变化的项和条目。
     pub fn diff_versions(&self, from: &str, to: &str) -> Result<VersionDiff> {
         let a = self.get_version(from)?;
@@ -452,13 +488,14 @@ enum Restored {
     Same,
 }
 
-fn restore_bot(
-    tx: &Transaction<'_>,
+/// 按版本里的样子拼出一个 Bot，不写数据库。`base` 是数据库里现有的那个：头像这些版本里不存的字段沿用它。
+fn bot_in_version(
     key: &str,
     profile: &Value,
     persona: &str,
+    base: Option<Bot>,
     now: sa_protocol::Millis,
-) -> std::result::Result<Restored, EngineError> {
+) -> std::result::Result<Bot, EngineError> {
     let field = |name: &str| profile.get(name).cloned().unwrap_or(Value::Null);
     let parse = |name: &str| EngineError::Invalid(format!("版本里 Bot {key} 的 {name} 读不出来"));
     let name = field("name").as_str().unwrap_or_default().to_string();
@@ -470,10 +507,8 @@ fn restore_bot(
         .unwrap_or_default()
         .to_string();
     let is_master = field("is_master").as_bool().unwrap_or(false);
-    let id = BotId::from(key.to_string());
-    let existing = bots::get(tx, &id)?;
-    let mut bot = existing.clone().unwrap_or(Bot {
-        id,
+    let mut bot = base.unwrap_or(Bot {
+        id: BotId::from(key.to_string()),
         name: name.clone(),
         kind: BotKind::Assistant,
         tier,
@@ -496,6 +531,18 @@ fn restore_bot(
     bot.harness_command = harness_command;
     bot.is_master = is_master;
     bot.enabled = true;
+    Ok(bot)
+}
+
+fn restore_bot(
+    tx: &Transaction<'_>,
+    key: &str,
+    profile: &Value,
+    persona: &str,
+    now: sa_protocol::Millis,
+) -> std::result::Result<Restored, EngineError> {
+    let existing = bots::get(tx, &BotId::from(key.to_string()))?;
+    let bot = bot_in_version(key, profile, persona, existing.clone(), now)?;
     let unique = |e: sa_store::StoreError| {
         if e.is_unique_violation() {
             EngineError::Invalid(format!("恢复 Bot「{}」时和现有的 Bot 重名了", bot.name))

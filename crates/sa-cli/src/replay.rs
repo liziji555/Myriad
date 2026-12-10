@@ -1,8 +1,9 @@
 //! `sa replay`：回放任务。`sa serve` 或桌面端开着时，list / save / runs / compare 走它的接口；
 //! run 和 holdout 要独占数据目录，只能在服务没开时用。
 //!
-//! `sa replay run` 把考卷在独立目录里从起始提交重跑一遍：录过的模型响应直接回放，
-//! 跑完逐条执行验收命令，记下成败、花费、用时和录制命中，再删掉独立目录。轨迹跟着重跑开的任务留下。
+//! `sa replay run` 把考卷在独立目录里从起始提交重跑一遍：不开任务，让主 Bot 直接在独立目录里做一轮，
+//! 录过的模型响应直接回放；跑完逐条执行验收命令，记下成败、花费、用时和录制命中，再删掉独立目录。
+//! 轨迹留在 `<数据目录>/traces/replay/<结果编号>.jsonl`（留出集的不留）。不依赖团队任务编排。
 
 use crate::app::{init_logging, open_state, App, RunArgs};
 use crate::live::{encode_segment, LiveClient};
@@ -12,9 +13,7 @@ use clap::Subcommand;
 use sa_engine::{
     Engine, Protected, ReplayCheck, ReplayComparison, ReplayRun, ReplayTask, Role, SUITE_HOLDOUT,
 };
-use sa_protocol::{
-    ApprovalDecision, CreateTaskRequest, MessageKind, RunState, StepState, Task, TaskId, TaskState,
-};
+use sa_protocol::{BotId, TaskId};
 use sa_server::SaveReplayRequest;
 use sa_tools::{Fence, Tool, ToolCtx};
 use std::io::Write;
@@ -57,6 +56,9 @@ pub enum ReplayCommand {
         /// 用不联网的假模型
         #[arg(long)]
         mock: bool,
+        /// 用这个配置版本里的主 Bot（人设、档位）来跑，编号开头即可；不切换现行版本。不给时用现行配置
+        #[arg(long, value_name = "版本")]
+        version: Option<String>,
         /// 输出 JSON
         #[arg(long)]
         json: bool,
@@ -157,19 +159,12 @@ pub(crate) fn dispatch(data_dir: &DataDir, command: ReplayCommand) -> Result<Exi
         yes,
         minutes,
         mock,
+        version,
         json,
     } = command
     {
         let replays = {
             let (engine, _lock) = open_state(data_dir)?;
-            // 回放开的服务以独立目录为工作目录：排着队的普通任务会被它接手，又因为工作目录不对被卡住。
-            let queued = engine.tasks_in_state(TaskState::Open)?.len()
-                + engine.tasks_in_state(TaskState::Working)?.len();
-            if queued > 0 {
-                anyhow::bail!(
-                    "还有 {queued} 个任务没做完（等着开工或正在做）。先用 sa serve 把它们做完或取消，再回放。"
-                );
-            }
             if ids.is_empty() {
                 let Some(suite) = suite else {
                     anyhow::bail!("给出回放任务 ID，或者用 --suite 跑一整个任务集。");
@@ -195,9 +190,14 @@ pub(crate) fn dispatch(data_dir: &DataDir, command: ReplayCommand) -> Result<Exi
                 replays
             }
         };
+        let version = match version {
+            Some(prefix) => Some(find_version(&open_state(data_dir)?.0, &prefix)?),
+            None => None,
+        };
         let options = Options {
             approve: yes,
             limit: Duration::from_secs(minutes.max(1) * 60),
+            version,
         };
         let open = |dir: &Path| {
             let args = RunArgs {
@@ -525,6 +525,33 @@ pub(crate) struct Options {
     pub approve: bool,
     /// 一道题最多跑多久。
     pub limit: Duration,
+    /// 用哪个配置版本里的主 Bot；`None` 时用现行配置。
+    pub version: Option<String>,
+}
+
+/// 按编号或编号开头找配置版本。
+fn find_version(engine: &Engine, prefix: &str) -> Result<String> {
+    let prefix = prefix.trim();
+    let ids: Vec<String> = engine.list_versions()?.into_iter().map(|v| v.id).collect();
+    if ids.iter().any(|id| id == prefix) {
+        return Ok(prefix.to_string());
+    }
+    let found: Vec<&String> = ids
+        .iter()
+        .filter(|id| !prefix.is_empty() && id.starts_with(prefix))
+        .collect();
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => anyhow::bail!("没有配置版本 {prefix}"),
+        _ => anyhow::bail!(
+            "{prefix} 对得上好几个版本：{}",
+            found
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join("、")
+        ),
+    }
 }
 
 /// 重跑一道考卷，结果写进数据库再返回。没跑起来也记一行 `error`。
@@ -544,7 +571,8 @@ pub(crate) async fn replay_one(
         id,
         replay_id: replay.id.clone(),
         task_id: None,
-        version_id: None,
+        // 指定了版本时一开始就记上：独立目录没开起来的那次也算在这个版本头上。
+        version_id: options.version.clone(),
         verdict: "error".into(),
         passed_before: None,
         cost_micros: 0,
@@ -555,11 +583,40 @@ pub(crate) async fn replay_one(
         note: String::new(),
         created_at: sa_engine::now_ms(),
     };
+    // 留出集的轨迹不留：和独立目录一起删。
+    let transcript = if replay.suite == SUITE_HOLDOUT {
+        dir.with_extension("jsonl")
+    } else {
+        data_dir
+            .root()
+            .join("traces")
+            .join("replay")
+            .join(format!("{}.jsonl", run.id))
+    };
+    let mut cleanup = Worktree {
+        repo: repo.clone(),
+        dir: dir.clone(),
+        extra: Vec::new(),
+    };
+    if replay.suite == SUITE_HOLDOUT {
+        cleanup.extra.push(transcript.clone());
+    }
     let result = match add_worktree(&repo, &dir, &replay.start_commit).await {
-        Ok(workspace) => attempt(data_dir, replay, options, open, &workspace, &mut run).await,
+        Ok(workspace) => {
+            attempt(
+                data_dir,
+                replay,
+                options,
+                open,
+                &workspace,
+                &transcript,
+                &mut run,
+            )
+            .await
+        }
         Err(error) => Err(error),
     };
-    remove_worktree(&repo, &dir).await;
+    drop(cleanup);
     run.duration_ms = started.elapsed().as_millis() as i64;
     let app = match result {
         Ok(app) => Some(app),
@@ -587,145 +644,76 @@ pub(crate) async fn replay_one(
     Ok(run)
 }
 
-/// 在 `dir` 里查起始提交、开任务重跑、跑验收命令。成功时把开着的 [`App`] 交回去记结果。
+/// 在 `dir` 里先跑一遍验收命令，再让主 Bot 单独做一轮，最后逐条跑验收命令。成功时把开着的 [`App`] 交回去记结果。
 async fn attempt(
     data_dir: &DataDir,
     replay: &ReplayTask,
     options: &Options,
     open: &dyn Fn(&Path) -> Result<App>,
     dir: &Path,
+    transcript: &Path,
     run: &mut ReplayRun,
 ) -> Result<App> {
     // 先开 App：它会把模型和 GitHub 这些密钥从命令的环境变量里藏起来，改前那遍验收命令也拿不到。
     let app = open(dir)?;
     let before = run_checks(dir, &replay.checks).await?;
     run.passed_before = Some(before.iter().all(|check| check.passed));
-    let cassettes = data_dir.cassettes();
+    // 改前那遍验收命令可能写了文件（构建产物、标记文件），清回起始提交再让 Bot 开始。
+    git(dir, &["reset", "--hard", "-q"]).await?;
+    git(dir, &["clean", "-fdxq", "--", ":/"]).await?;
     app.orchestrator.use_cassettes(sa_llm::Cassettes::new(
-        cassettes.clone(),
+        data_dir.cassettes(),
         sa_llm::CassetteMode::Replay,
     ));
     app.orchestrator.use_learning(false);
-    let _ = app.load_plugins().await;
-    app.connect_mcp().await;
-    run.version_id = app.engine.head_version()?;
-    let stats_before = sa_llm::Cassettes::stats(&cassettes).unwrap_or_default();
-
-    let outcome = drive(&app, replay, options, run).await;
-    let stats_after = sa_llm::Cassettes::stats(&cassettes).unwrap_or_default();
-    run.cassette_hits = stats_after.hits.saturating_sub(stats_before.hits);
-    run.cassette_misses = stats_after.misses.saturating_sub(stats_before.misses);
-    if let Some(task_id) = &run.task_id {
-        run.cost_micros = app.engine.task_spend(task_id).map_or(0, |s| s.total);
-        // 取消会删掉任务的工作目录；改动只是考试用的，不带回。
-        let _ = app
-            .orchestrator
-            .cancel_task(task_id, "回放结束".into())
-            .await;
-    }
-    app.orchestrator.shutdown().await;
-    outcome?;
-    Ok(app)
-}
-
-/// 开任务、等它做完、在它的工作目录里跑验收命令，结论写进 `run`。
-async fn drive(
-    app: &App,
-    replay: &ReplayTask,
-    options: &Options,
-    run: &mut ReplayRun,
-) -> Result<()> {
-    let (title, scope, acceptance) = split_prompt(&replay.prompt);
-    let room = crate::chat::pick_room(app, None)?;
-    let request = CreateTaskRequest {
-        title,
-        scope,
-        acceptance,
-        owner_bot_id: room.host_bot_id.clone(),
+    let room = crate::chat::pick_room(&app, None)?;
+    // 指定版本时用那个版本里的主 Bot，不切换现行版本；那个版本里有好几个主 Bot 时优先用房间的主持。
+    // 现在找不到主 Bot 也不妨碍按版本跑，那个版本里自己有主 Bot。
+    let host = host_bot(&app.engine, room.host_bot_id.clone());
+    let bot = match &options.version {
+        Some(version) => app.engine.version_master(version, host.ok().as_ref())?,
+        None => {
+            run.version_id = app.engine.head_version()?;
+            app.engine.get_bot(&host?)?
+        }
     };
-    let task = app.orchestrator.create_task(&room.id, request).await?;
-    run.task_id = Some(task.id.clone());
-    let task = settle(app, &task.id, options).await?;
-    if task.state != TaskState::Review {
+    let turn = sa_orchestrator::IsolatedTurn {
+        workdir: dir.to_path_buf(),
+        prompt: replay.prompt.clone(),
+        bot,
+        auto_approve: options.approve,
+        timeout: options.limit,
+        transcript: transcript.to_path_buf(),
+        room_id: Some(room.id.clone()),
+    };
+    let outcome = app.orchestrator.run_isolated_turn(turn).await;
+    app.orchestrator.shutdown().await;
+    let outcome = outcome.map_err(anyhow::Error::msg)?;
+    run.cost_micros = outcome.cost_micros;
+    run.cassette_hits = outcome.cassette_hits;
+    run.cassette_misses = outcome.cassette_misses;
+    run.checks = run_checks(dir, &replay.checks).await?;
+    let failed = run.checks.iter().filter(|check| !check.passed).count();
+    if outcome.timed_out {
         run.verdict = "failed".into();
         run.note = format!(
-            "任务停在「{}」：{}",
-            sa_engine::state_label(task.state),
-            task.note
+            "到了 {} 分钟的时限还没做完，{failed}/{} 条验收命令没过",
+            options.limit.as_secs() / 60,
+            run.checks.len()
         );
-        return Ok(());
-    }
-    let workdir = task.workdir.as_deref().context("任务没有工作目录")?;
-    run.checks = run_checks(Path::new(workdir), &replay.checks).await?;
-    let failed = run.checks.iter().filter(|check| !check.passed).count();
-    if failed == 0 {
+    } else if failed == 0 {
         run.verdict = "passed".into();
         run.note = format!("{} 条验收命令全过", run.checks.len());
     } else {
         run.verdict = "failed".into();
         run.note = format!("{failed}/{} 条验收命令没过", run.checks.len());
     }
-    Ok(())
-}
-
-/// 存的时候是「标题\n\n要做什么\n\n验收：…」，拆回去开任务，验收照原样交给任务自己也跑一遍。
-fn split_prompt(prompt: &str) -> (String, String, Option<String>) {
-    let (title, rest) = prompt.split_once("\n\n").unwrap_or((prompt, ""));
-    let (scope, acceptance) = match rest.rsplit_once("\n\n验收：") {
-        Some((scope, acceptance)) => (scope, Some(acceptance.trim().to_string())),
-        None => match rest.strip_prefix("验收：") {
-            Some(acceptance) => ("", Some(acceptance.trim().to_string())),
-            None => (rest, None),
-        },
-    };
-    (
-        title.trim().to_string(),
-        scope.trim().to_string(),
-        acceptance,
-    )
-}
-
-/// 等任务停下（等验收、卡住、结束），中途要批准的命令按 `options.approve` 一律批准或拒绝。到时限就停下任务。
-async fn settle(app: &App, id: &TaskId, options: &Options) -> Result<Task> {
-    let deadline = Instant::now() + options.limit;
-    let mut stopped = false;
-    loop {
-        let task = app.engine.get_task(id)?;
-        let running = app
-            .engine
-            .task_runs(id)?
-            .iter()
-            .any(|run| run.state == RunState::Running);
-        if !running && (stopped || !matches!(task.state, TaskState::Open | TaskState::Working)) {
-            return Ok(task);
-        }
-        if !running && task.state == TaskState::Open && app.orchestrator.daily_limit_reached().await
-        {
-            anyhow::bail!("今天的花费到上限了，回放没跑。");
-        }
-        let decision = if options.approve {
-            ApprovalDecision::Task
-        } else {
-            ApprovalDecision::Deny
-        };
-        let page = app.engine.list_messages(&task.room_id, None, 50)?;
-        for message in page
-            .messages
-            .iter()
-            .filter(|m| m.kind == MessageKind::Run && m.task_id.as_ref() == Some(id))
-        {
-            for step in &message.steps {
-                if let (StepState::Waiting, Some(approval)) = (step.state, &step.approval) {
-                    app.orchestrator.decide(&approval.id, decision);
-                }
-            }
-        }
-        if !stopped && Instant::now() >= deadline {
-            stopped = true;
-            app.orchestrator.stop_task(id);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // 模型没调成（比如今天的花费到上限了）时，这一轮不算数：记成 error，对比时不拿它当样本。
+    if let sa_orchestrator::TurnEnd::Failed(reason) = &outcome.end {
+        run.verdict = "error".into();
+        run.note = format!("这一轮出错停下：{reason}；{}", run.note);
     }
+    Ok(app)
 }
 
 /// 在 `dir` 里一条一条跑验收命令，每条单独记结果。
@@ -775,23 +763,78 @@ async fn add_worktree(repo: &Path, dir: &Path, commit: &str) -> Result<PathBuf> 
     Ok(workspace)
 }
 
-/// 删掉回放用的独立目录。仓库已经没了时直接删文件夹。
-async fn remove_worktree(repo: &Path, dir: &Path) {
-    if !dir.exists() {
-        return;
+/// 房间的主持；房间没设主持时用主 Bot。
+fn host_bot(engine: &Engine, host: Option<BotId>) -> Result<BotId> {
+    if let Some(host) = host {
+        return Ok(host);
     }
-    let dir_arg = dir.to_string_lossy();
-    if git(repo, &["worktree", "remove", "--force", &dir_arg])
-        .await
-        .is_err()
-    {
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = git(repo, &["worktree", "prune"]).await;
+    engine
+        .list_bots()?
+        .into_iter()
+        .find(|bot| bot.is_master && bot.enabled)
+        .map(|bot| bot.id)
+        .context("没有主 Bot，回放不知道让谁来做")
+}
+
+/// 回放用的独立目录。不管成功、出错还是超时，离开作用域就删掉；仓库已经没了时直接删文件夹。
+struct Worktree {
+    repo: PathBuf,
+    dir: PathBuf,
+    /// 跟着一起删的文件。
+    extra: Vec<PathBuf>,
+}
+
+impl Drop for Worktree {
+    fn drop(&mut self) {
+        for file in &self.extra {
+            let _ = std::fs::remove_file(file);
+        }
+        if !self.dir.exists() {
+            return;
+        }
+        let git = |args: &[&std::ffi::OsStr]| {
+            let mut command = std::process::Command::new("git");
+            for name in GIT_ENV {
+                command.env_remove(name);
+            }
+            command
+                .arg("-C")
+                .arg(&self.repo)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        if !git(&[
+            "worktree".as_ref(),
+            "remove".as_ref(),
+            "--force".as_ref(),
+            self.dir.as_os_str(),
+        ]) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            git(&["worktree".as_ref(), "prune".as_ref()]);
+        }
     }
 }
 
+/// 这些变量会让 git 不管 `-C`，改去动它们指着的仓库（比如在 git 钩子里跑 sa 时）。
+/// 回放要 reset、clean 独立目录，必须去掉，不然会清掉原仓库里没提交的改动。
+const GIT_ENV: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_NAMESPACE",
+];
+
 async fn git(repo: &Path, args: &[&str]) -> Result<String> {
-    let output = tokio::process::Command::new("git")
+    let mut command = tokio::process::Command::new("git");
+    for name in GIT_ENV {
+        command.env_remove(name);
+    }
+    let output = command
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -863,12 +906,6 @@ mod tests {
         MockReply::tool_calls("我来改。", &[("w1", "write", &input)])
     }
 
-    fn report(summary: &str) -> MockReply {
-        let input = serde_json::json!({ "status": "done", "summary": summary }).to_string();
-        MockReply::tool_calls("", &[("r1", "report", &input)])
-    }
-
-    #[cfg(feature = "team-orchestration")]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_replay_runs_in_its_own_worktree_and_a_second_run_replays_the_recording_for_free() {
         let tmp = tempfile::tempdir().unwrap();
@@ -903,12 +940,12 @@ mod tests {
         let options = Options {
             approve: true,
             limit: Duration::from_secs(60),
+            version: None,
         };
 
         let first = Arc::new(MockProvider::scripted([
             write("b.txt", "新文件\n"),
-            report("加了 b.txt"),
-            MockReply::text("交完了。"),
+            MockReply::text("加了 b.txt。"),
         ]));
         let run1 = replay_one(
             &data_dir,
@@ -927,7 +964,6 @@ mod tests {
             "{run1:?}"
         );
         assert!(run1.cost_micros >= 0 && run1.duration_ms > 0);
-        let task1 = run1.task_id.clone().unwrap();
 
         // 第二次一句模型响应都没准备：全靠录制。
         let second = Arc::new(MockProvider::scripted([]));
@@ -958,8 +994,14 @@ mod tests {
         assert!(!git_in(&repo, &["worktree", "list"]).contains("replay"));
         let (engine, _lock) = open_state(&data_dir).unwrap();
         let runs = engine.list_replay_runs(Some("rt_test")).unwrap();
-        assert_eq!(runs, [run1, run2]);
-        assert!(data_dir.root().join("traces").join(task1.as_str()).is_dir());
+        assert_eq!(runs, [run1.clone(), run2]);
+        assert_eq!(run1.task_id, None, "回放不开任务");
+        let trace = data_dir
+            .root()
+            .join("traces")
+            .join("replay")
+            .join(format!("{}.jsonl", run1.id));
+        assert!(std::fs::read_to_string(trace).unwrap().contains("新文件"));
         assert!(
             engine.list_experiences(None, 100).unwrap().is_empty(),
             "回放不该提炼经验"
@@ -1024,7 +1066,11 @@ mod tests {
             .unwrap();
         assert_eq!(workspace, dir.join("app"));
         assert!(workspace.join("a.txt").is_file());
-        remove_worktree(&repo.join("app"), &dir).await;
+        drop(Worktree {
+            repo: repo.join("app"),
+            dir: dir.clone(),
+            extra: Vec::new(),
+        });
         assert!(!dir.exists());
     }
 
@@ -1053,6 +1099,7 @@ mod tests {
         let options = Options {
             approve: false,
             limit: Duration::from_secs(5),
+            version: None,
         };
         let provider = Arc::new(MockProvider::scripted([]));
         let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
@@ -1095,6 +1142,7 @@ mod tests {
         let options = Options {
             approve: false,
             limit: Duration::from_secs(5),
+            version: None,
         };
         let provider = Arc::new(MockProvider::scripted([]));
         let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
@@ -1108,23 +1156,145 @@ mod tests {
         assert_eq!(protected(&data_dir, &engine).holdout_runs().unwrap(), [run]);
     }
 
+    /// 一个只有一次提交的临时仓库，返回仓库目录、数据目录和存好的考卷。
+    fn fixture(tmp: &Path, checks: &[&str]) -> (PathBuf, DataDir, ReplayTask) {
+        let repo = tmp.join("ws");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("a.txt"), "一\n").unwrap();
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "init"]);
+        let data_dir = DataDir::resolve(Some(tmp.join("data"))).unwrap();
+        let replay = ReplayTask {
+            id: "rt_fx".into(),
+            suite: sa_engine::SUITE_BASELINE.into(),
+            repo: repo.to_string_lossy().into_owned(),
+            start_commit: git_in(&repo, &["rev-parse", "HEAD"]),
+            prompt: "看一眼 a.txt".into(),
+            checks: checks.iter().map(|c| c.to_string()).collect(),
+            source_task: None,
+            created_at: sa_engine::now_ms(),
+        };
+        open_state(&data_dir)
+            .unwrap()
+            .0
+            .import_replay_task(&replay)
+            .unwrap();
+        (repo, data_dir, replay)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn files_left_by_the_baseline_checks_are_cleaned_before_the_bot_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_repo, data_dir, replay) = fixture(tmp.path(), &["test ! -f marker", "touch marker"]);
+        let provider = Arc::new(MockProvider::scripted([MockReply::text("看过了。")]));
+        let options = Options {
+            approve: false,
+            limit: Duration::from_secs(60),
+            version: None,
+        };
+        let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
+            .await
+            .unwrap();
+        assert_eq!(run.passed_before, Some(true));
+        assert_eq!(run.verdict, "passed", "{run:?}");
+    }
+
     #[test]
-    fn a_saved_prompt_splits_back_into_title_scope_and_acceptance() {
-        assert_eq!(
-            split_prompt("加 b.txt\n\n写一行字\n\n验收：`test -f b.txt` 通过"),
-            (
-                "加 b.txt".into(),
-                "写一行字".into(),
-                Some("`test -f b.txt` 通过".into())
-            )
-        );
-        assert_eq!(
-            split_prompt("加 b.txt\n\n写一行字"),
-            ("加 b.txt".into(), "写一行字".into(), None)
-        );
-        assert_eq!(
-            split_prompt("只有标题"),
-            ("只有标题".into(), String::new(), None)
-        );
+    fn sa_replay_run_with_the_mock_model_records_a_run_and_leaves_no_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, data_dir, replay) = fixture(tmp.path(), &["test -f a.txt"]);
+        let code = dispatch(
+            &data_dir,
+            ReplayCommand::Run {
+                ids: vec![replay.id.clone()],
+                suite: None,
+                yes: false,
+                minutes: 1,
+                mock: true,
+                version: None,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        let (engine, _lock) = open_state(&data_dir).unwrap();
+        let runs = engine.list_replay_runs(Some(&replay.id)).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].verdict, "passed", "{:?}", runs[0]);
+        assert_eq!(runs[0].task_id, None);
+        let left: Vec<_> = std::fs::read_dir(data_dir.replay_runs()).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!git_in(&repo, &["worktree", "list"]).contains("replay"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_replay_that_runs_past_its_time_limit_is_stopped_failed_and_cleaned_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, data_dir, replay) = fixture(tmp.path(), &["test -f b.txt"]);
+        let input = serde_json::json!({ "command": "sleep 30" }).to_string();
+        let provider = Arc::new(MockProvider::scripted([
+            MockReply::tool_calls("等一会。", &[("s1", "shell", &input)]),
+            MockReply::text("等完了。"),
+        ]));
+        let options = Options {
+            approve: true,
+            limit: Duration::from_millis(500),
+            version: None,
+        };
+        let started = Instant::now();
+        let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20), "到时限要停下");
+        assert_eq!(run.verdict, "failed", "{run:?}");
+        assert!(run.note.contains("时限"), "{run:?}");
+        let left: Vec<_> = std::fs::read_dir(data_dir.replay_runs()).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!git_in(&repo, &["worktree", "list"]).contains("replay"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_replay_with_a_version_uses_that_versions_persona_without_activating_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_repo, data_dir, replay) = fixture(tmp.path(), &["test -f a.txt"]);
+        let (old, head, master) = {
+            let (engine, _lock) = open_state(&data_dir).unwrap();
+            let master = host_bot(&engine, None).unwrap();
+            let patch = |persona: &str| sa_engine::BotPatch {
+                persona: Some(persona.into()),
+                ..Default::default()
+            };
+            engine.update_bot(&master, patch("旧版本的人设甲")).unwrap();
+            engine.record_version("you", "旧").unwrap();
+            let old = engine.head_version().unwrap().unwrap();
+            engine.update_bot(&master, patch("现行的人设乙")).unwrap();
+            engine.record_version("you", "新").unwrap();
+            let head = engine.head_version().unwrap().unwrap();
+            assert_ne!(old, head);
+            (old, head, master)
+        };
+        let provider = Arc::new(MockProvider::scripted([MockReply::text("看过了。")]));
+        let options = Options {
+            approve: false,
+            limit: Duration::from_secs(60),
+            version: Some(find_version(&open_state(&data_dir).unwrap().0, &old).unwrap()),
+        };
+        let run = replay_one(
+            &data_dir,
+            &replay,
+            &options,
+            &opener(&data_dir, provider.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(run.verdict, "passed", "{run:?}");
+        assert_eq!(run.version_id.as_deref(), Some(old.as_str()));
+        let system = &provider.requests()[0].messages[0].content;
+        assert!(system.contains("旧版本的人设甲"), "{system}");
+        assert!(!system.contains("现行的人设乙"), "{system}");
+        let (engine, _lock) = open_state(&data_dir).unwrap();
+        assert_eq!(engine.head_version().unwrap(), Some(head), "不切换现行版本");
+        assert_eq!(engine.get_bot(&master).unwrap().persona, "现行的人设乙");
     }
 }

@@ -43,7 +43,7 @@ use clap::{Parser, Subcommand};
 #[cfg(not(feature = "evolution"))]
 const EVOLUTION_MISSING: &str =
     "这个版本没有编进自进化命令（sa cassette / sa replay / sa evolve）。\n\
-要用的话，从源码用 `cargo build --release -p sa-cli --features evolution,team-orchestration` 编一个带自进化的版本（回放任务要用团队任务编排）。";
+要用的话，从源码用 `cargo build --release -p sa-cli --features evolution` 编一个带自进化的版本。";
 use std::path::PathBuf;
 use std::process::ExitCode;
 
