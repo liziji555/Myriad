@@ -342,9 +342,10 @@ impl Engine {
         if limit == 0 || terms.is_empty() {
             return Ok(vec![]);
         }
-        let found = self
-            .store
-            .read(|conn| store::proactive(conn, &terms, scope, skip_rules, limit))?;
+        let found = self.store.read(|conn| {
+            let skip = if skip_rules { MAX_PROMPT_RULES } else { 0 };
+            store::proactive(conn, &terms, scope, skip, limit)
+        })?;
         Ok(fit(found, MAX_PROACTIVE_CHARS))
     }
 
@@ -1336,6 +1337,27 @@ mod tests {
         assert!(total <= MAX_PROACTIVE_CHARS, "{total}");
         assert!(recalled.len() >= 2, "{recalled:#?}");
         assert!(recalled.last().unwrap().body.ends_with('…'));
+    }
+
+    #[test]
+    fn a_rule_pushed_out_of_the_rules_block_can_still_be_a_reminder() {
+        let (engine, _room) = engine_with_room();
+        engine
+            .save_experience(strategy("部署服务前先跑冒烟测试"))
+            .unwrap();
+        for n in 0..MAX_PROMPT_RULES {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            engine
+                .quick_save_experience(QuickSaveExperienceRequest {
+                    body: format!("规矩第 {n} 条"),
+                    scope: None,
+                    message_id: None,
+                })
+                .unwrap();
+        }
+        assert!(!engine.user_rules_block(None).unwrap().contains("冒烟测试"));
+        let (block, _) = engine.experience_reminders("帮我部署服务", None).unwrap();
+        assert!(block.contains("部署服务前先跑冒烟测试"), "{block}");
     }
 
     #[test]

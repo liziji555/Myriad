@@ -172,12 +172,12 @@ pub fn search(conn: &Connection, terms: &[String], limit: u32) -> Result<Vec<Exp
 
 /// 每轮开始前提前带上的经验：生效的策略和抗体，你写的，或者用过至少 2 次、胜率不低于六成的；
 /// 全局的和 `scope` 这个项目的，和 `terms` 里任一个词沾边，越相关、成绩越好越靠前。
-/// `skip_rules` 跳过已经整段写进提示词的你定的规矩。词都不到 3 个字就不查。
+/// 跳过已经整段写进提示词的那 `skip_rules` 条你定的规矩（和 [`user_rules`] 取的是同样最新的几条）。词都不到 3 个字就不查。
 pub fn proactive(
     conn: &Connection,
     terms: &[String],
     scope: Option<&str>,
-    skip_rules: bool,
+    skip_rules: u32,
     limit: u32,
 ) -> Result<Vec<Experience>> {
     let terms: Vec<String> = terms
@@ -198,7 +198,10 @@ pub fn proactive(
          WHERE experiences_fts MATCH ?1 AND e.state = 'active' AND e.kind != 'skill'
            AND (e.scope IS NULL OR e.scope = ?2)
            AND (e.origin = 'user' OR (e.uses >= 2 AND e.wins * 10 >= e.uses * 6))
-           AND NOT (?3 AND e.origin = 'user' AND e.kind = 'strategy' AND e.code IS NULL)
+           AND e.id NOT IN (SELECT id FROM experiences
+             WHERE kind = 'strategy' AND origin = 'user' AND state = 'active' AND code IS NULL
+               AND (scope IS NULL OR scope = ?2)
+             ORDER BY created_at DESC, id DESC LIMIT ?3)
          ORDER BY bm25(experiences_fts) * ((e.wins + 1.0) / (e.uses + 2.0)), e.updated_at DESC LIMIT ?4",
         prefixed("e", COLUMNS)
     ))?;
