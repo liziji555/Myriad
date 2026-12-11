@@ -139,10 +139,21 @@ pub(crate) fn record_in_tx(
     by: &str,
     change: &str,
 ) -> sa_store::Result<Option<ConfigVersion>> {
-    let items = write_trees(tx, &snapshot(tx)?)?;
+    let mut items = write_trees(tx, &snapshot(tx)?)?;
     let head = versions::head(tx)?;
-    if let Some(head) = &head {
-        if versions::get(tx, head)?.is_some_and(|v| v.items == items) {
+    if let Some(current) = head
+        .as_deref()
+        .map(|h| versions::get(tx, h))
+        .transpose()?
+        .flatten()
+    {
+        // 技能和插件只在版本里，现在的数据库里没有：照 HEAD 带过去。
+        for item in crate::candidates::FILE_ITEMS {
+            if let Some(hash) = current.items.get(item) {
+                items.insert(item.to_string(), hash.clone());
+            }
+        }
+        if current.items == items {
             return Ok(None);
         }
     }

@@ -22,25 +22,70 @@ pub const CANDIDATE_STATE: &str = "候选";
 /// 淘汰的候选。
 pub const CANDIDATE_REJECTED: &str = "淘汰";
 
-/// 进化 Bot 现在能改的项：切换版本时真会生效的三项。
-pub const CANDIDATE_ITEMS: [&str; 3] = ["prompts", "team", "strategies"];
+/// 进化 Bot 现在能改的项：切换版本时真会生效的五项。`skills` 和 `plugins` 是文件：
+/// 每个条目是一个技能目录或一个标准插件目录，内容写成 `{"files": {相对路径: 文本}}`。
+pub const CANDIDATE_ITEMS: [&str; 5] = ["prompts", "team", "strategies", "skills", "plugins"];
 
-/// 改法（框架 03 第 4.2 节）和各自能改的项。改技能、工具、参数、插件的几种，要等那些项收进版本后才能用；
-/// 「重组」要两个父版本，「核心源码」走 GitHub。
-pub const CANDIDATE_METHODS: [(&str, &[&str]); 6] = [
-    ("文本梯度", &["prompts", "strategies"]),
-    ("拜师", &["prompts"]),
-    ("失败变抗体", &["strategies"]),
-    ("策略基因", &["strategies"]),
-    ("路由调整", &["team"]),
-    ("协作方式", &["team"]),
+/// 内容是文件的两项。
+pub const FILE_ITEMS: [&str; 2] = ["skills", "plugins"];
+
+/// 版本里的技能合在一起，装成这个名字的纯数据插件。插件候选不能叫这个名字。
+pub const EVOLVED_SKILLS_PLUGIN: &str = "evolved-skills";
+
+/// 改法（框架 03 第 4.2 节）：稳定的英文编号、给人看的名字、能改的项。
+/// 「重组」要两个父版本，「核心源码」走 GitHub，都不在这里。
+pub const CANDIDATE_METHODS: [(&str, &str, &[&str]); 6] = [
+    (
+        "text_gradient",
+        "文本梯度",
+        &["prompts", "strategies", "skills"],
+    ),
+    ("distill", "拜师", &["prompts", "skills"]),
+    ("antibody", "失败变抗体", &["strategies", "plugins"]),
+    ("policy_gene", "策略基因", &["strategies"]),
+    ("routing", "路由调整", &["team"]),
+    ("skill_extract", "技能提取", &["skills", "plugins"]),
 ];
+
+/// 以前存进库里、接口里还会收到的中文改法名。
+const LEGACY_METHODS: [(&str, &str); 1] = [("协作方式", "routing")];
+
+/// 改法的稳定编号：英文编号原样返回，旧的中文名换成对应的编号；没有这种改法时为 `None`。
+pub fn method_id(method: &str) -> Option<&'static str> {
+    let method = method.trim();
+    CANDIDATE_METHODS
+        .iter()
+        .find(|(id, label, _)| *id == method || *label == method)
+        .map(|(id, _, _)| *id)
+        .or_else(|| {
+            LEGACY_METHODS
+                .iter()
+                .find(|(label, _)| *label == method)
+                .map(|(_, id)| *id)
+        })
+}
+
+/// 给人看的改法名。认不出来的原样返回。
+pub fn method_label(method: &str) -> &str {
+    match method_id(method) {
+        Some(id) => CANDIDATE_METHODS
+            .iter()
+            .find(|(m, _, _)| *m == id)
+            .map(|(_, label, _)| *label)
+            .unwrap_or(method),
+        None => method,
+    }
+}
+
+/// 一个文件条目最多这么多文件、这么多字节。
+const MAX_FILES: usize = 64;
+const MAX_FILE_BYTES: usize = 512 * 1024;
 
 /// 父版本的工作副本：进化 Bot 照着它改一处。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WorkingCopy {
     pub parent: String,
-    /// 能改的三项，项 → 条目 → 内容。
+    /// 能改的五项，项 → 条目 → 内容。
     pub items: BTreeMap<String, Tree>,
 }
 
@@ -158,6 +203,7 @@ fn normalize(
                 "is_master": is_master,
             })))
         }
+        "skills" | "plugins" => Ok(Some(json!({ "files": entry_files(item, entry, value)? }))),
         "strategies" => {
             let parsed = rule_of(value)?;
             let mut reflex = build(parsed.id.clone(), request_of(&parsed), 0, 0)?;
@@ -181,6 +227,133 @@ fn normalize(
             CANDIDATE_ITEMS.join("、")
         ))),
     }
+}
+
+/// 文件条目的名字：技能是目录名，插件是插件名（`^[a-z][a-z0-9-]{1,40}$`）。
+fn check_entry_name(item: &str, entry: &str) -> Result<()> {
+    if item == "plugins" {
+        let bytes = entry.as_bytes();
+        let ok = (2..=41).contains(&bytes.len())
+            && bytes[0].is_ascii_lowercase()
+            && bytes[1..]
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
+        if !ok {
+            return Err(invalid(format!(
+                "插件名「{entry}」不对：要小写字母开头，只用小写字母、数字和 -，2 到 41 个字符"
+            )));
+        }
+        if entry == EVOLVED_SKILLS_PLUGIN {
+            return Err(invalid(format!(
+                "「{EVOLVED_SKILLS_PLUGIN}」留给版本里的技能用，插件换个名字"
+            )));
+        }
+        return Ok(());
+    }
+    let bad = entry.is_empty()
+        || entry.chars().count() > 64
+        || entry.starts_with('.')
+        || entry.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        });
+    if bad {
+        return Err(invalid(format!(
+            "技能目录名「{entry}」不对：不能为空、不能以 . 开头、不能带路径符号，最多 64 个字"
+        )));
+    }
+    Ok(())
+}
+
+/// 文件在条目里的相对路径：用 `/` 分隔，不能往上走，也不能是绝对路径。
+fn check_file_path(path: &str) -> Result<()> {
+    let bad = path.is_empty()
+        || path.len() > 200
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || path.chars().any(char::is_control)
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
+    if bad {
+        return Err(invalid(format!(
+            "文件路径「{path}」不对：要用 / 分隔的相对路径"
+        )));
+    }
+    Ok(())
+}
+
+/// 检查一个技能或插件条目的文件，返回 相对路径 → 内容。
+/// 技能可以只给 `content`（就是 `SKILL.md`），也可以给 `files`；插件要给 `files`，里面要有 `myriad-plugin.toml`。
+pub fn entry_files(item: &str, entry: &str, value: &Value) -> Result<BTreeMap<String, String>> {
+    if !FILE_ITEMS.contains(&item) {
+        return Err(invalid(format!("{item} 不是文件")));
+    }
+    check_entry_name(item, entry)?;
+    let mut files = BTreeMap::new();
+    match (value.get("files"), value.get("content")) {
+        (Some(_), Some(_)) => return Err(invalid("files 和 content 只能给一个")),
+        (Some(given), None) => {
+            let given = given
+                .as_object()
+                .ok_or_else(|| invalid("files 要是 { 相对路径: 文本 }"))?;
+            for (path, body) in given {
+                let body = body
+                    .as_str()
+                    .ok_or_else(|| invalid(format!("{path} 的内容要是文本")))?;
+                check_file_path(path)?;
+                files.insert(path.clone(), body.to_string());
+            }
+        }
+        (None, Some(content)) if item == "skills" => {
+            let content = content
+                .as_str()
+                .ok_or_else(|| invalid("content 要是 SKILL.md 的文本"))?;
+            files.insert("SKILL.md".to_string(), content.to_string());
+        }
+        _ if item == "skills" => return Err(invalid("技能要给 content（SKILL.md）或 files")),
+        _ => return Err(invalid("插件要给 files，里面要有 myriad-plugin.toml")),
+    }
+    let required = if item == "skills" {
+        "SKILL.md"
+    } else {
+        "myriad-plugin.toml"
+    };
+    if !files.contains_key(required) {
+        return Err(invalid(format!("{item} 的 {entry} 里要有 {required}")));
+    }
+    if files.len() > MAX_FILES {
+        return Err(invalid(format!("一个条目最多 {MAX_FILES} 个文件")));
+    }
+    let size: usize = files.values().map(String::len).sum();
+    if size > MAX_FILE_BYTES {
+        return Err(invalid(format!(
+            "一个条目的文件加起来不能超过 {} KB",
+            MAX_FILE_BYTES / 1024
+        )));
+    }
+    let paths: Vec<&String> = files.keys().collect();
+    if let Some(clash) = paths.iter().find(|p| {
+        paths
+            .iter()
+            .any(|other| other.starts_with(&format!("{p}/")))
+    }) {
+        return Err(invalid(format!("{clash} 既是文件又是目录")));
+    }
+    Ok(files)
+}
+
+/// 版本里一个文件条目的文件（`entry_files` 存下来的形状）。
+pub fn stored_files(value: &Value) -> BTreeMap<String, String> {
+    value["files"]
+        .as_object()
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|(path, body)| Some((path.clone(), body.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn rule_of(value: &Value) -> Result<Reflex> {
@@ -252,17 +425,29 @@ fn check_rules(
 }
 
 fn submit_in_tx(tx: &Transaction<'_>, new: &NewCandidate) -> Result<Candidate> {
-    let method = new.method.trim();
-    let Some((_, items)) = CANDIDATE_METHODS.iter().find(|(m, _)| *m == method) else {
-        let names: Vec<&str> = CANDIDATE_METHODS.iter().map(|(m, _)| *m).collect();
+    let Some(method) = method_id(&new.method) else {
+        let names: Vec<String> = CANDIDATE_METHODS
+            .iter()
+            .map(|(id, label, _)| format!("{id}（{label}）"))
+            .collect();
         return Err(invalid(format!(
-            "没有「{method}」这种改法，可选：{}",
+            "没有「{}」这种改法，可选：{}",
+            new.method.trim(),
             names.join("、")
         )));
     };
+    let items = CANDIDATE_METHODS
+        .iter()
+        .find(|(id, _, _)| *id == method)
+        .map(|(_, _, items)| *items)
+        .unwrap_or_default();
     let item = new.item.trim();
     if !items.contains(&item) {
-        return Err(invalid(format!("「{method}」只能改 {}", items.join("、"))));
+        return Err(invalid(format!(
+            "「{method}」（{}）只能改 {}",
+            method_label(method),
+            items.join("、")
+        )));
     }
     let entry = new.entry.trim();
     if entry.is_empty() {
@@ -338,7 +523,9 @@ fn submit_in_tx(tx: &Transaction<'_>, new: &NewCandidate) -> Result<Candidate> {
     candidates::insert(tx, &candidate)?;
     let summary = format!(
         "提交候选 {}（{}，从 {} 改 {item} 的 {entry}）",
-        candidate.id, method, parent.id
+        candidate.id,
+        method_label(method),
+        parent.id
     );
     let audit = if by == "you" {
         Audit::user("evolve.candidate_submitted", summary)
@@ -472,7 +659,7 @@ mod tests {
 
         let version = engine.get_version(&candidate.version_id).unwrap();
         assert_eq!(version.state, CANDIDATE_STATE);
-        assert_eq!(version.method, "文本梯度");
+        assert_eq!(version.method, "text_gradient", "旧的中文名存成英文编号");
         assert_eq!(version.parents, vec![head.clone()]);
         assert!(!version.active);
         let diff = engine.diff_versions(&head, &version.id).unwrap();
@@ -744,5 +931,147 @@ mod tests {
         assert!(engine.reject_candidate(&candidate.id, "不好").is_err());
         engine.activate_version(&head).unwrap();
         engine.reject_candidate(&candidate.id, "不好").unwrap();
+    }
+
+    fn skill(name: &str, body: &str) -> NewCandidate {
+        NewCandidate {
+            method: "skill_extract".into(),
+            item: "skills".into(),
+            entry: name.into(),
+            value: Some(json!({
+                "content": format!("---\nname: {name}\ndescription: 先跑测试\n---\n{body}\n")
+            })),
+            note: "外部 harness 两次都先跑 cargo test 才做成".into(),
+            by: "Evolver".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn candidate_method_names_are_stable_ids_and_old_chinese_names_still_work() {
+        assert_eq!(method_id("text_gradient"), Some("text_gradient"));
+        assert_eq!(method_id("文本梯度"), Some("text_gradient"));
+        assert_eq!(method_id("拜师"), Some("distill"));
+        assert_eq!(method_id("失败变抗体"), Some("antibody"));
+        assert_eq!(method_id("策略基因"), Some("policy_gene"));
+        assert_eq!(method_id("路由调整"), Some("routing"));
+        assert_eq!(method_id("协作方式"), Some("routing"));
+        assert_eq!(method_id(" skill_extract "), Some("skill_extract"));
+        assert_eq!(method_id("核心源码"), None);
+        assert_eq!(method_label("routing"), "路由调整");
+        assert_eq!(method_label("协作方式"), "路由调整");
+        assert_eq!(method_label("whatever"), "whatever");
+        for (id, _, items) in CANDIDATE_METHODS {
+            assert!(id.is_ascii(), "{id}");
+            assert!(items.iter().all(|item| CANDIDATE_ITEMS.contains(item)));
+        }
+    }
+
+    #[test]
+    fn candidates_skill_is_stored_as_files_and_survives_later_versions() {
+        let engine = engine();
+        let head = engine.head_version().unwrap().unwrap();
+        let candidate = engine
+            .submit_candidate(&skill("run-tests-first", "改完先跑 cargo test。"))
+            .unwrap();
+        assert_eq!(candidate.method, "skill_extract");
+        let skills = engine
+            .version_item(&candidate.version_id, "skills")
+            .unwrap();
+        let files = stored_files(&skills["run-tests-first"]);
+        assert_eq!(files.keys().collect::<Vec<_>>(), vec!["SKILL.md"]);
+        assert!(files["SKILL.md"].contains("cargo test"));
+        let diff = engine.diff_versions(&head, &candidate.version_id).unwrap();
+        assert_eq!(diff.items.len(), 1);
+        assert_eq!(diff.items[0].item, "skills");
+        assert_eq!(diff.items[0].entries[0].key, "run-tests-first");
+
+        engine.activate_version(&candidate.version_id).unwrap();
+        let copy = engine.working_copy(None).unwrap();
+        assert!(copy.items["skills"].contains_key("run-tests-first"));
+        engine.create_bot("Coder", ModelTier::Cheap, "").unwrap();
+        let later = engine.record_version("you", "加了 Coder").unwrap().unwrap();
+        let kept = engine.version_item(&later.id, "skills").unwrap();
+        assert_eq!(kept, skills, "人改了别的配置，版本里的技能还在");
+
+        let removed = engine
+            .submit_candidate(&NewCandidate {
+                value: None,
+                note: "这条技能让它多跑了一遍测试".into(),
+                ..skill("run-tests-first", "")
+            })
+            .unwrap();
+        assert!(engine
+            .version_item(&removed.version_id, "skills")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn candidates_plugin_files_are_checked_before_anything_is_saved() {
+        let engine = engine();
+        let versions = engine.list_versions().unwrap().len();
+        let plugin = |entry: &str, files: Value| NewCandidate {
+            method: "antibody".into(),
+            item: "plugins".into(),
+            entry: entry.into(),
+            value: Some(json!({ "files": files })),
+            note: "rm -rf 前没拦住".into(),
+            ..Default::default()
+        };
+        let manifest = json!({ "myriad-plugin.toml": "[plugin]\nname = \"guard\"\n" });
+        let cases = [
+            plugin("guard", json!({ "plugin.mjs": "" })),
+            plugin("Guard", manifest.clone()),
+            plugin("g", manifest.clone()),
+            plugin(EVOLVED_SKILLS_PLUGIN, manifest.clone()),
+            plugin(
+                "guard",
+                json!({ "myriad-plugin.toml": "", "../escape.mjs": "" }),
+            ),
+            plugin("guard", json!({ "myriad-plugin.toml": "", "/abs.mjs": "" })),
+            plugin("guard", json!({ "myriad-plugin.toml": "", "a\\b.mjs": "" })),
+            plugin(
+                "guard",
+                json!({ "myriad-plugin.toml": "", "a/./b.mjs": "" }),
+            ),
+            plugin(
+                "guard",
+                json!({ "myriad-plugin.toml": "", "a": "", "a/b": "" }),
+            ),
+            plugin("guard", json!({ "myriad-plugin.toml": 1 })),
+            plugin(
+                "guard",
+                json!({ "myriad-plugin.toml": "x".repeat(MAX_FILE_BYTES + 1) }),
+            ),
+            NewCandidate {
+                value: Some(json!({ "content": "x" })),
+                ..plugin("guard", json!({}))
+            },
+            NewCandidate {
+                method: "routing".into(),
+                ..plugin("guard", manifest.clone())
+            },
+            NewCandidate {
+                value: None,
+                ..plugin("guard", manifest.clone())
+            },
+            NewCandidate {
+                entry: "../up".into(),
+                ..skill("x", "")
+            },
+            NewCandidate {
+                value: Some(json!({ "files": { "README.md": "没有 SKILL.md" } })),
+                ..skill("x", "")
+            },
+        ];
+        for case in cases {
+            assert!(engine.submit_candidate(&case).is_err(), "{case:?}");
+        }
+        assert_eq!(engine.list_versions().unwrap().len(), versions);
+        assert!(engine.list_candidates().unwrap().is_empty());
+        let ok = engine.submit_candidate(&plugin("guard", manifest)).unwrap();
+        let plugins = engine.version_item(&ok.version_id, "plugins").unwrap();
+        assert!(plugins["guard"]["files"]["myriad-plugin.toml"].is_string());
     }
 }

@@ -750,9 +750,7 @@ pub async fn activate_version(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ConfigVersion>, AppError> {
-    Ok(Json(
-        blocking(&state, move |engine| engine.activate_version(&id)).await?,
-    ))
+    Ok(Json(state.orchestrator.activate_version(&id).await?))
 }
 
 /// 任务操作的请求体可以不带；带了就必须是合法的 JSON。

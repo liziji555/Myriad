@@ -150,7 +150,7 @@ pub async fn submit_candidate(
         note: body.note,
         by: "you".into(),
     };
-    let candidate = blocking(&state, move |engine| engine.submit_candidate(&new)).await?;
+    let candidate = state.orchestrator.submit_candidate(new).await?;
     Ok((StatusCode::CREATED, Json(candidate)))
 }
 

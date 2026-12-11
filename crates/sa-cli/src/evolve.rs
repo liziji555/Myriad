@@ -24,18 +24,25 @@ pub enum EvolveCommand {
     Show { id: String },
     /// 在父版本上只改一处，提交成候选（现在的配置不动）
     Submit {
-        /// 改法，例如 文本梯度、路由调整
+        /// 改法：text_gradient、distill、antibody、policy_gene、routing、skill_extract（旧的中文名也认）
         #[arg(long)]
         method: String,
-        /// prompts、team 或 strategies
+        /// prompts、team、strategies、skills 或 plugins
         #[arg(long, value_name = "项")]
         item: String,
-        /// 条目：Bot ID 或规则 ID
+        /// 条目：Bot ID、规则 ID、技能目录名或插件名
         #[arg(long)]
         entry: String,
         /// 改成的完整内容（JSON 对象）
-        #[arg(long, conflicts_with = "remove", required_unless_present = "remove")]
+        #[arg(
+            long,
+            conflicts_with_all = ["remove", "from"],
+            required_unless_present_any = ["remove", "from"]
+        )]
         value: Option<String>,
+        /// skills、plugins 用：把这个目录里的文件交上去（技能目录或带 myriad-plugin.toml 的插件目录）
+        #[arg(long, value_name = "目录", conflicts_with = "remove")]
+        from: Option<std::path::PathBuf>,
         /// 去掉这个条目
         #[arg(long)]
         remove: bool,
@@ -67,12 +74,19 @@ pub fn run(data_dir: &DataDir, command: EvolveCommand) -> Result<ExitCode> {
 async fn execute(data_dir: &DataDir, command: EvolveCommand, out: &mut impl Write) -> Result<()> {
     match crate::live::connect_unless_free(data_dir).await? {
         Some(client) => online(&client, command, out).await,
-        None => offline(data_dir, command, out),
+        None => offline(data_dir, command, out).await,
     }
 }
 
-/// `--value` / `--remove` 换成要改成的内容；`None` 表示去掉。
-fn change(value: Option<String>, remove: bool) -> Result<Option<serde_json::Value>> {
+/// `--value` / `--from` / `--remove` 换成要改成的内容；`None` 表示去掉。
+fn change(
+    value: Option<String>,
+    from: Option<std::path::PathBuf>,
+    remove: bool,
+) -> Result<Option<serde_json::Value>> {
+    if let Some(dir) = from {
+        return Ok(Some(serde_json::json!({ "files": read_files(&dir)? })));
+    }
     match (value, remove) {
         (_, true) => Ok(None),
         (Some(text), false) => {
@@ -84,7 +98,7 @@ fn change(value: Option<String>, remove: bool) -> Result<Option<serde_json::Valu
     }
 }
 
-fn offline(data_dir: &DataDir, command: EvolveCommand, out: &mut impl Write) -> Result<()> {
+async fn offline(data_dir: &DataDir, command: EvolveCommand, out: &mut impl Write) -> Result<()> {
     let (engine, _lock) = open_state(data_dir)?;
     match command {
         EvolveCommand::Candidates { json } => print_list(out, &engine.list_candidates()?, json),
@@ -98,19 +112,31 @@ fn offline(data_dir: &DataDir, command: EvolveCommand, out: &mut impl Write) -> 
             item,
             entry,
             value,
+            from,
             remove,
             note,
             parent,
         } => {
-            let c = engine.submit_candidate(&NewCandidate {
+            let new = NewCandidate {
                 parent,
                 method,
                 item,
                 entry,
-                value: change(value, remove)?,
+                value: change(value, from, remove)?,
                 note,
                 by: "you".into(),
-            })?;
+            };
+            let plugins =
+                sa_plugin::PluginHost::new(data_dir.plugins(), sa_plugin::HostConfig::default());
+            let engine = std::sync::Arc::new(engine);
+            let c = sa_orchestrator::evolved::submit_candidate(
+                &engine,
+                &plugins,
+                data_dir.root(),
+                new,
+                true,
+            )
+            .await?;
             print_submitted(out, &c)
         }
         EvolveCommand::Reject { id, reason } => {
@@ -136,11 +162,12 @@ async fn online(client: &LiveClient, command: EvolveCommand, out: &mut impl Writ
             item,
             entry,
             value,
+            from,
             remove,
             note,
             parent,
         } => {
-            let value = change(value, remove)?;
+            let value = change(value, from, remove)?;
             let c: Candidate = client
                 .post(
                     "/api/evolve/candidates",
@@ -167,6 +194,45 @@ async fn online(client: &LiveClient, command: EvolveCommand, out: &mut impl Writ
             print_rejected(out, &c)
         }
     }
+}
+
+/// 目录里的全部文件：相对路径（用 `/` 分隔）→ 文本。跳过 `.git` 这类以 `.` 开头的，不跟符号链接。
+fn read_files(dir: &std::path::Path) -> Result<serde_json::Map<String, serde_json::Value>> {
+    fn walk(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        files: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                bail!("{} 是符号链接，不能交上去", path.display());
+            }
+            if kind.is_dir() {
+                walk(root, &path, files)?;
+                continue;
+            }
+            let rel = path
+                .strip_prefix(root)?
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("/");
+            let body = std::fs::read_to_string(&path)
+                .map_err(|e| anyhow::anyhow!("{} 读不出文本：{e}", path.display()))?;
+            files.insert(rel, serde_json::Value::String(body));
+        }
+        Ok(())
+    }
+    let mut files = serde_json::Map::new();
+    walk(dir, dir, &mut files)?;
+    Ok(files)
 }
 
 fn print_list(out: &mut impl Write, all: &[Candidate], json: bool) -> Result<()> {
@@ -223,7 +289,7 @@ fn line(c: &Candidate) -> String {
         c.parent_version,
         c.version_id,
         when(c.created_at),
-        c.method,
+        sa_engine::method_label(&c.method),
         c.item,
         c.entry,
         c.created_by
@@ -259,6 +325,7 @@ mod tests {
             item: "prompts".into(),
             entry: String::new(),
             value: Some(serde_json::json!({ "persona": persona }).to_string()),
+            from: None,
             remove: false,
             note: "失败轨迹里它总忘了先跑测试，人设里加一句".into(),
             parent: None,
@@ -278,6 +345,7 @@ mod tests {
                 method,
                 item,
                 value,
+                from,
                 remove,
                 note,
                 parent,
@@ -287,6 +355,7 @@ mod tests {
                 item,
                 entry: master.clone(),
                 value,
+                from,
                 remove,
                 note,
                 parent,
