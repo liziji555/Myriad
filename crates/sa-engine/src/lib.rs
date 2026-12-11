@@ -13,6 +13,7 @@ mod distill;
 mod experiences;
 mod external;
 mod gates;
+mod gene_pack;
 mod handoffs;
 mod maintenance;
 mod master;
@@ -72,6 +73,9 @@ pub use experiences::{
 pub use external::{Incoming, IncomingKind, Receipt, PAIRING_TTL_MS};
 pub use gates::{
     evaluate_l1_direct, evaluate_l2_trace, evaluate_l3_arena, GateLevel, GateReport, GateThresholds,
+};
+pub use gene_pack::{
+    sanitize_gene_text, GeneExperience, GeneImportReport, GenePack, GENE_PACK_SCHEMA,
 };
 pub use handoffs::{
     HandoffFilter, HandoffPatch, NewHandoff, MAX_HANDOFF_DEPTH, MAX_HANDOFF_FANOUT,

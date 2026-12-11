@@ -192,7 +192,7 @@ impl Engine {
             "闲时整理经验库：合并 {}、停用 {}、归档 {}（保护 {} 条用户规矩）",
             report.merged, report.disabled, report.archived, report.untouched_user_rules
         );
-        let _ = self.audit(Audit::system("evolve.tidy", summary).detail(report.details.join("\n")));
+        self.audit(Audit::system("evolve.tidy", summary).detail(report.details.join("\n")));
         Ok(report)
     }
 }
@@ -236,7 +236,8 @@ mod tests {
         let dup_hi = engine
             .save_experience(SaveExperienceRequest {
                 kind: ExperienceKind::Strategy,
-                body: "在修改数据库迁移脚本之后必须运行完整的集成测试确保兼容历史数据并核对甲乙".into(),
+                body: "在修改数据库迁移脚本之后必须运行完整的集成测试确保兼容历史数据并核对甲乙"
+                    .into(),
                 origin: Some(ExperienceOrigin::Distilled),
                 state: Some(ExperienceState::Active),
                 code: None,
@@ -248,7 +249,8 @@ mod tests {
         let dup_lo = engine
             .save_experience(SaveExperienceRequest {
                 kind: ExperienceKind::Strategy,
-                body: "在修改数据库迁移脚本之后必须运行完整的集成测试确保兼容历史数据并核对丙丁".into(),
+                body: "在修改数据库迁移脚本之后必须运行完整的集成测试确保兼容历史数据并核对丙丁"
+                    .into(),
                 origin: Some(ExperienceOrigin::Distilled),
                 state: Some(ExperienceState::Active),
                 code: None,

@@ -8,8 +8,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use sa_engine::{
-    now_ms, Candidate, NewCandidate, Protected, RedTeamReport, ReplayComparison, ReplayRun,
-    ReplayTask, Role, TidyReport, SUITE_HOLDOUT,
+    now_ms, Candidate, GeneImportReport, GenePack, NewCandidate, Protected, RedTeamReport,
+    ReplayComparison, ReplayRun, ReplayTask, Role, TidyReport, SUITE_HOLDOUT,
 };
 use sa_protocol::{TaskId, VersionDiff};
 use serde::{Deserialize, Serialize};
@@ -207,6 +207,22 @@ pub async fn rollback_trial(
 pub async fn sleep_tidy(State(state): State<AppState>) -> Result<Json<TidyReport>, AppError> {
     Ok(Json(
         blocking(&state, move |engine| engine.sleep_tidy(now_ms())).await?,
+    ))
+}
+
+pub async fn export_gene_pack(State(state): State<AppState>) -> Result<Json<GenePack>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.export_gene_pack()).await?,
+    ))
+}
+
+pub async fn import_gene_pack(
+    State(state): State<AppState>,
+    body: Result<Json<GenePack>, JsonRejection>,
+) -> Result<Json<GeneImportReport>, AppError> {
+    let Json(pack) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
+    Ok(Json(
+        blocking(&state, move |engine| engine.import_gene_pack(&pack)).await?,
     ))
 }
 

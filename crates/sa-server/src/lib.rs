@@ -198,6 +198,8 @@ fn evolution_routes() -> Router<AppState> {
         .route("/evolve/candidates/{id}/trial", post(evolve::start_trial))
         .route("/evolve/rollback", post(evolve::rollback_trial))
         .route("/evolve/tidy", post(evolve::sleep_tidy))
+        .route("/evolve/export", get(evolve::export_gene_pack))
+        .route("/evolve/import", post(evolve::import_gene_pack))
         .route("/replay/tasks", get(evolve::list_replay_tasks))
         .route("/replay/save", post(evolve::save_replay))
         .route("/replay/runs", get(evolve::list_replay_runs))

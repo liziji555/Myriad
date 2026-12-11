@@ -6,7 +6,9 @@ use crate::paths::DataDir;
 use anyhow::{bail, Result};
 use chrono::{Local, TimeZone};
 use clap::Subcommand;
-use sa_engine::{now_ms, Candidate, NewCandidate, RedTeamReport, TidyReport};
+use sa_engine::{
+    now_ms, Candidate, GeneImportReport, GenePack, NewCandidate, RedTeamReport, TidyReport,
+};
 use sa_protocol::VersionDiff;
 use sa_server::{
     CandidateDetail, RejectCandidateRequest, StartTrialRequest, SubmitCandidateRequest,
@@ -85,6 +87,17 @@ pub enum EvolveCommand {
         /// 输出 JSON
         #[arg(long)]
         json: bool,
+    },
+    /// 导出脱敏基因包（剥离路径/URL/密钥并附带 SHA-256 校验和）
+    Export {
+        /// 输出文件路径（不填则打印到标准输出）
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// 校验并导入脱敏基因包（一律以 candidate 状态落库，不动现行配置）
+    Import {
+        /// 基因包 JSON 文件路径
+        path: std::path::PathBuf,
     },
 }
 
@@ -179,6 +192,15 @@ async fn offline(data_dir: &DataDir, command: EvolveCommand, out: &mut impl Writ
             print_rolled_back(out, &engine.rollback_trial(&reason)?)
         }
         EvolveCommand::Tidy { json } => print_tidy(out, &engine.sleep_tidy(now_ms())?, json),
+        EvolveCommand::Export { out: file } => {
+            write_gene_pack(out, &engine.export_gene_pack()?, file.as_deref())
+        }
+        EvolveCommand::Import { path } => {
+            let text = std::fs::read_to_string(&path)?;
+            let pack: GenePack = serde_json::from_str(&text)
+                .map_err(|e| anyhow::anyhow!("基因包 JSON 解析失败：{e}"))?;
+            print_gene_import(out, &engine.import_gene_pack(&pack)?)
+        }
     }
 }
 
@@ -261,6 +283,17 @@ async fn online(client: &LiveClient, command: EvolveCommand, out: &mut impl Writ
                 .post("/api/evolve/tidy", &serde_json::json!({}))
                 .await?;
             print_tidy(out, &report, json)
+        }
+        EvolveCommand::Export { out: file } => {
+            let pack: GenePack = client.get("/api/evolve/export").await?;
+            write_gene_pack(out, &pack, file.as_deref())
+        }
+        EvolveCommand::Import { path } => {
+            let text = std::fs::read_to_string(&path)?;
+            let pack: GenePack = serde_json::from_str(&text)
+                .map_err(|e| anyhow::anyhow!("基因包 JSON 解析失败：{e}"))?;
+            let report: GeneImportReport = client.post("/api/evolve/import", &pack).await?;
+            print_gene_import(out, &report)
         }
     }
 }
@@ -400,6 +433,36 @@ fn print_tidy(out: &mut impl Write, report: &TidyReport, json: bool) -> Result<(
             writeln!(out, "  - {line}")?;
         }
     }
+    Ok(())
+}
+
+fn write_gene_pack(
+    out: &mut impl Write,
+    pack: &GenePack,
+    file: Option<&std::path::Path>,
+) -> Result<()> {
+    let json = serde_json::to_string_pretty(pack)?;
+    if let Some(path) = file {
+        std::fs::write(path, format!("{json}\n"))?;
+        writeln!(
+            out,
+            "已导出脱敏基因包到 {}（{} 条经验，SHA-256: {}）。",
+            path.display(),
+            pack.experiences.len(),
+            &pack.sha256[..12.min(pack.sha256.len())]
+        )?;
+    } else {
+        writeln!(out, "{json}")?;
+    }
+    Ok(())
+}
+
+fn print_gene_import(out: &mut impl Write, report: &GeneImportReport) -> Result<()> {
+    writeln!(
+        out,
+        "已导入基因包：新增 {} 条候选经验，跳过 {} 条（未改写现行配置）。",
+        report.imported, report.skipped
+    )?;
     Ok(())
 }
 
