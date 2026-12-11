@@ -134,11 +134,11 @@ export function AvatarStudioModal({
 
   return (
     <div
-      className="sa-palette-backdrop"
+      className="sa-palette-backdrop sa-backdrop-animate"
       onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}
     >
       <div
-        className="sa-connect-panel sa-studio-modal"
+        className="sa-connect-panel sa-studio-modal sa-modal-animate"
         role="dialog"
         aria-modal="true"
         aria-label="自定义 Bot 形象"

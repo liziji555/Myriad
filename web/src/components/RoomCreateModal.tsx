@@ -21,7 +21,7 @@ interface Props {
 }
 
 const selectClass =
-  "flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+  "flex h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35";
 
 export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot, onClose }: Props) {
   const enabledBots = bots.filter((b) => b.enabled);
@@ -119,23 +119,26 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      className="sa-backdrop-animate fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}
     >
       <div
-        className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+        className="sa-modal-animate flex max-h-[85vh] w-full max-w-[480px] flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover text-popover-foreground"
         role="dialog"
         aria-modal="true"
         aria-label="新建群聊"
       >
-        <header className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold text-foreground">新建群聊</h2>
-          <Button variant="ghost" size="icon" disabled={busy} onClick={onClose} aria-label="关闭">
+        <header className="flex items-center justify-between px-6 pt-5 pb-3.5">
+          <div>
+            <h2 className="text-[15px] font-semibold tracking-tight text-foreground">新建群聊</h2>
+            <p className="mt-0.5 text-[11.5px] text-muted-foreground">拉入 2–6 位 Bot 共同协作</p>
+          </div>
+          <Button variant="ghost" size="icon" className="rounded-full" disabled={busy} onClick={onClose} aria-label="关闭">
             <X className="h-4 w-4" />
           </Button>
         </header>
 
-        <form className="flex flex-col gap-4 overflow-y-auto p-4 text-xs" onSubmit={submit}>
+        <form className="flex flex-col gap-4 overflow-y-auto px-6 pb-5 text-xs" onSubmit={submit}>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="sa-room-name">房间名称</Label>
             <Input
@@ -154,8 +157,10 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
                 选择成员（{selectedIds.length} / {MIN_ROOM_MEMBERS}–{MAX_ROOM_MEMBERS}）
               </Label>
               <Button
+                type="button"
                 variant="ghost"
                 size="xs"
+                className="rounded-full"
                 onClick={() => {
                   onClose();
                   onOpenNewBot();
@@ -171,24 +176,24 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
               </p>
             )}
             {enabledBots.length > 0 && (
-              <ul className="flex max-h-48 flex-col divide-y divide-border overflow-y-auto rounded-lg border border-border bg-card">
+              <ul className="flex max-h-48 flex-col divide-y divide-border/70 overflow-y-auto rounded-xl border border-border bg-card">
                 {enabledBots.map((bot) => {
                   const checked = selectedIds.includes(bot.id);
                   return (
                     <li key={bot.id}>
                       <label
                         className={cn(
-                          "flex items-center gap-2.5 px-3 py-2 cursor-pointer transition-colors",
-                          checked ? "bg-accent/70" : "hover:bg-accent/40",
+                          "flex items-center gap-2.5 px-3.5 py-2.5 cursor-pointer transition-colors duration-150",
+                          checked ? "bg-primary/8" : "hover:bg-accent",
                         )}
                       >
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleMember(bot.id)}
-                          className="h-3.5 w-3.5 rounded border-input"
+                          className="h-3.5 w-3.5 rounded border-input accent-primary"
                         />
-                        <BotAvatar id={bot.id} name={bot.name} size={22} />
+                        <BotAvatar id={bot.id} name={bot.name} size={24} />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <strong className="truncate font-medium text-foreground">{bot.name}</strong>
                           <small className="truncate text-[11px] text-muted-foreground">
@@ -204,58 +209,60 @@ export function RoomCreateModal({ bots, defaultMasterId, onCreate, onOpenNewBot,
             )}
           </div>
 
-          {selectedIds.length >= 2 && (
-            <div className="grid grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="sa-room-host">入口主控</Label>
-                <select
-                  id="sa-room-host"
-                  className={selectClass}
-                  value={hostId ?? selectedIds[0] ?? ""}
-                  onChange={(e) => setHostId(e.target.value)}
-                >
-                  {selectedIds.map((id) => {
-                    const b = enabledBots.find((item) => item.id === id);
-                    const disabled = discussion === "lead" && b?.harness !== "builtin";
-                    return (
-                      <option key={id} value={id} disabled={disabled}>
-                        {b?.name ?? id}
-                        {disabled ? "（不支持派活）" : ""}
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
+          <div className="sa-collapse" data-open={selectedIds.length >= 2}>
+            <div className="sa-collapse-inner">
+              <div className="grid grid-cols-2 gap-3 pt-0.5">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="sa-room-host">入口主控</Label>
+                  <select
+                    id="sa-room-host"
+                    className={selectClass}
+                    value={hostId ?? selectedIds[0] ?? ""}
+                    onChange={(e) => setHostId(e.target.value)}
+                  >
+                    {selectedIds.map((id) => {
+                      const b = enabledBots.find((item) => item.id === id);
+                      const disabled = discussion === "lead" && b?.harness !== "builtin";
+                      return (
+                        <option key={id} value={id} disabled={disabled}>
+                          {b?.name ?? id}
+                          {disabled ? "（不支持派活）" : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
 
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="sa-room-mode">协作模式</Label>
-                <select
-                  id="sa-room-mode"
-                  className={selectClass}
-                  value={discussion}
-                  onChange={(e) => changeDiscussion(e.target.value as Discussion)}
-                >
-                  {DISCUSSIONS.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="sa-room-mode">协作模式</Label>
+                  <select
+                    id="sa-room-mode"
+                    className={selectClass}
+                    value={discussion}
+                    onChange={(e) => changeDiscussion(e.target.value as Discussion)}
+                  >
+                    {DISCUSSIONS.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </div>
-          )}
+          </div>
 
           {error && (
-            <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
+            <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
               {error}
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
-            <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClose}>
               取消
             </Button>
-            <Button type="submit" size="sm" disabled={busy || selectedIds.length < MIN_ROOM_MEMBERS}>
+            <Button type="submit" size="sm" className="px-4" disabled={busy || selectedIds.length < MIN_ROOM_MEMBERS}>
               {busy ? "创建中…" : "创建群聊"}
             </Button>
           </div>

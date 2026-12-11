@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api } from "../api/client";
+import { getCachedHarnesses, loadHarnesses } from "../api/harnessCache";
 import type { BotStopTarget, GlobalBotSignal } from "../api/presence";
 import type { Team } from "../api/useWorkspace";
 import type { Bot, BotId, Harness, HarnessProbe, ModelTier, RoomId } from "../api/types";
@@ -120,10 +120,11 @@ export function BotProfilePanel({
 
   useEffect(() => {
     let alive = true;
-    api.listHarnesses().then(
-      (list) => alive && setProbes(list),
-      () => {},
-    );
+    const cached = getCachedHarnesses();
+    if (cached) setProbes(cached);
+    loadHarnesses().then((list) => {
+      if (alive) setProbes(list);
+    });
     return () => {
       alive = false;
     };

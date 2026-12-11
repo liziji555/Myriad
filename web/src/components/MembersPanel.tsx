@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { api } from "../api/client";
+import { getCachedHarnesses, loadHarnesses } from "../api/harnessCache";
 import { importSummary, MAX_TEMPLATE_BYTES, saveTextFile } from "../api/templates";
 import type { Team } from "../api/useWorkspace";
 import type { Bot, DeskDiff, Discussion, Harness, HarnessDesk, HarnessProbe, ModelTier, Room, Share } from "../api/types";
@@ -578,14 +579,13 @@ function BotForm({ bot, busy, error, onSave, onCancel, onDelete }: FormProps) {
   const [avatarColor, setAvatarColor] = useState(bot?.avatar_color ?? "");
   const [avatarImage, setAvatarImage] = useState(bot?.avatar_image ?? "");
   const [studioOpen, setStudioOpen] = useState(false);
-  const [probes, setProbes] = useState<readonly HarnessProbe[]>([]);
+  const [probes, setProbes] = useState<readonly HarnessProbe[]>(() => getCachedHarnesses() ?? []);
 
   useEffect(() => {
     let alive = true;
-    api.listHarnesses().then(
-      (found) => alive && setProbes(found),
-      () => {},
-    );
+    loadHarnesses().then((found) => {
+      if (alive) setProbes(found);
+    });
     return () => {
       alive = false;
     };

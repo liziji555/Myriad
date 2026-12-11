@@ -1,30 +1,30 @@
 @import "tailwindcss";
 
 /*
- * shadcn/ui New York + Zinc 语义令牌层（兼容 tweakcn 主题变量与 Myriad 双色 DIY 主题）。
- * 原则：克制、干净、1px 细线分隔、零廉价渐变与冗余装饰，彻底去除「AI 味」。
+ * DeepSeek Harness 风格语义令牌、丝滑动效与质感层
+ * （与 Tailwind v4、shadcn/ui 原语及 Myriad 双色 DIY 主题无缝协同）
  */
 :root {
-  --radius: 0.5rem;
+  --radius: 0.625rem;
   --background: var(--sa-bg, #ffffff);
-  --foreground: var(--sa-fg, #09090b);
+  --foreground: var(--sa-fg, #181a20);
   --card: var(--sa-bg-raised, #ffffff);
-  --card-foreground: var(--sa-fg, #09090b);
+  --card-foreground: var(--sa-fg, #181a20);
   --popover: var(--sa-bg-raised, #ffffff);
-  --popover-foreground: var(--sa-fg, #09090b);
-  --primary: var(--sa-accent, #18181b);
-  --primary-foreground: var(--sa-on-accent, #fafafa);
-  --secondary: var(--sa-bg-side, #f4f4f5);
-  --secondary-foreground: var(--sa-fg, #18181b);
-  --muted: var(--sa-bg-subtle, #f4f4f5);
-  --muted-foreground: var(--sa-fg-muted, #71717a);
-  --accent: var(--sa-hover, #f4f4f5);
-  --accent-foreground: var(--sa-fg, #18181b);
+  --popover-foreground: var(--sa-fg, #181a20);
+  --primary: var(--sa-accent, #4176e6);
+  --primary-foreground: var(--sa-on-accent, #ffffff);
+  --secondary: var(--sa-bg-side, #f7f8fa);
+  --secondary-foreground: var(--sa-fg, #181a20);
+  --muted: var(--sa-bg-subtle, #f2f4f8);
+  --muted-foreground: var(--sa-fg-muted, #64748b);
+  --accent: var(--sa-hover, rgb(38 49 72 / 5.5%));
+  --accent-foreground: var(--sa-fg, #181a20);
   --destructive: var(--sa-danger, #dc2626);
-  --destructive-foreground: #fafafa;
-  --border: var(--sa-border, #e4e4e7);
-  --input: var(--sa-border-strong, #d4d4d8);
-  --ring: var(--sa-accent, #18181b);
+  --destructive-foreground: #ffffff;
+  --border: var(--sa-border, rgb(38 49 72 / 9%));
+  --input: var(--sa-border-strong, rgb(38 49 72 / 16%));
+  --ring: var(--sa-accent, #4176e6);
 }
 
 @theme inline {
@@ -47,112 +47,333 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --radius-sm: calc(var(--radius) - 2px);
-  --radius-md: var(--radius);
-  --radius-lg: calc(var(--radius) + 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 }
 
-/*
- * 全局去 AI 味质感统一（映射到现有壳层，避免割裂感）：
- * - 收敛阴影与边框，采用 shadcn/Linear 风格 1px 细线与高对比中性色；
- * - 统一按钮、卡片、输入框、抽屉头的留白与字号层级。
- */
-:root[data-theme="paper"],
-:root[data-theme="light"] {
-  --sa-bg: #ffffff;
-  --sa-bg-side: #fafafa;
-  --sa-bg-raised: #ffffff;
-  --sa-fg: #09090b;
-  --sa-accent: #18181b;
-  --sa-on-accent: #fafafa;
-  --sa-border: #e4e4e7;
-  --sa-border-strong: #d4d4d8;
-  --sa-shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 4px 12px rgb(0 0 0 / 5%);
+/* ─── 全局排版抗锯齿与中西文自动微距（参考 DeepSeek base.css） ─── */
+html,
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  text-autospace: normal;
 }
 
-:root[data-theme="obsidian"],
-:root[data-theme="dark"] {
-  --sa-bg: #09090b;
-  --sa-bg-side: #0c0c0f;
-  --sa-bg-raised: #111114;
-  --sa-fg: #fafafa;
-  --sa-accent: #fafafa;
-  --sa-on-accent: #09090b;
-  --sa-border: #27272a;
-  --sa-border-strong: #3f3f46;
-  --sa-shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 8px 24px rgb(0 0 0 / 35%);
+/* ─── 5px 精致自适应滚动条（参考 DeepSeek scrollbar.css） ─── */
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="paper"]):not([data-theme="light"]):not([data-theme="slate"]) {
-    --sa-bg: #09090b;
-    --sa-bg-side: #0c0c0f;
-    --sa-bg-raised: #111114;
-    --sa-fg: #fafafa;
-    --sa-accent: #fafafa;
-    --sa-on-accent: #09090b;
-    --sa-border: #27272a;
-    --sa-border-strong: #3f3f46;
-    --sa-shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 8px 24px rgb(0 0 0 / 35%);
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--sa-fg) 16%, transparent);
+  transition: background-color 150ms ease;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--sa-fg) 30%, transparent);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--sa-fg) 18%, transparent) transparent;
   }
 }
 
-/* 克制、干练的 shadcn 面板与控件收敛 */
+/* ─── 统一 GPU 加速丝滑动效曲线 ─── */
+@keyframes sa-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sa-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sa-menu-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sa-menu-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sa-panel-slide {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.sa-backdrop-animate {
+  animation: sa-backdrop-in 160ms var(--sa-ease-out) both;
+  backdrop-filter: blur(4px);
+}
+
+.sa-modal-animate {
+  animation: sa-modal-in 210ms var(--sa-ease-out) both;
+  box-shadow: var(--sa-shadow-prominent);
+  will-change: transform, opacity;
+}
+
+/* 丝滑高度展开/折叠容器（彻底消除切换 Harness 时的弹窗跳动） */
+.sa-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 220ms var(--sa-ease-out),
+    opacity 180ms ease;
+}
+
+.sa-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.sa-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* ─── 左侧栏：DeepSeek 柔和分层背景与圆角选中态 ─── */
+.sa-sidebar {
+  border-right: 1px solid var(--border);
+  background: var(--secondary);
+  transition: width 200ms var(--sa-ease-out);
+}
+
+.sa-sidebar .sa-row {
+  border-radius: 9px;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 120ms ease;
+}
+
+.sa-sidebar .sa-row:hover {
+  background: var(--sa-hover);
+}
+
+.sa-sidebar .sa-row[aria-current="page"],
+.sa-sidebar .sa-row.is-active {
+  background: var(--sa-active);
+  color: var(--foreground);
+}
+
+/* ─── 顶部 StageBar：克制、透气、零多余边框 ─── */
+.sa-stage,
+.sa-stage-bar {
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 92%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.sa-stage-button,
+.sa-stage-search,
+.sa-stage-room {
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+/* ─── 主输入框：DeepSeek 悬浮圆角卡片 + 细腻聚焦光环 ─── */
+.sa-composer-box,
+.sa-composer-shell {
+  border-radius: 18px;
+  border: 1px solid var(--input);
+  background: var(--card);
+  box-shadow: var(--sa-shadow);
+  transition:
+    border-color 180ms var(--sa-ease-out),
+    box-shadow 180ms var(--sa-ease-out),
+    background-color 180ms ease;
+}
+
+.sa-composer-box:focus-within,
+.sa-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--ring) 65%, var(--input));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ring) 14%, transparent),
+    var(--sa-shadow);
+}
+
+.sa-composer textarea {
+  padding: 14px 16px 6px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.sa-composer-bar {
+  padding: 4px 10px 10px;
+}
+
+/* ─── Composer 底部轻盈 Ghost 控件与丝滑毛玻璃浮层菜单 ─── */
+.sa-chip {
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 120ms ease;
+}
+
+.sa-chip:hover:not(:disabled) {
+  background: var(--sa-hover);
+  color: var(--foreground);
+}
+
+.sa-chip:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.sa-chip[aria-expanded="true"],
+.sa-chip[aria-pressed="true"],
+.sa-chip.is-active {
+  background: var(--sa-active);
+  color: var(--primary);
+}
+
+.sa-chip[data-switching="true"] {
+  opacity: 0.72;
+}
+
+.sa-chip-menu,
+.sa-mention-menu {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--sa-menu-surface);
+  backdrop-filter: var(--sa-glass-blur);
+  box-shadow: var(--sa-glass-edge), var(--sa-shadow-prominent);
+  padding: 5px;
+  transform-origin: bottom center;
+  animation: sa-menu-up 165ms var(--sa-ease-out) both;
+}
+
+.sa-chip-option {
+  border-radius: 9px;
+  padding: 8px 10px;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.sa-chip-option:hover:not(:disabled) {
+  background: var(--sa-hover);
+}
+
+.sa-chip-option[aria-checked="true"] {
+  background: var(--sa-active);
+}
+
+.sa-send {
+  border-radius: 999px;
+  transition:
+    background-color 150ms ease,
+    transform 120ms var(--sa-ease-out),
+    opacity 150ms ease;
+}
+
+.sa-send:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+/* ─── 右侧上下文面板与下拉菜单 ─── */
 .sa-panel {
   border-left: 1px solid var(--border);
   background: var(--background);
+  animation: sa-panel-slide 200ms var(--sa-ease-out) both;
 }
 
 .sa-panel-head {
-  height: 44px;
-  padding: 0 12px;
+  height: 46px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--border);
   background: var(--background);
 }
 
-.sa-sidebar {
-  border-right: 1px solid var(--border);
-  background: var(--secondary);
-}
-
-.sa-button {
-  border-radius: var(--radius-md);
-  font-weight: 500;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-.sa-audit-entry {
-  border-radius: var(--radius-lg);
+.sa-panel-menu {
+  border-radius: 14px;
   border: 1px solid var(--border);
-  background: var(--card);
-  box-shadow: none;
+  background: var(--sa-menu-surface);
+  backdrop-filter: var(--sa-glass-blur);
+  box-shadow: var(--sa-glass-edge), var(--sa-shadow-prominent);
+  padding: 5px;
+  transform-origin: top left;
+  animation: sa-menu-down 165ms var(--sa-ease-out) both;
 }
 
-.sa-palette {
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--border);
-  background: var(--popover);
-  box-shadow: 0 16px 48px rgb(0 0 0 / 22%);
+.sa-panel-menu-item {
+  border-radius: 8px;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
-/* 全局表单、弹窗、输入框、对话顶栏与卡片统一收敛到 shadcn New York 质感 */
+/* ─── 弹窗、卡片与输入统一微光与圆角 ─── */
 .sa-modal,
 .sa-dialog,
-.sa-panel-menu {
-  border-radius: var(--radius-xl);
+.sa-palette {
+  border-radius: 16px;
   border: 1px solid var(--border);
   background: var(--popover);
-  box-shadow: 0 12px 36px rgb(0 0 0 / 18%);
+  box-shadow: var(--sa-shadow-prominent);
+  animation: sa-modal-in 200ms var(--sa-ease-out) both;
 }
 
 .sa-input,
 .sa-textarea,
 .sa-select {
-  border-radius: var(--radius-md);
+  border-radius: 10px;
   border: 1px solid var(--input);
   background: var(--background);
   color: var(--foreground);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .sa-input:focus,
@@ -160,25 +381,21 @@
 .sa-select:focus {
   outline: none;
   border-color: var(--ring);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 22%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 16%, transparent);
 }
 
-.sa-stage-bar {
-  border-bottom: 1px solid var(--border);
-  background: var(--background);
+.sa-button {
+  border-radius: 10px;
+  font-weight: 500;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 110ms ease;
 }
 
-.sa-composer-box,
-.sa-composer-shell {
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--border);
-  background: var(--card);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
-}
-
-.sa-composer-box:focus-within,
-.sa-composer-shell:focus-within {
-  border-color: var(--input);
+.sa-button:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .sa-plugin-card,
@@ -188,64 +405,60 @@
 .sa-file-row,
 .sa-routine-card,
 .sa-connect-panel,
-.sa-profile-card {
-  border-radius: var(--radius-lg);
+.sa-profile-card,
+.sa-audit-entry,
+.sa-message-card,
+.sa-approval-card,
+.sa-result-card {
+  border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--card);
   box-shadow: none;
-}
-
-/* 左侧栏与主时间线收敛：清爽留白、克制 hover 与细线分隔 */
-.sa-stage {
-  border-bottom: 1px solid var(--border);
-  background: var(--background);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
 }
 
 .sa-island-pill {
   border: 1px solid var(--border);
   background: var(--card);
-  border-radius: var(--radius-lg);
+  border-radius: 999px;
   box-shadow: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .sa-island-pill:hover {
-  background: var(--accent);
-}
-
-.sa-message-card,
-.sa-approval-card,
-.sa-result-card {
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border);
-  background: var(--card);
-  box-shadow: none;
-}
-
-.sa-chip {
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--muted-foreground);
-  font-weight: 500;
-}
-
-.sa-chip[aria-pressed="true"],
-.sa-chip.is-active {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
+  background: var(--sa-hover);
 }
 
 .sa-tag {
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--secondary);
   color: var(--secondary-foreground);
 }
 
 .sa-kbd {
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--muted);
   color: var(--muted-foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sa-backdrop-animate,
+  .sa-modal-animate,
+  .sa-chip-menu,
+  .sa-mention-menu,
+  .sa-panel-menu,
+  .sa-panel,
+  .sa-modal,
+  .sa-dialog,
+  .sa-palette {
+    animation: none !important;
+  }
+
+  .sa-collapse {
+    transition: none !important;
+  }
 }

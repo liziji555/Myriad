@@ -22,7 +22,7 @@ interface Props {
   onClose(): void;
 }
 
-/** shadcn 风格命令面板（Ctrl/Cmd+K）。 */
+/** 命令面板（Ctrl/Cmd+K）。 */
 export function CommandPalette({ entries, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<PaletteTab>("all");
@@ -55,11 +55,11 @@ export function CommandPalette({ entries, onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 pt-[12vh] px-4"
+      className="sa-backdrop-animate fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-[12vh] px-4"
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+        className="sa-modal-animate w-full max-w-lg overflow-hidden rounded-2xl border border-border/80 bg-popover text-popover-foreground"
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
@@ -75,10 +75,10 @@ export function CommandPalette({ entries, onClose }: Props) {
           event.preventDefault();
         }}
       >
-        <div className="flex items-center gap-2 border-b border-border px-3.5">
+        <div className="flex items-center gap-2.5 border-b border-border/80 px-4">
           <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
           <input
-            className="h-11 w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+            className="h-12 w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
             autoFocus
             value={query}
             placeholder="搜索房间、Bot、任务或命令…"
@@ -94,7 +94,7 @@ export function CommandPalette({ entries, onClose }: Props) {
           />
         </div>
 
-        <div className="flex items-center gap-1 border-b border-border px-2.5 py-1.5" role="tablist" aria-label="分类">
+        <div className="flex items-center gap-1 border-b border-border/80 px-3 py-2" role="tablist" aria-label="分类">
           {PALETTE_TABS.map(({ id, label }) => (
             <button
               key={id}
@@ -103,9 +103,9 @@ export function CommandPalette({ entries, onClose }: Props) {
               tabIndex={-1}
               aria-selected={tab === id}
               className={cn(
-                "rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer",
+                "rounded-full px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
                 tab === id
-                  ? "bg-secondary text-foreground"
+                  ? "bg-primary/12 text-primary"
                   : "text-muted-foreground hover:bg-accent hover:text-foreground",
               )}
               onClick={() => {
@@ -119,10 +119,10 @@ export function CommandPalette({ entries, onClose }: Props) {
         </div>
 
         {found.length === 0 ? (
-          <p className="py-8 text-center text-xs text-muted-foreground">没有匹配项。</p>
+          <p className="py-10 text-center text-xs text-muted-foreground">没有匹配项。</p>
         ) : (
           <ul
-            className="max-h-80 overflow-y-auto p-1.5"
+            className="max-h-80 overflow-y-auto p-2"
             id="sa-palette-list"
             role="listbox"
             ref={list}
@@ -134,7 +134,7 @@ export function CommandPalette({ entries, onClose }: Props) {
                 role="option"
                 aria-selected={index === active}
                 className={cn(
-                  "flex items-center gap-2 rounded-md px-2.5 py-2 text-xs cursor-pointer transition-colors",
+                  "flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-xs cursor-pointer transition-colors duration-100",
                   index === active ? "bg-accent text-foreground" : "text-foreground/90",
                 )}
                 onMouseMove={() => setCursor(index)}
@@ -146,7 +146,7 @@ export function CommandPalette({ entries, onClose }: Props) {
                 <span className="truncate font-medium">{item.title}</span>
                 {item.hint && <span className="ml-auto truncate text-[11px] text-muted-foreground">{item.hint}</span>}
                 {item.shortcut && (
-                  <kbd className="ml-auto shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                  <kbd className="ml-auto shrink-0 rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                     {item.shortcut}
                   </kbd>
                 )}
@@ -155,7 +155,7 @@ export function CommandPalette({ entries, onClose }: Props) {
           </ul>
         )}
 
-        <div className="flex items-center gap-3 border-t border-border bg-muted/30 px-3.5 py-2 text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-3.5 border-t border-border/80 bg-muted/35 px-4 py-2 text-[11px] text-muted-foreground">
           <span>↑↓ 选择</span>
           <span>↵ 打开</span>
           <span>Tab 分类</span>

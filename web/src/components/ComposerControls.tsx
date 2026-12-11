@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, Loader2 } from "lucide-react";
 import { api } from "../api/client";
+import { getCachedHarnesses, loadHarnesses } from "../api/harnessCache";
 import { contextMeter, MODELS_CHANGED, TIERS } from "../api/models";
 import { harnessChoices } from "../api/harnessPick";
 import type { Bot, ContextUsage, Harness, HarnessProbe, ModelSettings, ModelTier, PermissionMode, Room } from "../api/types";
@@ -36,28 +38,29 @@ interface Props {
   onManageModels(): void;
 }
 
-/** 输入框下面那一行：这个房间的权限档位，和入口 Bot 用的模型。 */
+/** 输入框下面那一行：这个房间的权限档位、执行引擎（Harness）和模型档位。 */
 export function ComposerControls({ room, host, busy, onPermission, onTier, onHarness, onDelegate, onManageModels }: Props) {
   const [open, setOpen] = useState<"permission" | "model" | "engine" | null>(null);
-  const [probes, setProbes] = useState<HarnessProbe[] | null>(null);
-  // 探测要在本机跑一遍各家命令行：第一次打开菜单时才探。
-  useEffect(() => {
-    if (open !== "engine" || probes) return;
-    let stale = false;
-    api
-      .listHarnesses()
-      .then((list) => !stale && setProbes(list))
-      .catch(() => !stale && setProbes([]));
-    return () => {
-      stale = true;
-    };
-  }, [open, probes]);
+  const [probes, setProbes] = useState<HarnessProbe[] | null>(() => getCachedHarnesses());
+  const [pendingHarness, setPendingHarness] = useState<Harness | null>(null);
+  const [pendingTier, setPendingTier] = useState<ModelTier | null>(null);
+  const [pendingPermission, setPendingPermission] = useState<PermissionMode | null>(null);
   const [models, setModels] = useState<ModelSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
 
+  // 挂载即静默预热本机 Harness 探测结果，点开引擎菜单时零等待、零高度跳动。
+  useEffect(() => {
+    let stale = false;
+    loadHarnesses().then((list) => {
+      if (!stale) setProbes(list);
+    });
+    return () => {
+      stale = true;
+    };
+  }, []);
+
   // 一开始读一次；打开模型菜单、模型页保存之后再读：刚保存的马上看得到。
-  // 只开关权限菜单不用读；菜单关上也不用读。
   const [modelsAsked, setModelsAsked] = useState(0);
   useEffect(() => {
     const again = () => setModelsAsked((n) => n + 1);
@@ -79,7 +82,6 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
   }, [modelsAsked]);
 
   const [context, setContext] = useState<ContextUsage | null>(null);
-  // 跟着设置的版本走，不跟着每次读回来的新对象走：同一份设置读几遍不用重新算。
   const revision = models?.revision;
   useEffect(() => {
     let stale = false;
@@ -108,25 +110,35 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
     };
   }, [open]);
 
-  const pick = (action: Promise<void>) => {
+  const pick = (action: Promise<void>, onFinally?: () => void) => {
     setError(null);
     setOpen(null);
-    action.catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
+    action
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => onFinally?.());
   };
 
-  const permission = PERMISSIONS.find((item) => item.id === room.permission) ?? PERMISSIONS[0];
-  const builtin = host?.harness === "builtin";
-  const tier = TIERS.find((item) => item.id === host?.tier);
+  const effectivePermission = pendingPermission ?? room.permission;
+  const effectiveHarness = pendingHarness ?? host?.harness;
+  const effectiveTier = pendingTier ?? host?.tier;
+
+  const permission = PERMISSIONS.find((item) => item.id === effectivePermission) ?? PERMISSIONS[0];
+  const builtin = effectiveHarness === "builtin";
+  const tier = TIERS.find((item) => item.id === effectiveTier);
   const modelLabel = !host
     ? "没有 Bot"
     : !builtin
-      ? HARNESS_NAMES[host.harness as keyof typeof HARNESS_NAMES]
-      : (models?.[host.tier].model ?? `${tier?.label}档`);
+      ? HARNESS_NAMES[effectiveHarness as keyof typeof HARNESS_NAMES]
+      : (models?.[effectiveTier ?? host.tier].model ?? `${tier?.label}档`);
 
   const choices = harnessChoices(probes ?? []);
   const delegates = host?.is_master ?? false;
-  const engineLabel = !host ? null : builtin ? "内置" : HARNESS_NAMES[host.harness as keyof typeof HARNESS_NAMES];
-  const engineVersion = probes?.find((p) => p.harness === host?.harness)?.version;
+  const engineLabel = !host
+    ? null
+    : builtin
+      ? "内置引擎"
+      : HARNESS_NAMES[effectiveHarness as keyof typeof HARNESS_NAMES];
+  const engineVersion = probes?.find((p) => p.harness === effectiveHarness)?.version;
 
   const option = (
     key: string,
@@ -135,6 +147,7 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
     note: string,
     onPick: () => void,
     disabled = false,
+    dot?: "ok" | "off",
   ) => (
     <button
       key={key}
@@ -145,7 +158,20 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
       className="sa-chip-option"
       onClick={onPick}
     >
-      <span className="sa-chip-option-title">{title}</span>
+      <span className="sa-chip-option-title flex items-center gap-1.5">
+        {dot && (
+          <span
+            className={
+              dot === "ok"
+                ? "inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                : "inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/40"
+            }
+            aria-hidden="true"
+          />
+        )}
+        <span className="flex items-center gap-1.5 truncate">{title}</span>
+        {selected && <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />}
+      </span>
       <span className="sa-chip-option-note">{note}</span>
     </button>
   );
@@ -156,20 +182,32 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
         <button
           type="button"
           className="sa-chip"
-          data-warn={room.permission === "full"}
-          data-plan={room.permission === "plan"}
+          data-warn={effectivePermission === "full"}
+          data-plan={effectivePermission === "plan"}
+          data-switching={pendingPermission !== null}
           aria-haspopup="menu"
           aria-expanded={open === "permission"}
           title="这个房间里的 Bot 做事前问不问你"
           onClick={() => setOpen(open === "permission" ? null : "permission")}
         >
-          <Icon name="shield" size={14} />
-          {permission.label}
+          {pendingPermission ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Icon name="shield" size={14} />}
+          <span>{permission.label}</span>
+          <ChevronDown
+            className={`h-3 w-3 opacity-60 transition-transform duration-150 ${open === "permission" ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
         </button>
         {open === "permission" && (
           <div className="sa-chip-menu" role="menu" aria-label="权限">
             {PERMISSIONS.map((item) =>
-              option(item.id, item.id === room.permission, item.label, item.note, () => pick(onPermission(item.id))),
+              option(item.id, item.id === effectivePermission, item.label, item.note, () => {
+                if (item.id === room.permission) {
+                  setOpen(null);
+                  return;
+                }
+                setPendingPermission(item.id);
+                pick(onPermission(item.id), () => setPendingPermission(null));
+              }),
             )}
           </div>
         )}
@@ -189,14 +227,19 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
           type="button"
           className="sa-chip"
           disabled={!host}
+          data-switching={pendingHarness !== null}
           aria-haspopup="menu"
           aria-expanded={open === "engine"}
           title={host ? (delegates ? "把下一句交给 Claude Code、Codex 这些外部 Agent" : `${host.name} 由谁来干活`) : undefined}
           onClick={() => setOpen(open === "engine" ? null : "engine")}
         >
-          <Icon name="command" size={14} />
+          {pendingHarness ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Icon name="command" size={14} />}
           <span className="sa-chip-text">{delegates ? "派给…" : engineLabel}</span>
           {!delegates && engineVersion && <span className="sa-chip-tag">{engineVersion}</span>}
+          <ChevronDown
+            className={`h-3 w-3 opacity-60 transition-transform duration-150 ${open === "engine" ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
         </button>
         {open === "engine" && host && (
           <div className="sa-chip-menu" role="menu" aria-label="harness">
@@ -204,28 +247,45 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
               {delegates ? "下一句交给外部 Agent" : `${host.name} 由谁来干活`}
             </p>
             {!delegates &&
-              option("builtin", builtin, "内置", "直接调你接的模型，能用团队和记忆工具", () =>
-                builtin ? setOpen(null) : pick(onHarness("builtin")),
+              option(
+                "builtin",
+                builtin,
+                "内置引擎",
+                "直接调你接的模型，能用团队和记忆工具",
+                () => {
+                  if (host.harness === "builtin") {
+                    setOpen(null);
+                    return;
+                  }
+                  setPendingHarness("builtin");
+                  pick(onHarness("builtin"), () => setPendingHarness(null));
+                },
+                false,
+                "ok",
               )}
             {probes === null ? (
-              <p className="sa-menu-empty">正在看本机装了哪些…</p>
+              <p className="sa-menu-empty">正在探测本机 CLI…</p>
             ) : choices.length === 0 ? (
               <p className="sa-menu-empty">没探测到 Claude Code、Codex 这些命令行。</p>
             ) : (
               choices.map((choice) =>
                 option(
                   choice.harness,
-                  !delegates && host.harness === choice.harness,
+                  !delegates && effectiveHarness === choice.harness,
                   choice.label,
                   choice.note,
                   () => {
                     const probe = probes.find((p) => p.harness === choice.harness);
                     if (!probe) return;
-                    // 选的就是现在用的：不动，免得把档案里配好的启动命令清掉。
-                    if (!delegates && host.harness === choice.harness) setOpen(null);
-                    else pick(delegates ? onDelegate(probe) : onHarness(choice.harness));
+                    if (!delegates && host.harness === choice.harness) {
+                      setOpen(null);
+                      return;
+                    }
+                    if (!delegates) setPendingHarness(choice.harness);
+                    pick(delegates ? onDelegate(probe) : onHarness(choice.harness), () => setPendingHarness(null));
                   },
                   !choice.available,
+                  choice.available ? "ok" : "off",
                 ),
               )
             )}
@@ -237,14 +297,19 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
           type="button"
           className="sa-chip"
           disabled={!host}
+          data-switching={pendingTier !== null}
           aria-haspopup="menu"
           aria-expanded={open === "model"}
           title={host ? `${host.name} 用的模型` : undefined}
           onClick={() => setOpen(open === "model" ? null : "model")}
         >
-          <Icon name="bot" size={14} />
+          {pendingTier ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Icon name="bot" size={14} />}
           <span className="sa-chip-text">{modelLabel}</span>
           {builtin && tier && <span className="sa-chip-tag">{tier.label}</span>}
+          <ChevronDown
+            className={`h-3 w-3 opacity-60 transition-transform duration-150 ${open === "model" ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
         </button>
         {open === "model" && host && (
           <div className="sa-chip-menu" role="menu" aria-label="模型">
@@ -253,13 +318,20 @@ export function ComposerControls({ room, host, busy, onPermission, onTier, onHar
               TIERS.map((item) =>
                 option(
                   item.id,
-                  item.id === host.tier,
+                  item.id === effectiveTier,
                   <>
                     {models?.[item.id].model ?? "…"}
                     <span className="sa-chip-tag">{item.label}</span>
                   </>,
                   item.note,
-                  () => pick(onTier(item.id)),
+                  () => {
+                    if (item.id === host.tier) {
+                      setOpen(null);
+                      return;
+                    }
+                    setPendingTier(item.id);
+                    pick(onTier(item.id), () => setPendingTier(null));
+                  },
                 ),
               )
             ) : (
