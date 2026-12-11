@@ -146,7 +146,7 @@ fn skills_package(skills: &BTreeMap<String, Value>) -> Files {
     files
 }
 
-fn check_skill(skills_dir: &Path) -> Result<(), EngineError> {
+fn check_skills(skills_dir: &Path, expected: usize) -> Result<(), EngineError> {
     let set = sa_tools::SkillSet::load(skills_dir);
     if !set.problems.is_empty() {
         return Err(invalid(format!(
@@ -154,7 +154,7 @@ fn check_skill(skills_dir: &Path) -> Result<(), EngineError> {
             set.problems.join("；")
         )));
     }
-    if set.skills.len() != 1 {
+    if set.skills.len() != expected {
         return Err(invalid("没认出技能：SKILL.md 开头要有 name 和 description"));
     }
     Ok(())
@@ -246,7 +246,7 @@ pub async fn submit_candidate(
     let out = async {
         write_files(&dir, &files)?;
         if item == "skills" {
-            check_skill(&check.join("skills"))?;
+            check_skills(&check.join("skills"), 1)?;
         } else {
             check_plugin(plugins, root, &dir, &entry, run_plugin).await?;
         }
@@ -280,6 +280,7 @@ async fn apply(
     version: Option<&str>,
 ) -> Result<(), EngineError> {
     let mut desired: BTreeMap<String, Files> = BTreeMap::new();
+    let mut skill_count = 0;
     if let Some(id) = version {
         let (engine, id) = (engine.clone(), id.to_string());
         let (plugin_tree, skill_tree) = db(move || {
@@ -292,6 +293,7 @@ async fn apply(
         for (name, value) in &plugin_tree {
             desired.insert(name.clone(), stored_files(value));
         }
+        skill_count = skill_tree.len();
         if !skill_tree.is_empty() {
             desired.insert(EVOLVED_SKILLS_PLUGIN.into(), skills_package(&skill_tree));
         }
@@ -323,6 +325,10 @@ async fn apply(
             check_not_taken(plugins, &live, name)?;
             let dir = work.join(name.as_str());
             write_files(&dir, &desired[name.as_str()])?;
+            if name.as_str() == EVOLVED_SKILLS_PLUGIN {
+                // 合起来再查一遍：重名的、超过上限的技能会被悄悄丢掉。
+                check_skills(&dir.join("skills"), skill_count)?;
+            }
             self_test(&dir).await?;
         }
         for name in &gone {
@@ -696,5 +702,26 @@ mod tests {
             "人装的那份还在"
         );
         w.plugins.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn candidates_version_with_two_skills_of_the_same_name_is_not_activated() {
+        let w = world();
+        let head = w.engine.head_version().unwrap().unwrap();
+        let first = submit_candidate(&w.engine, &w.plugins, &w.root, skill("cargo-lock"), true)
+            .await
+            .unwrap();
+        let mut twin = skill("cargo-lock");
+        twin.entry = "cargo-lock-2".into();
+        twin.parent = Some(first.version_id.clone());
+        let second = submit_candidate(&w.engine, &w.plugins, &w.root, twin, true)
+            .await
+            .unwrap();
+        let error = activate_version(&w.engine, &w.plugins, &w.root, &second.version_id)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("已经有一个叫"), "{error}");
+        assert_eq!(w.engine.head_version().unwrap().unwrap(), head);
+        assert!(w.plugins.load_skills().skills.is_empty());
     }
 }
