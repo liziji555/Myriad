@@ -2837,7 +2837,7 @@ impl Observer for RoomObserver {
     async fn tool_started(&self, call_id: &str, tool: &str, title: &str, arguments: &str) {
         self.beat();
         if let Some(trace) = &self.trace {
-            trace.tool_started(call_id, tool, arguments);
+            trace.tool_started_titled(call_id, tool, title, arguments);
         }
         if leaves_a_mark(tool) {
             // 标题是给人扫一眼的，会截短；留底要留完整的参数——不用批准就做了的那些，只有这里有记录。

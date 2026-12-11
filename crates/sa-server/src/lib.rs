@@ -155,10 +155,13 @@ pub(crate) struct GithubHook {
 /// 轨迹、画像、经验库、进化候选、回放这些自进化接口只在带 `evolution` 特性的版本里有。
 fn evolution_routes() -> Router<AppState> {
     // 对话里「记住这条规矩」的保存和撤销是常用功能，不带 `evolution` 也有。
-    let router = Router::new().route(
-        "/experiences/quick-save",
-        post(routes::quick_save_experience),
-    );
+    // 拜师蒸馏只出候选草稿，也不带 `evolution`。
+    let router = Router::new()
+        .route(
+            "/experiences/quick-save",
+            post(routes::quick_save_experience),
+        )
+        .route("/evolve/distill", post(routes::distill_from_harness));
     #[cfg(not(feature = "evolution"))]
     let router = router.route("/experiences/{id}", delete(routes::delete_experience));
     #[cfg(feature = "evolution")]

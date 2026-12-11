@@ -503,6 +503,77 @@ async fn a_turn_that_used_tools_leaves_a_redacted_trace() {
     assert!(gone.is_empty(), "{gone:?}");
 }
 
+fn mentor_trace(traces: &Path, message: &str, harness: &str, start: i64, outcome: &str) {
+    let trace = sa_engine::TraceRecorder::new(serde_json::json!({
+        "room": "r_mentor",
+        "message": message,
+        "harness": harness,
+        "workdir": "/home/alice/shop",
+        "started_at": start,
+    }));
+    trace.input("把迁移修好", false);
+    trace.tool_started_titled("c1", "read", "读 /home/alice/shop/migrations/0007.sql", "");
+    trace.tool_finished("c1", "ok", "");
+    trace.tool_started_titled("c2", "shell", "运行 cargo test", "");
+    trace.tool_finished("c2", if outcome == "complete" { "ok" } else { "error" }, "");
+    trace.annotate(serde_json::json!({ "outcome": outcome }));
+    trace.push(
+        "footer",
+        serde_json::json!({ "ended_at": start + 60_000, "steered": 0 }),
+    );
+    trace
+        .write(&sa_engine::room_trace_path(
+            traces,
+            &RoomId::from("r_mentor".to_string()),
+            &sa_protocol::MessageId::from(message.to_string()),
+        ))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn distill_turns_a_mentor_pair_into_a_staged_candidate_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(
+        dir.path(),
+        vec![MockReply::text(
+            r#"{"name": "修迁移", "description": "迁移测试挂了时", "body": "1. 先读迁移脚本\n2. 跑迁移测试"}"#,
+        )],
+        true,
+    );
+    let traces = dir.path().join("data").join("traces");
+    rig.orchestrator.use_traces(traces.clone());
+    let now = sa_engine::now_ms();
+    mentor_trace(&traces, "m_1", "builtin", now - 30 * 60_000, "failed");
+    mentor_trace(&traces, "m_2", "codex", now - 25 * 60_000, "complete");
+
+    let report = rig.orchestrator.distill_from_harness().await.unwrap();
+    assert_eq!(report.pairs, 1, "{report:?}");
+    assert_eq!(report.staged.len(), 1, "{report:?}");
+    let staged = &report.staged[0];
+    assert_eq!(staged.source_trace, "rooms/r_mentor/m_2");
+    let path = dir.path().join("data/plugins-staging/修迁移/SKILL.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("origin: \"distill\"\nsource_trace: rooms/r_mentor/m_2\n"),
+        "{text}"
+    );
+    let experience = rig.engine.get_experience(&staged.experience_id).unwrap();
+    assert_eq!(experience.state, sa_protocol::ExperienceState::Candidate);
+
+    let requests = rig.provider.requests();
+    assert_eq!(requests.len(), 1);
+    let material = format!("{:?}", requests[0].messages);
+    assert!(material.contains("技能整理员"));
+    assert!(material.contains("读 ./migrations/0007.sql"), "{material}");
+    assert!(!material.contains("alice"), "{material}");
+
+    // 蒸馏过的不会再调模型。
+    let again = rig.orchestrator.distill_from_harness().await.unwrap();
+    assert_eq!(again.pairs, 0);
+    assert_eq!(rig.provider.requests().len(), 1);
+    rig.orchestrator.shutdown().await;
+}
+
 #[tokio::test]
 async fn plain_chat_leaves_no_trace_but_a_stopped_reply_does() {
     let dir = tempfile::tempdir().unwrap();

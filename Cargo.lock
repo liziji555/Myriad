@@ -1927,6 +1927,7 @@ dependencies = [
  "regex",
  "sa-protocol",
  "sa-store",
+ "sa-tools",
  "serde",
  "serde_json",
  "sha2",

@@ -54,6 +54,19 @@ pub fn get(conn: &Connection, id: &ExperienceId) -> Result<Option<Experience>> {
     .transpose()
 }
 
+/// 有没有哪条经验（不分种类、状态）的证据里有 `item`。
+pub fn has_evidence(conn: &Connection, item: &str) -> Result<bool> {
+    let quoted = serde_json::to_string(item).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM experiences WHERE instr(evidence_json, ?1) > 0 LIMIT 1",
+            [quoted],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// 同一种类里归一化后内容相同的那条。
 pub fn find_by_key(
     conn: &Connection,

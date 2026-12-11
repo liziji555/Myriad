@@ -30,6 +30,7 @@ pub mod harness;
 mod manage_bots;
 #[cfg(feature = "team-orchestration")]
 pub mod master;
+mod mentor;
 pub mod observer;
 mod plan;
 mod project_docs;
@@ -56,6 +57,7 @@ pub mod workdir;
 pub use budget::{Budget, Price};
 pub use episode::{MAX_BOT_TURNS, MAX_HOP, MAX_PAIR_ASKS};
 pub use github::{GitHub, DEFAULT_API_BASE};
+pub use mentor::{DistillReport, StagedDraft, MAX_DISTILLS_PER_DAY};
 #[cfg(feature = "evolution")]
 pub use replay_turn::{IsolatedOutcome, IsolatedTurn};
 pub use routines::Routines;
