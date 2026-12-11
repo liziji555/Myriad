@@ -297,9 +297,10 @@ async fn apply(
         }
     }
     let mut live = load_live(root);
-    // 被人手动卸掉的不算装着，按版本重新装。
+    // 版本装的插件只有一个发行版。被人手动卸掉的按版本重新装；人又装了别的发行版的，
+    // 交给人管，不再碰它。
     live.plugins
-        .retain(|name, _| !plugins.installed_versions(name).is_empty());
+        .retain(|name, _| plugins.installed_versions(name).len() == 1);
     let hashes: BTreeMap<String, String> = desired
         .iter()
         .map(|(name, files)| (name.clone(), hash_files(files)))
@@ -541,7 +542,12 @@ mod tests {
             .plugins
             .installed_versions(EVOLVED_SKILLS_PLUGIN)
             .is_empty());
-        assert!(!w.root.join("plugins").join(EVOLVED_SKILLS_PLUGIN).join("1.0.0").exists());
+        assert!(!w
+            .root
+            .join("plugins")
+            .join(EVOLVED_SKILLS_PLUGIN)
+            .join("1.0.0")
+            .exists());
     }
 
     #[tokio::test]
@@ -583,7 +589,10 @@ mod tests {
             .unwrap();
         assert!(w.plugins.status().iter().all(|s| s.name != "rm-guard"));
         assert!(!w.plugins.has_hooks());
-        assert!(w.plugins.installed_versions("rm-guard").is_empty(), "回滚后不留代码");
+        assert!(
+            w.plugins.installed_versions("rm-guard").is_empty(),
+            "回滚后不留代码"
+        );
         assert!(!w.root.join("plugins/rm-guard/0.1.0").exists());
         w.plugins.shutdown_all().await;
     }
@@ -650,5 +659,42 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("顶掉"), "{error}");
         assert_eq!(w.plugins.installed_versions("rm-guard").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn candidates_rollback_keeps_a_release_you_installed_by_hand() {
+        let w = world();
+        let head = w.engine.head_version().unwrap().unwrap();
+        let c = submit_candidate(
+            &w.engine,
+            &w.plugins,
+            &w.root,
+            hook_plugin("rm-guard", "plugin.mjs"),
+            true,
+        )
+        .await
+        .unwrap();
+        activate_version(&w.engine, &w.plugins, &w.root, &c.version_id)
+            .await
+            .unwrap();
+        let mine = w.root.join("mine");
+        let files =
+            stored_files(&w.engine.version_item(&c.version_id, "plugins").unwrap()["rm-guard"]);
+        for (path, body) in files {
+            let target = mine.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, body.replace("0.1.0", "0.2.0")).unwrap();
+        }
+        w.plugins.install_dir(&mine).await.unwrap();
+
+        activate_version(&w.engine, &w.plugins, &w.root, &head)
+            .await
+            .unwrap();
+        assert_eq!(
+            w.plugins.installed_versions("rm-guard").len(),
+            2,
+            "人装的那份还在"
+        );
+        w.plugins.shutdown_all().await;
     }
 }
