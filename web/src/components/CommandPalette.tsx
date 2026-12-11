@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Search } from "lucide-react";
 import {
   GROUP_LABEL,
   PALETTE_TABS,
@@ -9,6 +10,8 @@ import {
   type PaletteItem,
   type PaletteTab,
 } from "../api/palette";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
 export interface PaletteEntry extends PaletteItem {
   run(): void;
@@ -19,7 +22,7 @@ interface Props {
   onClose(): void;
 }
 
-/** 命令面板：搜房间、Bot、任务和动作，回车直达。用 Ctrl/Cmd+K 打开。 */
+/** shadcn 风格命令面板（Ctrl/Cmd+K）。 */
 export function CommandPalette({ entries, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<PaletteTab>("all");
@@ -51,14 +54,16 @@ export function CommandPalette({ entries, onClose }: Props) {
   };
 
   return (
-    <div className="sa-palette-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 pt-[12vh] px-4"
+      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+    >
       <div
-        className="sa-palette"
+        className="w-full max-w-lg overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
         onKeyDown={(event) => {
-          // 输入法正在选字时的回车和方向键不是给我们的。
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Escape") onClose();
           else if (event.key === "ArrowDown") setCursor(found.length === 0 ? 0 : (active + 1) % found.length);
@@ -70,22 +75,26 @@ export function CommandPalette({ entries, onClose }: Props) {
           event.preventDefault();
         }}
       >
-        <input
-          className="sa-palette-input"
-          autoFocus
-          value={query}
-          placeholder="搜房间、Bot、任务，或者要做的事"
-          aria-label="搜索"
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="sa-palette-list"
-          aria-activedescendant={found[active] ? `sa-palette-${active}` : undefined}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setCursor(0);
-          }}
-        />
-        <div className="sa-palette-tabs" role="tablist" aria-label="分类">
+        <div className="flex items-center gap-2 border-b border-border px-3.5">
+          <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <input
+            className="h-11 w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+            autoFocus
+            value={query}
+            placeholder="搜索房间、Bot、任务或命令…"
+            aria-label="搜索"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="sa-palette-list"
+            aria-activedescendant={found[active] ? `sa-palette-${active}` : undefined}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setCursor(0);
+            }}
+          />
+        </div>
+
+        <div className="flex items-center gap-1 border-b border-border px-2.5 py-1.5" role="tablist" aria-label="分类">
           {PALETTE_TABS.map(({ id, label }) => (
             <button
               key={id}
@@ -93,7 +102,12 @@ export function CommandPalette({ entries, onClose }: Props) {
               role="tab"
               tabIndex={-1}
               aria-selected={tab === id}
-              className="sa-tab"
+              className={cn(
+                "rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer",
+                tab === id
+                  ? "bg-secondary text-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
               onClick={() => {
                 setTab(id);
                 setCursor(0);
@@ -103,34 +117,50 @@ export function CommandPalette({ entries, onClose }: Props) {
             </button>
           ))}
         </div>
+
         {found.length === 0 ? (
-          <p className="sa-panel-empty">没有找到。</p>
+          <p className="py-8 text-center text-xs text-muted-foreground">没有匹配项。</p>
         ) : (
-          <ul className="sa-palette-list" id="sa-palette-list" role="listbox" ref={list}>
+          <ul
+            className="max-h-80 overflow-y-auto p-1.5"
+            id="sa-palette-list"
+            role="listbox"
+            ref={list}
+          >
             {found.map((item, index) => (
               <li
                 key={item.id}
                 id={`sa-palette-${index}`}
                 role="option"
                 aria-selected={index === active}
-                className="sa-palette-item"
+                className={cn(
+                  "flex items-center gap-2 rounded-md px-2.5 py-2 text-xs cursor-pointer transition-colors",
+                  index === active ? "bg-accent text-foreground" : "text-foreground/90",
+                )}
                 onMouseMove={() => setCursor(index)}
                 onClick={() => choose(item)}
               >
-                <span className="sa-tag">
+                <Badge variant="outline" className="shrink-0 font-normal">
                   {showRecents && recents.includes(item.id) ? "最近" : GROUP_LABEL[item.group]}
-                </span>
-                <span className="sa-row-label">{item.title}</span>
-                {item.hint && <span className="sa-row-meta">{item.hint}</span>}
-                {item.shortcut && <kbd className="sa-kbd">{item.shortcut}</kbd>}
+                </Badge>
+                <span className="truncate font-medium">{item.title}</span>
+                {item.hint && <span className="ml-auto truncate text-[11px] text-muted-foreground">{item.hint}</span>}
+                {item.shortcut && (
+                  <kbd className="ml-auto shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                    {item.shortcut}
+                  </kbd>
+                )}
               </li>
             ))}
           </ul>
         )}
-        <p className="sa-palette-foot">
-          <kbd className="sa-kbd">↑↓</kbd> 选择 <kbd className="sa-kbd">回车</kbd> 打开{" "}
-          <kbd className="sa-kbd">Tab</kbd> 换分类 <kbd className="sa-kbd">Esc</kbd> 关闭
-        </p>
+
+        <div className="flex items-center gap-3 border-t border-border bg-muted/30 px-3.5 py-2 text-[11px] text-muted-foreground">
+          <span>↑↓ 选择</span>
+          <span>↵ 打开</span>
+          <span>Tab 分类</span>
+          <span>Esc 关闭</span>
+        </div>
       </div>
     </div>
   );
