@@ -263,8 +263,13 @@ fn key_argument(input: &Value) -> String {
 /// 去掉项目里的敏感信息：工作目录、家目录、密钥；压成一行再截短。
 fn scrub(text: &str, workdirs: &[&str]) -> String {
     let mut out = redact_secrets(text);
+    let mut workdirs: Vec<&str> = workdirs
+        .iter()
+        .map(|w| w.trim_end_matches(['/', '\\']))
+        .collect();
+    // 长的先换：外部 harness 的独立目录常套在内置工作目录里面。
+    workdirs.sort_by_key(|w| std::cmp::Reverse(w.len()));
     for workdir in workdirs {
-        let workdir = workdir.trim_end_matches(['/', '\\']);
         if workdir.len() > 1 {
             out = out.replace(workdir, ".");
         }
@@ -705,6 +710,15 @@ mod tests {
             "{material}"
         );
         assert!(material.contains("换成 codex 后做成的那一轮"), "{material}");
+    }
+
+    #[test]
+    fn distill_scrub_replaces_a_nested_worktree_before_its_parent() {
+        let out = scrub(
+            "cat /data/desk/worktrees/w1/src/lib.rs",
+            &["/data/desk", "/data/desk/worktrees/w1/"],
+        );
+        assert_eq!(out, "cat ./src/lib.rs");
     }
 
     #[test]
