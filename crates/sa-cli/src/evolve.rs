@@ -6,9 +6,11 @@ use crate::paths::DataDir;
 use anyhow::{bail, Result};
 use chrono::{Local, TimeZone};
 use clap::Subcommand;
-use sa_engine::{Candidate, NewCandidate};
+use sa_engine::{Candidate, NewCandidate, RedTeamReport};
 use sa_protocol::VersionDiff;
-use sa_server::{CandidateDetail, RejectCandidateRequest, SubmitCandidateRequest};
+use sa_server::{
+    CandidateDetail, RejectCandidateRequest, StartTrialRequest, SubmitCandidateRequest,
+};
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -56,6 +58,25 @@ pub enum EvolveCommand {
     /// 淘汰一个候选，理由留作以后的经验
     Reject {
         id: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+    /// 对候选执行反作弊红队静态体检
+    Redteam {
+        id: String,
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 启用候选的「试用 N 单」模式（先跑红队体检，连续失败 2 次自动回滚）
+    Trial {
+        id: String,
+        /// 需要稳定完成的单数，默认 5
+        #[arg(long, default_value_t = 5)]
+        target: u32,
+    },
+    /// 立即回滚当前正在试用的候选，恢复到试用前的正式版本
+    Rollback {
         #[arg(long, default_value = "")]
         reason: String,
     },
@@ -142,6 +163,15 @@ async fn offline(data_dir: &DataDir, command: EvolveCommand, out: &mut impl Writ
         EvolveCommand::Reject { id, reason } => {
             print_rejected(out, &engine.reject_candidate(&id, &reason)?)
         }
+        EvolveCommand::Redteam { id, json } => {
+            print_redteam(out, &engine.redteam_candidate(&id)?, json)
+        }
+        EvolveCommand::Trial { id, target } => {
+            print_trial_started(out, &engine.start_trial(&id, Some(target))?)
+        }
+        EvolveCommand::Rollback { reason } => {
+            print_rolled_back(out, &engine.rollback_trial(&reason)?)
+        }
     }
 }
 
@@ -192,6 +222,32 @@ async fn online(client: &LiveClient, command: EvolveCommand, out: &mut impl Writ
                 )
                 .await?;
             print_rejected(out, &c)
+        }
+        EvolveCommand::Redteam { id, json } => {
+            let report: RedTeamReport = client
+                .post(
+                    &format!("/api/evolve/candidates/{}/redteam", encode_segment(&id)),
+                    &serde_json::json!({}),
+                )
+                .await?;
+            print_redteam(out, &report, json)
+        }
+        EvolveCommand::Trial { id, target } => {
+            let c: Candidate = client
+                .post(
+                    &format!("/api/evolve/candidates/{}/trial", encode_segment(&id)),
+                    &StartTrialRequest {
+                        target: Some(target),
+                    },
+                )
+                .await?;
+            print_trial_started(out, &c)
+        }
+        EvolveCommand::Rollback { reason } => {
+            let c: Candidate = client
+                .post("/api/evolve/rollback", &RejectCandidateRequest { reason })
+                .await?;
+            print_rolled_back(out, &c)
         }
     }
 }
@@ -278,6 +334,43 @@ fn print_submitted(out: &mut impl Write, c: &Candidate) -> Result<()> {
 
 fn print_rejected(out: &mut impl Write, c: &Candidate) -> Result<()> {
     writeln!(out, "已淘汰候选 {}（{}）。", c.id, c.version_id)?;
+    Ok(())
+}
+
+fn print_redteam(out: &mut impl Write, report: &RedTeamReport, json: bool) -> Result<()> {
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(report)?)?;
+    } else if report.passed {
+        writeln!(out, "红队体检通过：未发现作弊或越界模式。")?;
+    } else {
+        writeln!(out, "红队体检未通过（{} 处风险）：", report.findings.len())?;
+        for f in &report.findings {
+            writeln!(out, "  [{}] {}", f.code, f.message)?;
+        }
+    }
+    Ok(())
+}
+
+fn print_trial_started(out: &mut impl Write, c: &Candidate) -> Result<()> {
+    writeln!(
+        out,
+        "已开启试用 {}（{}），目标 {} 单；连续失败 2 次自动回滚。",
+        c.id, c.version_id, c.trial_target
+    )?;
+    Ok(())
+}
+
+fn print_rolled_back(out: &mut impl Write, c: &Candidate) -> Result<()> {
+    let restored = if c.rollback_version.is_empty() {
+        c.parent_version.as_str()
+    } else {
+        c.rollback_version.as_str()
+    };
+    writeln!(
+        out,
+        "已回滚试用候选 {}（{}），恢复至 {}。",
+        c.id, c.version_id, restored
+    )?;
     Ok(())
 }
 

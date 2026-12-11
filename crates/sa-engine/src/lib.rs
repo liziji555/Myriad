@@ -12,6 +12,7 @@ mod desks;
 mod distill;
 mod experiences;
 mod external;
+mod gates;
 mod handoffs;
 mod master;
 mod messages;
@@ -20,12 +21,14 @@ mod plans;
 mod profile;
 pub mod protected;
 mod queue;
+mod redteam;
 mod reflexes;
 mod replay;
 mod result_card;
 mod retire;
 mod routines;
 mod rules;
+mod selection;
 mod tasks;
 mod team;
 mod templates;
@@ -49,9 +52,10 @@ pub use audit::{
 };
 pub use budget::{micros_to_cost, NewNotice, TaskSpend, UsageBreakdown};
 pub use candidates::{
-    entry_files, method_id, method_label, stored_files, NewCandidate, WorkingCopy, CANDIDATE_ITEMS,
-    CANDIDATE_METHODS, CANDIDATE_REJECTED, CANDIDATE_STATE, EVOLUTION_ROLE, EVOLVED_SKILLS_PLUGIN,
-    FILE_ITEMS,
+    entry_files, method_id, method_label, stored_files, NewCandidate, TrialTransition, WorkingCopy,
+    CANDIDATE_ITEMS, CANDIDATE_METHODS, CANDIDATE_PROMOTED, CANDIDATE_REJECTED, CANDIDATE_STATE,
+    CANDIDATE_TRIAL, DEFAULT_TRIAL_TARGET, EVOLUTION_ROLE, EVOLVED_SKILLS_PLUGIN, FILE_ITEMS,
+    TRIAL_ROLLBACK_CONSECUTIVE_FAILURES,
 };
 pub use desks::Desk;
 pub use distill::{
@@ -65,6 +69,9 @@ pub use experiences::{
     PROACTIVE_LIMIT,
 };
 pub use external::{Incoming, IncomingKind, Receipt, PAIRING_TTL_MS};
+pub use gates::{
+    evaluate_l1_direct, evaluate_l2_trace, evaluate_l3_arena, GateLevel, GateReport, GateThresholds,
+};
 pub use handoffs::{
     HandoffFilter, HandoffPatch, NewHandoff, MAX_HANDOFF_DEPTH, MAX_HANDOFF_FANOUT,
     MAX_HANDOFF_SUMMARY_CHARS,
@@ -86,6 +93,7 @@ pub use profile::{
     format_estimate, lang_of, model_of, FORM_CODE, MIN_SAMPLES, TASK_RUN_TIER, WEAK_BELOW,
 };
 pub use protected::{Protected, Role, SUITE_HOLDOUT};
+pub use redteam::{check_candidate_text, RedTeamFinding, RedTeamReport};
 pub use reflexes::{GuardVerdict, ReflexReplay, ReflexScope, Suspect, TrialReport, REFLEX_TOOL};
 pub use replay::{
     compare_runs, compare_versions, new_replay_run_id, sign_test, MetricComparison,
@@ -103,6 +111,7 @@ pub use sa_store::external::Outbound;
 pub use sa_store::nodes::StepCheckRecord;
 pub use sa_store::replay::{ReplayCheck, ReplayRun, ReplayTask};
 pub use sa_store::tasks::Workdir;
+pub use selection::{pareto_front, thompson_sample_parent, LineageNode};
 pub use tasks::{
     state_label, NewTask, RunOutcome, MAX_ACTIVE_TASKS, MAX_TASK_TEXT_CHARS, MAX_TASK_TITLE_CHARS,
 };

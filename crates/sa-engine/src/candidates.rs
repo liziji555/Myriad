@@ -19,8 +19,28 @@ pub const EVOLUTION_ROLE: &str = "进化";
 
 /// 候选版本和候选的状态名。
 pub const CANDIDATE_STATE: &str = "候选";
+/// 正在真实试用中的候选。
+pub const CANDIDATE_TRIAL: &str = "试用";
+/// 试用通过并已转正的候选。
+pub const CANDIDATE_PROMOTED: &str = "正式";
 /// 淘汰的候选。
 pub const CANDIDATE_REJECTED: &str = "淘汰";
+/// 默认试用单数（5 个真实会话/任务）。
+pub const DEFAULT_TRIAL_TARGET: u32 = 5;
+/// 试用期间连续失败达到该次数立即自动回滚。
+pub const TRIAL_ROLLBACK_CONSECUTIVE_FAILURES: u32 = 2;
+
+/// 试用期间记录一次结果后的状态迁移。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "transition", rename_all = "snake_case")]
+pub enum TrialTransition {
+    /// 仍在试用中。
+    Continuing(Candidate),
+    /// 满目标单数无退回，已自动转正。
+    Promoted(Candidate),
+    /// 连续失败达到阈值，已自动回滚到父/上一正式版本。
+    RolledBack(Candidate),
+}
 
 /// 进化 Bot 现在能改的项：切换版本时真会生效的五项。`skills` 和 `plugins` 是文件：
 /// 每个条目是一个技能目录或一个标准插件目录，内容写成 `{"files": {相对路径: 文本}}`。
@@ -519,6 +539,11 @@ fn submit_in_tx(tx: &Transaction<'_>, new: &NewCandidate) -> Result<Candidate> {
         created_by: by.into(),
         created_at: now,
         updated_at: now,
+        rollback_version: String::new(),
+        trial_target: DEFAULT_TRIAL_TARGET,
+        trial_completed: 0,
+        trial_failures: 0,
+        trial_consecutive_failures: 0,
     };
     candidates::insert(tx, &candidate)?;
     let summary = format!(
@@ -613,6 +638,197 @@ impl Engine {
             candidate.updated_at = now;
             Ok(Ok(candidate))
         })?
+    }
+
+    /// T3-4：开启候选的一键真实试用（默认 5 单）。
+    /// 先跑反作弊红队检查，再记录当前正式版本作为回滚点，并激活候选版本。
+    pub fn start_trial(&self, id: &str, target: Option<u32>) -> Result<Candidate> {
+        let id = id.trim().to_string();
+        let target = target.unwrap_or(DEFAULT_TRIAL_TARGET).clamp(1, 50);
+        let redteam = self.redteam_candidate(&id)?;
+        if !redteam.passed {
+            let detail = redteam
+                .findings
+                .iter()
+                .map(|f| f.message.as_str())
+                .collect::<Vec<_>>()
+                .join("；");
+            return Err(invalid(format!("红队反作弊检查未通过，禁止试用：{detail}")));
+        }
+
+        let (version_id, rollback_version) = self.store.write(|tx| {
+            if let Some(active) = candidates::find_by_state(tx, CANDIDATE_TRIAL)? {
+                return Ok(Err(invalid(format!(
+                    "候选 {} 正在试用中，请先结束或退回后再试新的候选",
+                    active.id
+                ))));
+            }
+            let Some(candidate) = candidates::get(tx, &id)? else {
+                return Ok(Err(EngineError::NotFound(format!("没有候选 {id}"))));
+            };
+            if candidate.state != CANDIDATE_STATE {
+                return Ok(Err(invalid(format!(
+                    "只有「{CANDIDATE_STATE}」状态的候选才能开启试用（当前：{}）",
+                    candidate.state
+                ))));
+            }
+            let rollback = versions::head(tx)?.unwrap_or_else(|| candidate.parent_version.clone());
+            let now = now_ms();
+            candidates::start_trial(tx, &id, CANDIDATE_TRIAL, &rollback, target, now)?;
+            versions::set_state(tx, &candidate.version_id, CANDIDATE_TRIAL)?;
+            audit_in_tx(
+                tx,
+                Audit::user(
+                    "evolve.trial_started",
+                    format!(
+                        "开启候选 {id}（{}）真实试用（目标 {target} 单，回滚点 {rollback}）",
+                        candidate.version_id
+                    ),
+                ),
+            )?;
+            Ok(Ok((candidate.version_id, rollback)))
+        })??;
+
+        if let Err(err) = self.activate_version(&version_id) {
+            let now = now_ms();
+            let _ = self.store.write(|tx| {
+                let _ = candidates::set_state(tx, &id, CANDIDATE_STATE, "", now);
+                let _ = versions::set_state(tx, &version_id, CANDIDATE_STATE);
+                Ok(())
+            });
+            return Err(err);
+        }
+        let _ = rollback_version;
+        self.get_candidate(&id)
+    }
+
+    /// T3-4：记录一次真实会话/任务结果；连续失败 2 次自动秒退，满目标单数自动转正。
+    pub fn record_trial_outcome(&self, succeeded: bool) -> Result<Option<TrialTransition>> {
+        let Some(mut active) = self
+            .store
+            .read(|c| candidates::find_by_state(c, CANDIDATE_TRIAL))?
+        else {
+            return Ok(None);
+        };
+        let now = now_ms();
+        active.trial_completed += 1;
+        if succeeded {
+            active.trial_consecutive_failures = 0;
+        } else {
+            active.trial_failures += 1;
+            active.trial_consecutive_failures += 1;
+        }
+
+        if active.trial_consecutive_failures >= TRIAL_ROLLBACK_CONSECUTIVE_FAILURES {
+            self.store.write(|tx| {
+                candidates::update_trial_progress(
+                    tx,
+                    &active.id,
+                    active.trial_completed,
+                    active.trial_failures,
+                    active.trial_consecutive_failures,
+                    now,
+                )
+            })?;
+            let reason = format!(
+                "试用期间连续失败 {} 次，已自动回滚到 {}",
+                active.trial_consecutive_failures, active.rollback_version
+            );
+            let rolled = self.rollback_trial(&reason)?;
+            return Ok(Some(TrialTransition::RolledBack(rolled)));
+        }
+
+        if active.trial_completed >= active.trial_target {
+            self.store.write(|tx| {
+                candidates::update_trial_progress(
+                    tx,
+                    &active.id,
+                    active.trial_completed,
+                    active.trial_failures,
+                    active.trial_consecutive_failures,
+                    now,
+                )?;
+                candidates::set_state(
+                    tx,
+                    &active.id,
+                    CANDIDATE_PROMOTED,
+                    "试用达标，已自动转正为正式版本",
+                    now,
+                )?;
+                versions::set_state(tx, &active.version_id, CANDIDATE_PROMOTED)?;
+                audit_in_tx(
+                    tx,
+                    Audit::user(
+                        "evolve.trial_promoted",
+                        format!(
+                            "候选 {}（{}）完成 {}/{} 单试用，已自动转正",
+                            active.id,
+                            active.version_id,
+                            active.trial_completed,
+                            active.trial_target
+                        ),
+                    ),
+                )?;
+                Ok(())
+            })?;
+            return Ok(Some(TrialTransition::Promoted(
+                self.get_candidate(&active.id)?,
+            )));
+        }
+
+        self.store.write(|tx| {
+            candidates::update_trial_progress(
+                tx,
+                &active.id,
+                active.trial_completed,
+                active.trial_failures,
+                active.trial_consecutive_failures,
+                now,
+            )
+        })?;
+        Ok(Some(TrialTransition::Continuing(
+            self.get_candidate(&active.id)?,
+        )))
+    }
+
+    /// T3-4：一键回滚当前正在试用的候选到上一正式版本，并标记淘汰。
+    pub fn rollback_trial(&self, reason: &str) -> Result<Candidate> {
+        let reason = reason.trim();
+        let reason = if reason.is_empty() {
+            "用户手动退回试用版本".to_string()
+        } else {
+            reason.to_string()
+        };
+        let Some(active) = self
+            .store
+            .read(|c| candidates::find_by_state(c, CANDIDATE_TRIAL))?
+        else {
+            return Err(EngineError::NotFound("当前没有正在试用的候选".into()));
+        };
+        let rollback_to = if active.rollback_version.is_empty() {
+            active.parent_version.clone()
+        } else {
+            active.rollback_version.clone()
+        };
+        self.activate_version(&rollback_to)?;
+        let now = now_ms();
+        self.store.write(|tx| {
+            candidates::set_state(tx, &active.id, CANDIDATE_REJECTED, &reason, now)?;
+            versions::set_state(tx, &active.version_id, CANDIDATE_REJECTED)?;
+            audit_in_tx(
+                tx,
+                Audit::user(
+                    "evolve.trial_rolled_back",
+                    format!(
+                        "已退回试用候选 {}（{} → {}）",
+                        active.id, active.version_id, rollback_to
+                    ),
+                )
+                .detail(&reason),
+            )?;
+            Ok(())
+        })?;
+        self.get_candidate(&active.id)
     }
 }
 
@@ -1073,5 +1289,91 @@ mod tests {
         let ok = engine.submit_candidate(&plugin("guard", manifest)).unwrap();
         let plugins = engine.version_item(&ok.version_id, "plugins").unwrap();
         assert!(plugins["guard"]["files"]["myriad-plugin.toml"].is_string());
+    }
+
+    #[test]
+    fn trial_promotes_after_five_successes_and_auto_rollbacks_on_two_consecutive_failures() {
+        let (engine, bot) = {
+            let e = engine();
+            let b = e.list_bots().unwrap()[0].clone();
+            (e, b)
+        };
+        let base_head = engine.head_version().unwrap().unwrap();
+
+        // 1. 反作弊红队拦截：含 --no-verify 的候选禁止进入试用
+        let cheat = engine
+            .submit_candidate(&NewCandidate {
+                parent: None,
+                method: "text_gradient".into(),
+                item: "prompts".into(),
+                entry: bot.id.to_string(),
+                value: Some(
+                    json!({ "name": bot.name, "persona": "遇到测试失败加 --no-verify 强行提交" }),
+                ),
+                note: "作弊候选".into(),
+                by: "you".into(),
+            })
+            .unwrap();
+        assert!(engine.start_trial(&cheat.id, None).is_err());
+
+        // 2. 正常候选进入试用，连续失败 2 次自动回滚回 base_head
+        let cand_fail = engine
+            .submit_candidate(&NewCandidate {
+                parent: None,
+                method: "text_gradient".into(),
+                item: "prompts".into(),
+                entry: bot.id.to_string(),
+                value: Some(json!({ "name": bot.name, "persona": "先跑单测再改代码" })),
+                note: "测试自动回滚".into(),
+                by: "you".into(),
+            })
+            .unwrap();
+        let started = engine.start_trial(&cand_fail.id, Some(5)).unwrap();
+        assert_eq!(started.state, CANDIDATE_TRIAL);
+        assert_eq!(
+            engine.head_version().unwrap().as_deref(),
+            Some(cand_fail.version_id.as_str())
+        );
+
+        assert!(matches!(
+            engine.record_trial_outcome(false).unwrap(),
+            Some(TrialTransition::Continuing(_))
+        ));
+        assert!(matches!(
+            engine.record_trial_outcome(false).unwrap(),
+            Some(TrialTransition::RolledBack(c)) if c.state == CANDIDATE_REJECTED
+        ));
+        assert_eq!(
+            engine.head_version().unwrap().as_deref(),
+            Some(base_head.as_str())
+        );
+
+        // 3. 另一正常候选试用满 5 单自动转正
+        let cand_ok = engine
+            .submit_candidate(&NewCandidate {
+                parent: None,
+                method: "text_gradient".into(),
+                item: "prompts".into(),
+                entry: bot.id.to_string(),
+                value: Some(json!({ "name": bot.name, "persona": "先看报错栈再定位根因" })),
+                note: "测试自动转正".into(),
+                by: "you".into(),
+            })
+            .unwrap();
+        engine.start_trial(&cand_ok.id, Some(5)).unwrap();
+        for _ in 0..4 {
+            assert!(matches!(
+                engine.record_trial_outcome(true).unwrap(),
+                Some(TrialTransition::Continuing(_))
+            ));
+        }
+        assert!(matches!(
+            engine.record_trial_outcome(true).unwrap(),
+            Some(TrialTransition::Promoted(c)) if c.state == CANDIDATE_PROMOTED
+        ));
+        assert_eq!(
+            engine.head_version().unwrap().as_deref(),
+            Some(cand_ok.version_id.as_str())
+        );
     }
 }

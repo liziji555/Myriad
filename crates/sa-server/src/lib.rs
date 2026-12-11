@@ -33,7 +33,8 @@ use tokio::sync::watch;
 pub use assets::frontend_is_embedded;
 #[cfg(feature = "evolution")]
 pub use evolve::{
-    CandidateDetail, RejectCandidateRequest, SaveReplayRequest, SubmitCandidateRequest, ROLE_HEADER,
+    CandidateDetail, RejectCandidateRequest, SaveReplayRequest, StartTrialRequest,
+    SubmitCandidateRequest, ROLE_HEADER,
 };
 
 /// 界面里的「模型」页背后的东西：看、改、试模型服务和档位。失败时返回给人看的原因。
@@ -190,6 +191,12 @@ fn evolution_routes() -> Router<AppState> {
             "/evolve/candidates/{id}/reject",
             post(evolve::reject_candidate),
         )
+        .route(
+            "/evolve/candidates/{id}/redteam",
+            post(evolve::redteam_candidate),
+        )
+        .route("/evolve/candidates/{id}/trial", post(evolve::start_trial))
+        .route("/evolve/rollback", post(evolve::rollback_trial))
         .route("/replay/tasks", get(evolve::list_replay_tasks))
         .route("/replay/save", post(evolve::save_replay))
         .route("/replay/runs", get(evolve::list_replay_runs))

@@ -1,4 +1,4 @@
-//! 进化候选（`candidates`）：父版本、候选版本、改法、改了哪一处、变更说明和状态。
+//! 进化候选（`candidates`）：父版本、候选版本、改法、改了哪一处、变更说明、状态与试用进度。
 
 use crate::Result;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -6,7 +6,8 @@ use sa_protocol::Millis;
 use serde::{Deserialize, Serialize};
 
 const COLUMNS: &str = "id, version_id, parent_version, method, item, entry, note, state, reason, \
-                       created_by, created_at, updated_at";
+                       created_by, created_at, updated_at, rollback_version, trial_target, \
+                       trial_completed, trial_failures, trial_consecutive_failures";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
@@ -14,27 +15,46 @@ pub struct Candidate {
     /// 候选版本的编号，例如 `v12`。
     pub version_id: String,
     pub parent_version: String,
-    /// 改法，例如「文本梯度」「路由调整」。
+    /// 改法，例如 `text_gradient`、`routing`。
     pub method: String,
-    /// 改的那一项，例如 `prompts`。
+    /// 改的那一项，例如 `prompts`、`skills`、`plugins`。
     pub item: String,
-    /// 那一项里改的条目（Bot ID、规则 ID）。
+    /// 那一项里改的条目（Bot ID、规则 ID、技能名、插件名）。
     pub entry: String,
     /// 变更说明：改了什么、为什么。
     pub note: String,
-    /// `候选` 或 `淘汰`；后面的门和分级上线会接着往下走。
+    /// `候选` / `试用` / `正式` / `淘汰`。
     pub state: String,
     pub reason: String,
     pub created_by: String,
     pub created_at: Millis,
     pub updated_at: Millis,
+    /// 开启试用前的正式版本号，用于一键秒退或连续失败自动回滚。
+    #[serde(default)]
+    pub rollback_version: String,
+    /// 试用目标单数（默认 5 单）。
+    #[serde(default = "default_trial_target")]
+    pub trial_target: u32,
+    /// 试用已完成单数。
+    #[serde(default)]
+    pub trial_completed: u32,
+    /// 试用累计失败单数。
+    #[serde(default)]
+    pub trial_failures: u32,
+    /// 试用连续失败单数（达到 2 触发自动回滚）。
+    #[serde(default)]
+    pub trial_consecutive_failures: u32,
+}
+
+fn default_trial_target() -> u32 {
+    5
 }
 
 pub fn insert(conn: &Connection, c: &Candidate) -> Result<()> {
     conn.execute(
         &format!(
             "INSERT INTO candidates ({COLUMNS}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
         ),
         params![
             c.id,
@@ -49,6 +69,11 @@ pub fn insert(conn: &Connection, c: &Candidate) -> Result<()> {
             c.created_by,
             c.created_at,
             c.updated_at,
+            c.rollback_version,
+            c.trial_target,
+            c.trial_completed,
+            c.trial_failures,
+            c.trial_consecutive_failures,
         ],
     )?;
     Ok(())
@@ -73,6 +98,19 @@ pub fn list(conn: &Connection) -> Result<Vec<Candidate>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// 查找当前处于指定状态（如「试用」）的候选。
+pub fn find_by_state(conn: &Connection, state: &str) -> Result<Option<Candidate>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM candidates WHERE state = ?1 ORDER BY updated_at DESC LIMIT 1"
+            ),
+            [state],
+            read,
+        )
+        .optional()?)
+}
+
 pub fn set_state(
     conn: &Connection,
     id: &str,
@@ -83,6 +121,42 @@ pub fn set_state(
     conn.execute(
         "UPDATE candidates SET state = ?2, reason = ?3, updated_at = ?4 WHERE id = ?1",
         params![id, state, reason, now],
+    )?;
+    Ok(())
+}
+
+pub fn start_trial(
+    conn: &Connection,
+    id: &str,
+    state: &str,
+    rollback_version: &str,
+    trial_target: u32,
+    now: Millis,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE candidates \
+         SET state = ?2, rollback_version = ?3, trial_target = ?4, \
+             trial_completed = 0, trial_failures = 0, trial_consecutive_failures = 0, \
+             reason = '', updated_at = ?5 \
+         WHERE id = ?1",
+        params![id, state, rollback_version, trial_target, now],
+    )?;
+    Ok(())
+}
+
+pub fn update_trial_progress(
+    conn: &Connection,
+    id: &str,
+    completed: u32,
+    failures: u32,
+    consecutive_failures: u32,
+    now: Millis,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE candidates \
+         SET trial_completed = ?2, trial_failures = ?3, trial_consecutive_failures = ?4, updated_at = ?5 \
+         WHERE id = ?1",
+        params![id, completed, failures, consecutive_failures, now],
     )?;
     Ok(())
 }
@@ -101,5 +175,10 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Candidate> {
         created_by: row.get(9)?,
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
+        rollback_version: row.get(12)?,
+        trial_target: row.get(13)?,
+        trial_completed: row.get(14)?,
+        trial_failures: row.get(15)?,
+        trial_consecutive_failures: row.get(16)?,
     })
 }

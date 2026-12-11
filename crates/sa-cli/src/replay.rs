@@ -56,6 +56,9 @@ pub enum ReplayCommand {
         /// 用不联网的假模型
         #[arg(long)]
         mock: bool,
+        /// 跳过旧录制，真实调用模型并覆写录制（评测候选版本时使用）
+        #[arg(long)]
+        live: bool,
         /// 用这个配置版本里的主 Bot（人设、档位）来跑，编号开头即可；不切换现行版本。不给时用现行配置
         #[arg(long, value_name = "版本")]
         version: Option<String>,
@@ -159,6 +162,7 @@ pub(crate) fn dispatch(data_dir: &DataDir, command: ReplayCommand) -> Result<Exi
         yes,
         minutes,
         mock,
+        live,
         version,
         json,
     } = command
@@ -198,6 +202,7 @@ pub(crate) fn dispatch(data_dir: &DataDir, command: ReplayCommand) -> Result<Exi
             approve: yes,
             limit: Duration::from_secs(minutes.max(1) * 60),
             version,
+            live,
         };
         let open = |dir: &Path| {
             let args = RunArgs {
@@ -527,6 +532,8 @@ pub(crate) struct Options {
     pub limit: Duration,
     /// 用哪个配置版本里的主 Bot；`None` 时用现行配置。
     pub version: Option<String>,
+    /// 为 true 时跳过旧录制，真实调用模型并覆写录制（LiveEval 模式）。
+    pub live: bool,
 }
 
 /// 按编号或编号开头找配置版本。
@@ -661,10 +668,13 @@ async fn attempt(
     // 改前那遍验收命令可能写了文件（构建产物、标记文件），清回起始提交再让 Bot 开始。
     git(dir, &["reset", "--hard", "-q"]).await?;
     git(dir, &["clean", "-fdxq", "--", ":/"]).await?;
-    app.orchestrator.use_cassettes(sa_llm::Cassettes::new(
-        data_dir.cassettes(),
-        sa_llm::CassetteMode::Replay,
-    ));
+    let cassette_mode = if options.live {
+        sa_llm::CassetteMode::LiveEval
+    } else {
+        sa_llm::CassetteMode::Replay
+    };
+    app.orchestrator
+        .use_cassettes(sa_llm::Cassettes::new(data_dir.cassettes(), cassette_mode));
     app.orchestrator.use_learning(false);
     let room = crate::chat::pick_room(&app, None)?;
     // 指定版本时用那个版本里的主 Bot，不切换现行版本；那个版本里有好几个主 Bot 时优先用房间的主持。
@@ -941,6 +951,7 @@ mod tests {
             approve: true,
             limit: Duration::from_secs(60),
             version: None,
+            live: false,
         };
 
         let first = Arc::new(MockProvider::scripted([
@@ -1100,6 +1111,7 @@ mod tests {
             approve: false,
             limit: Duration::from_secs(5),
             version: None,
+            live: false,
         };
         let provider = Arc::new(MockProvider::scripted([]));
         let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
@@ -1143,6 +1155,7 @@ mod tests {
             approve: false,
             limit: Duration::from_secs(5),
             version: None,
+            live: false,
         };
         let provider = Arc::new(MockProvider::scripted([]));
         let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
@@ -1192,6 +1205,7 @@ mod tests {
             approve: false,
             limit: Duration::from_secs(60),
             version: None,
+            live: false,
         };
         let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
             .await
@@ -1212,6 +1226,7 @@ mod tests {
                 yes: false,
                 minutes: 1,
                 mock: true,
+                live: false,
                 version: None,
                 json: true,
             },
@@ -1241,6 +1256,7 @@ mod tests {
             approve: true,
             limit: Duration::from_millis(500),
             version: None,
+            live: false,
         };
         let started = Instant::now();
         let run = replay_one(&data_dir, &replay, &options, &opener(&data_dir, provider))
@@ -1279,6 +1295,7 @@ mod tests {
             approve: false,
             limit: Duration::from_secs(60),
             version: Some(find_version(&open_state(&data_dir).unwrap().0, &old).unwrap()),
+            live: false,
         };
         let run = replay_one(
             &data_dir,

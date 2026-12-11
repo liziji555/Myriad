@@ -8,8 +8,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use sa_engine::{
-    Candidate, NewCandidate, Protected, ReplayComparison, ReplayRun, ReplayTask, Role,
-    SUITE_HOLDOUT,
+    Candidate, NewCandidate, Protected, RedTeamReport, ReplayComparison, ReplayRun, ReplayTask,
+    Role, SUITE_HOLDOUT,
 };
 use sa_protocol::{TaskId, VersionDiff};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,12 @@ pub struct SubmitCandidateRequest {
 pub struct RejectCandidateRequest {
     #[serde(default)]
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StartTrialRequest {
+    #[serde(default)]
+    pub target: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,6 +171,36 @@ pub async fn reject_candidate(
             engine.reject_candidate(&id, &body.reason)
         })
         .await?,
+    ))
+}
+
+pub async fn redteam_candidate(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<RedTeamReport>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.redteam_candidate(&id)).await?,
+    ))
+}
+
+pub async fn start_trial(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<StartTrialRequest>>,
+) -> Result<Json<Candidate>, AppError> {
+    let target = body.and_then(|Json(b)| b.target);
+    Ok(Json(
+        blocking(&state, move |engine| engine.start_trial(&id, target)).await?,
+    ))
+}
+
+pub async fn rollback_trial(
+    State(state): State<AppState>,
+    body: Option<Json<RejectCandidateRequest>>,
+) -> Result<Json<Candidate>, AppError> {
+    let reason = body.map(|Json(b)| b.reason).unwrap_or_default();
+    Ok(Json(
+        blocking(&state, move |engine| engine.rollback_trial(&reason)).await?,
     ))
 }
 
