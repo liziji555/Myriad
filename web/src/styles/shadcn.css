@@ -135,3 +135,57 @@
   background: var(--popover);
   box-shadow: 0 16px 48px rgb(0 0 0 / 22%);
 }
+
+/* 全局表单、弹窗、输入框、对话顶栏与卡片统一收敛到 shadcn New York 质感 */
+.sa-modal,
+.sa-dialog,
+.sa-panel-menu {
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  background: var(--popover);
+  box-shadow: 0 12px 36px rgb(0 0 0 / 18%);
+}
+
+.sa-input,
+.sa-textarea,
+.sa-select {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--input);
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.sa-input:focus,
+.sa-textarea:focus,
+.sa-select:focus {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 22%, transparent);
+}
+
+.sa-stage-bar {
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+
+.sa-composer-box,
+.sa-composer-shell {
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+.sa-composer-box:focus-within,
+.sa-composer-shell:focus-within {
+  border-color: var(--input);
+}
+
+.sa-plugin-card,
+.sa-model-card,
+.sa-member-card {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: none;
+}

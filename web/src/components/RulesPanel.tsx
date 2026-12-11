@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { auditTime } from "../api/audit";
 import { api } from "../api/client";
 import { ruleKind, ruleRows, statChips, type RuleRow } from "../api/reflexStats";
 import type { ReflexId } from "../api/types";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 
-/**
- * 右栏的「规则命中」页：每条反射规则亮了、拦了、放了、拦错了各多少次。
- * 拦截被你说拦错 3 次，或拦下后那一步照样失败 3 次，程序会自动停用它；停用的留在这里，可以重新打开。
- */
 export function RulesPanel() {
   const [rows, setRows] = useState<RuleRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,65 +39,75 @@ export function RulesPanel() {
   };
 
   return (
-    <div className="sa-members">
+    <div className="flex flex-col gap-3 p-3.5 text-xs">
+      <div className="flex items-center justify-between px-0.5">
+        <span className="text-xs font-medium text-foreground">
+          反射规则{rows ? `（${rows.length}）` : ""}
+        </span>
+        <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => void load()}>
+          <RefreshCw className="h-3 w-3" />
+          {busy === "all" ? "刷新中…" : "刷新"}
+        </Button>
+      </div>
+
       {error && (
-        <p className="sa-form-error" role="alert">
-          规则没拉到：{error}
-        </p>
+        <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
+          {error}
+        </div>
       )}
+
       {rows === null ? (
-        !error && <p className="sa-panel-empty">正在加载…</p>
+        !error && <p className="px-0.5 text-muted-foreground">加载中…</p>
       ) : rows.length === 0 ? (
-        <p className="sa-panel-empty">还没有规则。Bot 用 reflex 工具建的规则、失败免疫起草的规则都会列在这里。</p>
+        <p className="px-0.5 text-muted-foreground">暂无规则。</p>
       ) : (
-        <ol className="sa-audit" aria-label="规则命中">
+        <ol className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card" aria-label="规则命中">
           {rows.map((row) => {
             const { rule, stats } = row;
             const chips = statChips(row);
             return (
-              <li key={rule.id} className="sa-audit-entry" data-enabled={rule.enabled}>
-                <div className="sa-audit-head">
-                  <span className="sa-audit-who">{rule.name}</span>
-                  <span className="sa-row-meta">
-                    {ruleKind(rule)}
-                    {rule.enabled ? "" : " · 已停用"}
-                  </span>
+              <li
+                key={rule.id}
+                data-enabled={rule.enabled}
+                className="flex flex-col gap-1.5 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-foreground">{rule.name}</span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Badge variant={rule.enabled ? "secondary" : "outline"}>{ruleKind(rule)}</Badge>
+                    {!rule.enabled && <Badge variant="outline">已停用</Badge>}
+                  </div>
                 </div>
-                <p className="sa-audit-summary">
-                  {chips.length === 0 ? "还没命中过" : chips.map((c) => `${c.label} ${c.value}`).join(" · ")}
-                  {stats.last_hit_at !== null && ` · 最近 ${auditTime(stats.last_hit_at)}`}
+                <p className="text-[11px] text-muted-foreground tabular-nums">
+                  {chips.length === 0 ? "未命中" : chips.map((c) => `${c.label} ${c.value}`).join(" · ")}
+                  {stats.last_hit_at !== null && ` · ${auditTime(stats.last_hit_at)}`}
                 </p>
-                <div className="sa-audit-buttons">
+                <div className="flex items-center gap-1.5 pt-0.5">
                   {rule.kind === "guard" && rule.enabled && (
-                    <button
-                      type="button"
-                      className="sa-button sa-button-quiet"
+                    <Button
+                      variant="outline"
+                      size="xs"
                       disabled={busy !== null}
-                      title="攒够 3 次自动停用"
+                      title="累计 3 次误拦自动停用"
                       onClick={() => void act(rule.id, () => api.overrideReflex(rule.id))}
                     >
                       拦错了
-                    </button>
+                    </Button>
                   )}
-                  <button
-                    type="button"
-                    className="sa-button sa-button-quiet"
+                  <Button
+                    variant="ghost"
+                    size="xs"
                     disabled={busy !== null}
                     onClick={() => void act(rule.id, () => api.setReflexEnabled(rule.id, !rule.enabled))}
                   >
-                    {rule.enabled ? "停用" : "重新打开"}
-                  </button>
+                    {rule.enabled ? "停用" : "启用"}
+                  </Button>
                 </div>
               </li>
             );
           })}
         </ol>
       )}
-      <div className="sa-audit-buttons">
-        <button type="button" className="sa-button sa-button-quiet" disabled={busy !== null} onClick={() => void load()}>
-          {busy === "all" ? "正在刷新…" : "刷新"}
-        </button>
-      </div>
     </div>
   );
 }

@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { api } from "../api/client";
 import { linkReason, memoryLabel, sortLinks } from "../api/memoryLinks";
 import type { MemoryLink } from "../api/types";
 import { useBots } from "./BotDirectoryContext";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 
-/**
- * 右栏的「记忆关联」页：哪些记忆常被一起读。两周内一起读过两次，Bot 读一篇时会被递上另一篇；
- * 不再一起读就慢慢变淡，太淡的自动忘掉。只看不改。
- */
 export function MemoryLinksPanel() {
   const bots = useBots();
   const [links, setLinks] = useState<MemoryLink[] | null>(null);
@@ -33,35 +32,42 @@ export function MemoryLinksPanel() {
   const now = Date.now();
 
   return (
-    <div className="sa-members">
+    <div className="flex flex-col gap-3 p-3.5 text-xs">
+      <div className="flex items-center justify-between px-0.5">
+        <span className="text-xs font-medium text-foreground">
+          记忆关联{links ? `（${links.length}）` : ""}
+        </span>
+        <Button variant="ghost" size="xs" disabled={busy} onClick={() => void load()}>
+          <RefreshCw className="h-3 w-3" />
+          {busy ? "刷新中…" : "刷新"}
+        </Button>
+      </div>
+
       {error && (
-        <p className="sa-form-error" role="alert">
-          记忆关联没拉到：{error}
-        </p>
+        <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
+          {error}
+        </div>
       )}
+
       {links === null ? (
-        !error && <p className="sa-panel-empty">正在加载…</p>
+        !error && <p className="px-0.5 text-muted-foreground">加载中…</p>
       ) : links.length === 0 ? (
-        <p className="sa-panel-empty">还没有关联。Bot 半小时内先后读两篇记忆，就算一起读了一次。</p>
+        <p className="px-0.5 text-muted-foreground">暂无关联记忆。</p>
       ) : (
-        <ol className="sa-audit" aria-label="记忆关联">
+        <ol className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card" aria-label="记忆关联">
           {links.map((link) => (
-            <li key={`${link.a}|${link.b}`} className="sa-audit-entry" data-recommended={link.recommended}>
-              <div className="sa-audit-head">
-                <span className="sa-audit-who">
+            <li key={`${link.a}|${link.b}`} data-recommended={link.recommended} className="flex flex-col gap-1 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">
                   {memoryLabel(link.a, name)} ↔ {memoryLabel(link.b, name)}
                 </span>
+                {link.recommended && <Badge variant="secondary">联动</Badge>}
               </div>
-              <p className="sa-audit-summary">{linkReason(link, now)}</p>
+              <p className="text-[11px] text-muted-foreground">{linkReason(link, now)}</p>
             </li>
           ))}
         </ol>
       )}
-      <div className="sa-audit-buttons">
-        <button type="button" className="sa-button sa-button-quiet" disabled={busy} onClick={() => void load()}>
-          {busy ? "正在刷新…" : "刷新"}
-        </button>
-      </div>
     </div>
   );
 }

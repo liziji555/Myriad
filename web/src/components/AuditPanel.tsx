@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { AUDIT_KINDS, appendAudit, auditTime, auditWho, type AuditKind } from "../api/audit";
 import { api } from "../api/client";
 import type { AuditEntry, Room, Task } from "../api/types";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 const PAGE = 50;
 
@@ -9,14 +13,9 @@ type Scope = "room" | "task" | "all";
 
 interface Props {
   room: Room;
-  /** 任务页里展开着的任务：可以只看它的记录。 */
   task: Task | null;
 }
 
-/**
- * 右栏的「审计」页：谁在什么时候批准了什么、Bot 动手做了什么、任务走到了哪一步、程序自己停下了什么。
- * 只看不改。一件事没做成，从这里能顺着时间找到是卡在哪一步。
- */
 export function AuditPanel({ room, task }: Props) {
   const [scope, setScope] = useState<Scope>("room");
   const [kind, setKind] = useState<AuditKind>("all");
@@ -24,10 +23,8 @@ export function AuditPanel({ room, task }: Props) {
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // 换了条件之后，先前发出去的请求回来了也不用。
   const latest = useRef(0);
 
-  // 展开的任务收起来了，「这个任务」这一项也就没有了。
   const effective: Scope = scope === "task" && !task ? "room" : scope;
   const roomId = effective === "room" ? room.id : undefined;
   const taskId = effective === "task" ? task?.id : undefined;
@@ -57,82 +54,101 @@ export function AuditPanel({ room, task }: Props) {
   }, [load]);
 
   const scopes: { id: Scope; label: string }[] = [
-    { id: "room", label: "这个房间" },
-    ...(task ? [{ id: "task" as const, label: `任务「${task.title}」` }] : []),
-    { id: "all", label: "所有房间" },
+    { id: "room", label: "当前房间" },
+    ...(task ? [{ id: "task" as const, label: task.title }] : []),
+    { id: "all", label: "全部" },
   ];
   const oldest = entries?.[entries.length - 1];
 
   return (
-    <div className="sa-members">
-      <div className="sa-presets" role="group" aria-label="看哪里的记录">
-        {scopes.map(({ id, label }) => (
-          <button
-            key={id}
-            type="button"
-            className="sa-chip sa-audit-chip"
-            aria-pressed={effective === id}
-            onClick={() => setScope(id)}
-          >
-            {label}
-          </button>
-        ))}
+    <div className="flex flex-col gap-3 p-3.5 text-xs">
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="范围">
+          {scopes.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={effective === id}
+              onClick={() => setScope(id)}
+              className={cn(
+                "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                effective === id
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-card text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+          <Button variant="ghost" size="xs" className="ml-auto" disabled={busy} onClick={() => void load()}>
+            <RefreshCw className="h-3 w-3" />
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="分类">
+          {AUDIT_KINDS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={kind === id}
+              onClick={() => setKind(id)}
+              className={cn(
+                "rounded-md px-2 py-0.5 text-[11px] transition-colors cursor-pointer",
+                kind === id
+                  ? "bg-secondary font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="sa-presets" role="group" aria-label="看哪一类记录">
-        {AUDIT_KINDS.map(({ id, label }) => (
-          <button key={id} type="button" className="sa-chip" aria-pressed={kind === id} onClick={() => setKind(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
+
       {error && (
-        <p className="sa-form-error" role="alert">
-          审计记录没拉到：{error}
-        </p>
+        <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
+          {error}
+        </div>
       )}
+
       {entries === null ? (
-        !error && <p className="sa-panel-empty">正在加载…</p>
+        !error && <p className="px-0.5 text-muted-foreground">加载中…</p>
       ) : entries.length === 0 ? (
-        <p className="sa-panel-empty">
-          还没有这样的记录。审批、Bot 执行命令和改文件、任务换状态、改 Bot 和房间的设置，都会记在这里。
-        </p>
+        <p className="px-0.5 text-muted-foreground">暂无审计记录。</p>
       ) : (
-        <ol className="sa-audit" aria-label="审计记录">
+        <ol className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card" aria-label="审计记录">
           {entries.map((entry) => (
-            <li key={entry.id} className="sa-audit-entry" data-actor={entry.actor}>
-              <div className="sa-audit-head">
-                <span className="sa-audit-who">{auditWho(entry)}</span>
-                <time className="sa-row-meta" dateTime={new Date(entry.at).toISOString()}>
+            <li key={entry.id} data-actor={entry.actor} className="flex flex-col gap-1 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">{auditWho(entry)}</span>
+                <time className="text-[11px] text-muted-foreground tabular-nums" dateTime={new Date(entry.at).toISOString()}>
                   {auditTime(entry.at)}
                 </time>
               </div>
-              <p className="sa-audit-summary">{entry.summary}</p>
+              <p className="text-xs text-foreground/90 leading-relaxed">{entry.summary}</p>
               {entry.detail && (
-                <details className="sa-audit-detail">
-                  <summary>细节</summary>
-                  <pre>{entry.detail}</pre>
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground">
+                    详情
+                  </summary>
+                  <pre className="mt-1 overflow-x-auto rounded border border-border bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap break-all">
+                    {entry.detail}
+                  </pre>
                 </details>
               )}
-              <span className="sa-audit-action">{entry.action}</span>
+              <Badge variant="outline" className="mt-0.5 w-fit font-mono text-[10px]">
+                {entry.action}
+              </Badge>
             </li>
           ))}
         </ol>
       )}
-      <div className="sa-audit-buttons">
-        {hasMore && oldest && (
-          <button
-            type="button"
-            className="sa-button sa-button-quiet"
-            disabled={busy}
-            onClick={() => void load(oldest.id)}
-          >
-            更早的
-          </button>
-        )}
-        <button type="button" className="sa-button sa-button-quiet" disabled={busy} onClick={() => void load()}>
-          {busy ? "正在刷新…" : "刷新"}
-        </button>
-      </div>
+
+      {hasMore && oldest && (
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void load(oldest.id)}>
+          加载更早记录
+        </Button>
+      )}
     </div>
   );
 }

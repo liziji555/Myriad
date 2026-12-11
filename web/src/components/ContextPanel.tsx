@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { ChevronDown, X } from "lucide-react";
 import { clampPanelWidth, panelWidthAt, PANEL_MAX, PANEL_MIN, PANEL_STEP } from "../api/layout";
 import type { BotStopTarget, GlobalBotSignal } from "../api/presence";
 import type { TaskBoard } from "../api/tasks";
@@ -255,11 +256,11 @@ export function ContextPanel({
             aria-haspopup="listbox"
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((open) => !open)}
-            title="点击快速切换工作台面板"
+            title="切换面板"
           >
-            <Icon name={current.icon} size={15} />
+            <Icon name={current.icon} size={14} />
             <span className="sa-panel-title">{current.label}</span>
-            <span className="sa-stage-caret" aria-hidden="true" />
+            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
           </button>
 
           {menuOpen && (
@@ -325,7 +326,7 @@ export function ContextPanel({
         )}
 
         <button type="button" className="sa-icon-button sa-panel-close" aria-label="收起侧栏" onClick={onClose}>
-          ×
+          <X className="h-4 w-4" />
         </button>
       </header>
 

@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { api } from "../api/client";
 import { EXTENSIONS_CHANGED, mcpDot, mcpStatus, skillAudience } from "../api/extensions";
 import type { Extensions } from "../api/types";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
 
 interface Props {
-  /** 外部快捷入口（如命令面板）挂起一次热重载请求；消费后由父级清零，避免重新切回标签页时重复触发。 */
   pendingReload?: boolean;
   onConsumeReload?(): void;
 }
 
-/** 右栏的「扩展」页：Bot 有哪些技能，接了哪些外部 MCP 服务。支持热重载 config.toml 中的 MCP 与钩子。 */
 export function ExtensionsPanel({ pendingReload = false, onConsumeReload }: Props) {
   const [found, setFound] = useState<Extensions | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +42,7 @@ export function ExtensionsPanel({ pendingReload = false, onConsumeReload }: Prop
         minute: "2-digit",
         hour12: false,
       });
-      setNotice(`已热重载配置 · ${time}`);
+      setNotice(`已热重载 · ${time}`);
       window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -59,7 +61,6 @@ export function ExtensionsPanel({ pendingReload = false, onConsumeReload }: Prop
     }
   }, [pendingReload, onConsumeReload, load, reload]);
 
-  // 有服务正在连的时候，过一会儿自己再看一眼。
   const connecting = found?.mcp.some((server) => server.state === "connecting") ?? false;
   useEffect(() => {
     if (!connecting) return;
@@ -68,83 +69,96 @@ export function ExtensionsPanel({ pendingReload = false, onConsumeReload }: Prop
   }, [connecting, found, load]);
 
   if (!found) {
-    return <p className="sa-panel-empty">{error ?? "正在加载…"}</p>;
+    return <div className="p-4 text-xs text-muted-foreground">{error ?? "加载中…"}</div>;
   }
 
   return (
-    <div className="sa-members">
+    <div className="flex flex-col gap-4 p-3.5 text-xs">
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <span className="text-xs font-medium text-foreground">技能与 MCP</span>
+        <div className="flex items-center gap-2">
+          {notice && (
+            <span className="text-[11px] text-muted-foreground" role="status">
+              {notice}
+            </span>
+          )}
+          <Button variant="outline" size="xs" disabled={busy} onClick={() => void reload()}>
+            <RefreshCw className="h-3 w-3" />
+            {busy ? "重载中…" : "热重载"}
+          </Button>
+        </div>
+      </div>
+
       {error && (
-        <p className="sa-form-error" role="alert">
+        <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
           {error}
-        </p>
+        </div>
       )}
-      <section className="sa-links-section" aria-labelledby="sa-ext-skills">
-        <h3 id="sa-ext-skills" className="sa-section-title">
-          技能
-        </h3>
+
+      <section className="flex flex-col gap-2" aria-labelledby="sa-ext-skills">
+        <div className="flex items-center justify-between px-0.5">
+          <h3 id="sa-ext-skills" className="text-xs font-medium text-foreground">
+            技能
+          </h3>
+          <span className="text-[11px] text-muted-foreground">{found.skills.length}</span>
+        </div>
         {found.skills.length === 0 ? (
-          <p className="sa-panel-empty">
-            还没有技能。技能是事先写好的做事套路：在数据目录的 skills 里放「名字/SKILL.md」或者「名字.md」，下一轮对话
-            Bot 就能用。
-          </p>
+          <p className="px-0.5 text-muted-foreground">暂无技能。放入数据目录 skills/ 即可自动发现。</p>
         ) : (
-          <ul className="sa-list" aria-label="技能">
+          <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card" aria-label="技能">
             {found.skills.map((skill) => (
-              <li key={skill.name} className="sa-member">
-                <div className="sa-row sa-row-static">
-                  <span className="sa-row-label">{skill.name}</span>
-                  <span className="sa-row-meta">{skillAudience(skill)}</span>
+              <li key={skill.name} className="flex flex-col gap-1 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-foreground">{skill.name}</span>
+                  <Badge variant="outline" className="shrink-0">
+                    {skillAudience(skill)}
+                  </Badge>
                 </div>
-                <p className="sa-member-role">{skill.description}</p>
+                {skill.description && <p className="text-[11px] text-muted-foreground leading-relaxed">{skill.description}</p>}
               </li>
             ))}
           </ul>
         )}
         {found.skill_problems.map((problem) => (
-          <p key={problem} className="sa-routine-last" data-result="failed">
-            没认出来：{problem}
+          <p key={problem} className="text-[11px] text-destructive">
+            未识别：{problem}
           </p>
         ))}
       </section>
 
-      <section className="sa-links-section" aria-labelledby="sa-ext-mcp">
-        <h3 id="sa-ext-mcp" className="sa-section-title">
-          MCP 服务
-        </h3>
+      <Separator />
+
+      <section className="flex flex-col gap-2" aria-labelledby="sa-ext-mcp">
+        <div className="flex items-center justify-between px-0.5">
+          <h3 id="sa-ext-mcp" className="text-xs font-medium text-foreground">
+            MCP 服务
+          </h3>
+          <span className="text-[11px] text-muted-foreground">{found.mcp.length}</span>
+        </div>
         {found.mcp.length === 0 ? (
-          <p className="sa-panel-empty">
-            还没有接外部 MCP 服务。在 config.toml 里加一节 [mcp.名字] 后点下方「刷新 / 热重载」即可生效（受信任服务可配 trust_annotations = true 自动放行只读工具）。
-          </p>
+          <p className="px-0.5 text-muted-foreground">暂无 MCP 服务。在 config.toml 配置 [mcp.*] 后点热重载。</p>
         ) : (
-          <ul className="sa-list" aria-label="MCP 服务">
+          <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card" aria-label="MCP 服务">
             {found.mcp.map((server) => (
-              <li key={server.name} className="sa-member">
-                <div className="sa-row sa-row-static">
-                  <span className="sa-dot" data-state={mcpDot(server)} aria-hidden="true" />
-                  <span className="sa-row-label">{server.name}</span>
-                  <span className="sa-row-meta">{mcpStatus(server)}</span>
+              <li key={server.name} className="flex flex-col gap-1 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="sa-dot shrink-0" data-state={mcpDot(server)} aria-hidden="true" />
+                    <span className="truncate font-medium text-foreground">{server.name}</span>
+                  </div>
+                  <Badge variant="secondary" className="shrink-0">
+                    {mcpStatus(server)}
+                  </Badge>
                 </div>
-                {server.error && (
-                  <p className="sa-routine-last" data-result="failed">
-                    {server.error}
-                  </p>
+                {server.error && <p className="text-[11px] text-destructive">{server.error}</p>}
+                {server.tools.length > 0 && (
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">{server.tools.join(" · ")}</p>
                 )}
-                {server.tools.length > 0 && <p className="sa-member-role">{server.tools.join("、")}</p>}
               </li>
             ))}
           </ul>
         )}
       </section>
-      <div className="sa-ext-actions">
-        <button type="button" className="sa-button sa-button-quiet" disabled={busy} onClick={() => void reload()}>
-          {busy ? "正在热重载…" : "刷新 / 热重载"}
-        </button>
-        {notice && (
-          <span className="sa-row-meta" role="status">
-            {notice}
-          </span>
-        )}
-      </div>
     </div>
   );
 }
