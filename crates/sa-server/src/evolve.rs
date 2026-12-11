@@ -8,8 +8,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use sa_engine::{
-    Candidate, NewCandidate, Protected, RedTeamReport, ReplayComparison, ReplayRun, ReplayTask,
-    Role, SUITE_HOLDOUT,
+    now_ms, Candidate, NewCandidate, Protected, RedTeamReport, ReplayComparison, ReplayRun,
+    ReplayTask, Role, TidyReport, SUITE_HOLDOUT,
 };
 use sa_protocol::{TaskId, VersionDiff};
 use serde::{Deserialize, Serialize};
@@ -201,6 +201,12 @@ pub async fn rollback_trial(
     let reason = body.map(|Json(b)| b.reason).unwrap_or_default();
     Ok(Json(
         blocking(&state, move |engine| engine.rollback_trial(&reason)).await?,
+    ))
+}
+
+pub async fn sleep_tidy(State(state): State<AppState>) -> Result<Json<TidyReport>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.sleep_tidy(now_ms())).await?,
     ))
 }
 

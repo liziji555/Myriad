@@ -14,6 +14,7 @@ mod experiences;
 mod external;
 mod gates;
 mod handoffs;
+mod maintenance;
 mod master;
 mod messages;
 mod nodes;
@@ -75,6 +76,10 @@ pub use gates::{
 pub use handoffs::{
     HandoffFilter, HandoffPatch, NewHandoff, MAX_HANDOFF_DEPTH, MAX_HANDOFF_FANOUT,
     MAX_HANDOFF_SUMMARY_CHARS,
+};
+pub use maintenance::{
+    trigram_jaccard, TidyReport, TIDY_MERGE_SIMILARITY, TIDY_MIN_USES_FOR_RETIRE,
+    TIDY_MIN_WIN_RATE, TIDY_STALE_MS,
 };
 pub use master::{
     action_label, canonical_approach_key, validate_retry_approach, NewMasterDecision,

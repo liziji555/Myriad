@@ -26,6 +26,7 @@ import { Icon, type IconName } from "./Icon";
 
 const AuditPanel = lazy(() => import("./AuditPanel").then((m) => ({ default: m.AuditPanel })));
 const BotProfilePanel = lazy(() => import("./BotProfilePanel").then((m) => ({ default: m.BotProfilePanel })));
+const EvolvePanel = lazy(() => import("./EvolvePanel").then((m) => ({ default: m.EvolvePanel })));
 const ExecutionPanel = lazy(() => import("./ExecutionPanel").then((m) => ({ default: m.ExecutionPanel })));
 const ExtensionsPanel = lazy(() => import("./ExtensionsPanel").then((m) => ({ default: m.ExtensionsPanel })));
 const FilesPanel = lazy(() => import("./FilesPanel").then((m) => ({ default: m.FilesPanel })));
@@ -57,6 +58,7 @@ export type PanelTab =
   | "usage"
   | "audit"
   | "rules"
+  | "evolve"
   | "memory"
   | "activity"
   | "org";
@@ -74,6 +76,7 @@ const EXTRA_TABS: readonly { id: PanelTab; label: string; icon: IconName }[] = [
   { id: "usage", label: "用量与预算", icon: "chart" },
   { id: "audit", label: "审计日志", icon: "shield" },
   { id: "rules", label: "规则命中", icon: "chart" },
+  { id: "evolve", label: "进化", icon: "bot" },
   { id: "memory", label: "记忆关联", icon: "link" },
   { id: "profile", label: "Bot 档案", icon: "bot" },
   { id: "execution", label: "执行态势", icon: "graph" },
@@ -393,6 +396,7 @@ export function ContextPanel({
         )}
         {tab === "usage" && <UsagePanel refreshKey={usageKey} />}
         {tab === "rules" && <RulesPanel />}
+        {tab === "evolve" && <EvolvePanel />}
         {tab === "memory" && <MemoryLinksPanel />}
         {tab === "audit" && (
           <AuditPanel

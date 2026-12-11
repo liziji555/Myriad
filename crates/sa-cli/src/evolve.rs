@@ -6,7 +6,7 @@ use crate::paths::DataDir;
 use anyhow::{bail, Result};
 use chrono::{Local, TimeZone};
 use clap::Subcommand;
-use sa_engine::{Candidate, NewCandidate, RedTeamReport};
+use sa_engine::{now_ms, Candidate, NewCandidate, RedTeamReport, TidyReport};
 use sa_protocol::VersionDiff;
 use sa_server::{
     CandidateDetail, RejectCandidateRequest, StartTrialRequest, SubmitCandidateRequest,
@@ -79,6 +79,12 @@ pub enum EvolveCommand {
     Rollback {
         #[arg(long, default_value = "")]
         reason: String,
+    },
+    /// 闲时大扫除：合并重复经验、停用低胜率与 30 天未用条目（不动用户手写规矩）
+    Tidy {
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -172,6 +178,7 @@ async fn offline(data_dir: &DataDir, command: EvolveCommand, out: &mut impl Writ
         EvolveCommand::Rollback { reason } => {
             print_rolled_back(out, &engine.rollback_trial(&reason)?)
         }
+        EvolveCommand::Tidy { json } => print_tidy(out, &engine.sleep_tidy(now_ms())?, json),
     }
 }
 
@@ -248,6 +255,12 @@ async fn online(client: &LiveClient, command: EvolveCommand, out: &mut impl Writ
                 .post("/api/evolve/rollback", &RejectCandidateRequest { reason })
                 .await?;
             print_rolled_back(out, &c)
+        }
+        EvolveCommand::Tidy { json } => {
+            let report: TidyReport = client
+                .post("/api/evolve/tidy", &serde_json::json!({}))
+                .await?;
+            print_tidy(out, &report, json)
         }
     }
 }
@@ -371,6 +384,22 @@ fn print_rolled_back(out: &mut impl Write, c: &Candidate) -> Result<()> {
         "已回滚试用候选 {}（{}），恢复至 {}。",
         c.id, c.version_id, restored
     )?;
+    Ok(())
+}
+
+fn print_tidy(out: &mut impl Write, report: &TidyReport, json: bool) -> Result<()> {
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(report)?)?;
+    } else {
+        writeln!(
+            out,
+            "闲时大扫除完成：合并 {} 条重复、停用 {} 条低胜率、归档 {} 条过期（保护 {} 条用户规矩未动）。",
+            report.merged, report.disabled, report.archived, report.untouched_user_rules
+        )?;
+        for line in &report.details {
+            writeln!(out, "  - {line}")?;
+        }
+    }
     Ok(())
 }
 

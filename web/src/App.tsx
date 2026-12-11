@@ -684,6 +684,7 @@ function Shell() {
           tabAction("links", "连接 GitHub 仓库和 Telegram 聊天"),
           tabAction("models", "接自己的模型：模型服务和三个档位"),
           tabAction("plugins", "插件管理：安装、权限确认、启停、换版本和日志"),
+          tabAction("evolve", "打开进化抽屉：试用候选、管理规矩与闲时整理"),
           tabAction("extensions", "看技能和 MCP 服务"),
           tabAction("usage", "看用量和花费"),
           tabAction("audit", "看审计日志：谁批准了什么、做了什么"),
