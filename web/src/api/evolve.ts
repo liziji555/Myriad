@@ -63,10 +63,30 @@ export interface TidyReport {
 
 export type EvolutionMode = "off" | "distill_only" | "semi_auto";
 
+export const EVOLVE_CHANGED = "myriad:evolve-changed";
+
 export interface EvolutionSettings {
   mode: EvolutionMode;
   daily_budget_usd: number;
   updated_at?: number;
+}
+
+export interface GeneExperience {
+  kind: string;
+  body: string;
+  code?: string;
+}
+
+export interface GenePack {
+  schema_version: number;
+  exported_at: number;
+  experiences: GeneExperience[];
+  sha256: string;
+}
+
+export interface GeneImportReport {
+  imported: number;
+  skipped: number;
 }
 
 export class EvolveApiError extends Error {
@@ -117,6 +137,8 @@ export const evolveApi = {
   sleepTidy: () => post<TidyReport>("/api/evolve/tidy"),
   getSettings: () => req<EvolutionSettings>("/api/evolve/settings"),
   saveSettings: (settings: EvolutionSettings) => post<EvolutionSettings>("/api/evolve/settings", settings, "PUT"),
+  exportGenePack: () => req<GenePack>("/api/evolve/export"),
+  importGenePack: (pack: GenePack) => post<GeneImportReport>("/api/evolve/import", pack),
   listExperiences: () => req<Experience[]>("/api/experiences?limit=60"),
   setExperienceState: (id: ExperienceId, state: "active" | "retired") =>
     post<Experience>(`/api/experiences/${encodeURIComponent(id)}/state`, { state }),

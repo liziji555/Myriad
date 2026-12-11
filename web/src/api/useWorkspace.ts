@@ -317,6 +317,9 @@ export function useWorkspace(): WorkspaceView {
           window.dispatchEvent(new CustomEvent(PLUGINS_CHANGED, { detail: event.payload }));
           window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
         }
+        if (event.kind === "evolve.updated") {
+          window.dispatchEvent(new CustomEvent("myriad:evolve-changed", { detail: event.payload }));
+        }
         setChat((state) => applyChatEvent(state, event));
         setBoard((state) => applyTaskEvent(state, event));
         if (buffered) buffered.push(event);

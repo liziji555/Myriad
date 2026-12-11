@@ -211,6 +211,9 @@ impl Engine {
                 Err(_) => report.skipped += 1,
             }
         }
+        if report.imported > 0 {
+            self.emit_evolve_updated("import", None);
+        }
         Ok(report)
     }
 }

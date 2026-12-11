@@ -699,6 +699,7 @@ impl Engine {
             return Err(err);
         }
         let _ = rollback_version;
+        self.emit_evolve_updated("trial_started", Some(&id));
         self.get_candidate(&id)
     }
 
@@ -828,6 +829,7 @@ impl Engine {
             )?;
             Ok(())
         })?;
+        self.emit_evolve_updated("trial_rolled_back", Some(&active.id));
         self.get_candidate(&active.id)
     }
 }

@@ -88,6 +88,9 @@ pub enum EventKind {
     /// 人说了句像规矩的话，建议记住。payload 是 [`crate::ExperienceSuggestion`]。
     #[serde(rename = "experience.suggested")]
     ExperienceSuggested,
+    /// 自进化状态变化（候选提交/试用推进/回滚/转正/整理/设置修改）。payload 为简短变更对象。
+    #[serde(rename = "evolve.updated")]
+    EvolveUpdated,
 }
 
 impl EventKind {
@@ -121,6 +124,7 @@ impl EventKind {
             Self::VersionActivated => "version.activated",
             Self::PluginUpdated => "plugin.updated",
             Self::ExperienceSuggested => "experience.suggested",
+            Self::EvolveUpdated => "evolve.updated",
         }
     }
 
@@ -154,6 +158,7 @@ impl EventKind {
             "version.activated" => Some(Self::VersionActivated),
             "plugin.updated" => Some(Self::PluginUpdated),
             "experience.suggested" => Some(Self::ExperienceSuggested),
+            "evolve.updated" => Some(Self::EvolveUpdated),
             _ => None,
         }
     }
@@ -215,6 +220,7 @@ mod tests {
             EventKind::VersionActivated,
             EventKind::PluginUpdated,
             EventKind::ExperienceSuggested,
+            EventKind::EvolveUpdated,
         ] {
             assert_eq!(EventKind::parse(kind.as_str()), Some(kind));
             assert_eq!(

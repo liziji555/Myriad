@@ -1020,6 +1020,65 @@ pub(crate) fn cite_experiences(
     });
 }
 
+/// 这一轮结束时推进当前「试用中」候选的计数：正常完成且无工具失败、未被打断记为成功，否则记为失败。
+/// 触发自动转正或连续失败 2 次自动回滚时，写入一条用户可见提醒并广播 `evolve.updated`。
+pub(crate) fn advance_trial(
+    shared: &Arc<Shared>,
+    completed: bool,
+    has_failures: bool,
+    steered: bool,
+) {
+    if !shared.learning.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let engine = shared.engine.clone();
+    let succeeded = completed && !has_failures && !steered;
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    runtime.spawn_blocking(move || match engine.record_trial_outcome(succeeded) {
+        Ok(Some(sa_engine::TrialTransition::Continuing(c))) => {
+            engine.emit_evolve_updated("trial_progress", Some(&c.id));
+        }
+        Ok(Some(sa_engine::TrialTransition::Promoted(c))) => {
+            engine.emit_evolve_updated("trial_promoted", Some(&c.id));
+            let _ = engine.notify(
+                &format!("evolve.promoted.{}", c.id),
+                sa_engine::NewNotice {
+                    kind: sa_protocol::NoticeKind::Budget,
+                    level: sa_protocol::NoticeLevel::Info,
+                    text: format!(
+                        "进化候选 {}（{}）已稳定完成 {} 单试用，现已自动转为正式配置。",
+                        c.id, c.version_id, c.trial_target
+                    ),
+                    room_id: None,
+                    task_id: None,
+                },
+            );
+        }
+        Ok(Some(sa_engine::TrialTransition::RolledBack(c))) => {
+            engine.emit_evolve_updated("trial_rolled_back", Some(&c.id));
+            let _ = engine.notify(
+                &format!("evolve.rolled_back.{}", c.id),
+                sa_engine::NewNotice {
+                    kind: sa_protocol::NoticeKind::Budget,
+                    level: sa_protocol::NoticeLevel::Warning,
+                    text: format!(
+                        "试用候选 {}（{}）连续失败 2 次，已自动恢复到上一稳定版本。",
+                        c.id, c.version_id
+                    ),
+                    room_id: None,
+                    task_id: None,
+                },
+            );
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!("推进试用候选状态失败：{error}");
+        }
+    });
+}
+
 /// 人刚说的话像在定规矩，就在后台发一条「记住这条规矩」的建议。只用本地规则，出错只记警告，不耽误回复。
 pub(crate) fn suggest_experience(shared: &Arc<Shared>, message: Message) {
     let engine = shared.engine.clone();
@@ -1028,6 +1087,11 @@ pub(crate) fn suggest_experience(shared: &Arc<Shared>, message: Message) {
         return;
     };
     runtime.spawn_blocking(move || {
+        if let Ok(settings) = engine.evolve_settings() {
+            if settings.mode == sa_engine::EvolutionMode::Off {
+                return;
+            }
+        }
         let project = match engine.get_room(&message.room_id) {
             Ok(room) => project_scope(&root, room.share.as_deref()),
             Err(error) => {

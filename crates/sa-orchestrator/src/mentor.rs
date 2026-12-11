@@ -65,6 +65,16 @@ impl Orchestrator {
             return Ok(report);
         }
         let engine = shared.engine.clone();
+        let settings = db(move || engine.evolve_settings()).await?;
+        if settings.mode == sa_engine::EvolutionMode::Off {
+            report.skipped = Some("进化档位已设为「关」，跳过拜师蒸馏".into());
+            return Ok(report);
+        }
+        if settings.daily_budget_usd <= 0.0 {
+            report.skipped = Some("每日进化预算上限为 $0.00，跳过拜师蒸馏".into());
+            return Ok(report);
+        }
+        let engine = shared.engine.clone();
         let pairs = db(move || engine.mentor_pairs(sa_engine::now_ms())).await?;
         report.pairs = pairs.len();
         if pairs.is_empty() {

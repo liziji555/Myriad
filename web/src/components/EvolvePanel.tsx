@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  EVOLVE_CHANGED,
   evolveApi,
   formatDiffValue,
   isFeatureDisabled,
@@ -7,6 +8,8 @@ import {
   type EvolutionMode,
   type EvolutionSettings,
   type EvolveCandidate,
+  type GeneImportReport,
+  type GenePack,
   type RedTeamReport,
   type TidyReport,
 } from "../api/evolve";
@@ -39,6 +42,8 @@ export function EvolvePanel() {
   const [details, setDetails] = useState<Record<string, CandidateDetail>>({});
   const [redteams, setRedteams] = useState<Record<string, RedTeamReport>>({});
   const [tidyResult, setTidyResult] = useState<TidyReport | null>(null);
+  const [geneMessage, setGeneMessage] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     setBusy("load");
@@ -67,6 +72,9 @@ export function EvolvePanel() {
 
   useEffect(() => {
     void load();
+    const onChanged = () => void load();
+    window.addEventListener(EVOLVE_CHANGED, onChanged);
+    return () => window.removeEventListener(EVOLVE_CHANGED, onChanged);
   }, [load]);
 
   const toggleDiff = async (id: string) => {
@@ -119,6 +127,42 @@ export function EvolvePanel() {
     setBusy(null);
   };
 
+  const handleExportGene = async () => {
+    setBusy("export");
+    setGeneMessage(null);
+    try {
+      const pack = await evolveApi.exportGenePack();
+      const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `myriad-gene-pack-${pack.sha256.slice(0, 8)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setGeneMessage(`已导出脱敏基因包（${pack.experiences.length} 条经验，SHA-256: ${pack.sha256.slice(0, 12)}）`);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+    setBusy(null);
+  };
+
+  const handleImportGene = async (file: File) => {
+    setBusy("import");
+    setGeneMessage(null);
+    try {
+      const text = await file.text();
+      const pack = JSON.parse(text) as GenePack;
+      const report: GeneImportReport = await evolveApi.importGenePack(pack);
+      setGeneMessage(`已导入基因包：新增 ${report.imported} 条候选经验，跳过 ${report.skipped} 条（未改写现行配置）`);
+      setError(null);
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+    setBusy(null);
+  };
+
   if (unavailable) {
     return (
       <div className="sa-members">
@@ -134,6 +178,7 @@ export function EvolvePanel() {
   const pendingCandidates = (candidates ?? []).filter((c) => c.state === "候选");
   const activeExperiences = (experiences ?? []).filter((e) => e.state === "active");
   const retiredExperiences = (experiences ?? []).filter((e) => e.state === "retired").slice(0, 8);
+  const totalAvoided = (experiences ?? []).reduce((sum, e) => sum + (e.cites ?? 0) + (e.wins ?? 0), 0);
 
   return (
     <div className="sa-members">
@@ -148,7 +193,7 @@ export function EvolvePanel() {
         <div className="sa-audit-head">
           <span className="sa-audit-who">进化简报</span>
           <span className="sa-row-meta">
-            生效经验 {activeExperiences.length} · 待拍板 {pendingCandidates.length}
+            已避坑 {totalAvoided} 次 · 生效规矩 {activeExperiences.length} · 待拍板 {pendingCandidates.length}
           </span>
         </div>
         <p className="sa-audit-summary">
@@ -389,6 +434,40 @@ export function EvolvePanel() {
             </button>
             {savedNotice && <span className="sa-row-meta">已保存</span>}
           </form>
+          <div className="sa-audit-buttons" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="sa-button sa-button-quiet"
+              disabled={busy !== null}
+              onClick={() => void handleExportGene()}
+            >
+              {busy === "export" ? "导出中…" : "导出基因包"}
+            </button>
+            <button
+              type="button"
+              className="sa-button sa-button-quiet"
+              disabled={busy !== null}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {busy === "import" ? "导入中…" : "导入基因包"}
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              style={{ display: "none" }}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void handleImportGene(file);
+              }}
+            />
+          </div>
+          {geneMessage && (
+            <p className="sa-row-meta" style={{ marginTop: 6 }}>
+              {geneMessage}
+            </p>
+          )}
         </section>
       )}
     </div>

@@ -7,9 +7,10 @@
 //! 4. **绝对保护用户手写规矩**：`origin == User` 的规矩永远不会被自动合并、停用或归档。
 
 use crate::{now_ms, Audit, Engine, EngineError, Result};
-use sa_protocol::{Experience, ExperienceOrigin, ExperienceState};
+use sa_protocol::{EventKind, Experience, ExperienceOrigin, ExperienceState};
 use sa_store::experiences as store;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 /// 进化运行档位：关 / 仅提炼（默认）/ 半自动。
@@ -240,7 +241,21 @@ impl Engine {
             report.merged, report.disabled, report.archived, report.untouched_user_rules
         );
         self.audit(Audit::system("evolve.tidy", summary).detail(report.details.join("\n")));
+        self.emit_evolve_updated("tidy", None);
         Ok(report)
+    }
+
+    /// 广播 `evolve.updated` 事件，通知前端「进化」抽屉无感刷新。
+    pub fn emit_evolve_updated(&self, action: &str, candidate_id: Option<&str>) {
+        let payload = json!({
+            "action": action,
+            "candidate_id": candidate_id,
+        });
+        if let Ok(seq) = self.store.write(|tx| {
+            sa_store::events::append(tx, None, EventKind::EvolveUpdated, &payload, now_ms())
+        }) {
+            self.publish(seq);
+        }
     }
 
     /// 读取当前进化档位与每日预算上限。
@@ -305,6 +320,7 @@ impl Engine {
                 settings.daily_budget_usd
             ),
         ));
+        self.emit_evolve_updated("settings", None);
         Ok(settings)
     }
 }

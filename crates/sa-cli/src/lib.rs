@@ -133,7 +133,7 @@ enum Command {
         #[command(subcommand)]
         command: cassette::CassetteCommand,
     },
-    /// 回放任务：验收通过的代码任务存成的考卷（不能和 sa serve 同时运行）
+    /// 回放任务：list/save/runs/compare 支持在 sa serve 运行中直接调用；run 与 holdout 需独占数据目录
     #[cfg(feature = "evolution")]
     Replay {
         #[command(subcommand)]
@@ -144,7 +144,7 @@ enum Command {
         #[command(subcommand)]
         command: version::VersionCommand,
     },
-    /// 进化候选：列出、查看、手动提交（只改一处）、淘汰（不能和 sa serve 同时运行）
+    /// 进化候选与基因包：支持在 sa serve 运行中在线协同调用，服务未开时离线直接操作
     #[cfg(feature = "evolution")]
     Evolve {
         #[command(subcommand)]

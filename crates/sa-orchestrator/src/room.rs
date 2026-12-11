@@ -1432,11 +1432,18 @@ async fn turn(
         ),
         Ok(TurnEnd::Failed(reason)) | Err(reason) => (MessageState::Failed, Some(reason)),
     };
+    let turn_failures = observer.failures();
     crate::cite_experiences(
         shared,
         recalled,
-        &observer.failures(),
+        &turn_failures,
         state == MessageState::Complete,
+    );
+    crate::advance_trial(
+        shared,
+        state == MessageState::Complete,
+        !turn_failures.is_empty(),
+        inbox.rest.steered > 0,
     );
     if let (Some(trace), Some(path)) = (trace, trace_path) {
         save_turn_trace(trace, path, state, error.as_deref(), inbox.rest.steered);

@@ -318,7 +318,7 @@ impl Engine {
                 && !(team::MIN_ROOM_MEMBERS..=team::MAX_ROOM_MEMBERS).contains(&members.len())
             {
                 return Ok(Err(EngineError::Invalid(format!(
-                    "群聊成员数必须在 {} 到 {} 个之间",
+                    "房间成员数须为 1 个（单聊）或 {} 到 {} 个（群聊）",
                     team::MIN_ROOM_MEMBERS,
                     team::MAX_ROOM_MEMBERS
                 ))));
