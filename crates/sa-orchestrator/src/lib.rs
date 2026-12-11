@@ -913,11 +913,10 @@ pub(crate) async fn experience_reminders(
         if engine.list_links()?.iter().any(|link| link.room_id == room) {
             return Ok((String::new(), vec![]));
         }
-        let mut query = said;
-        if let Some(root) = root {
-            query.push('\n');
-            query.push_str(&workspace_terms(&root));
-        }
+        // 工作目录特征放在前面，话很长、检索词取满时也不会被挤掉。
+        let mut query = root.map(|root| workspace_terms(&root)).unwrap_or_default();
+        query.push('\n');
+        query.push_str(&said);
         engine.experience_reminders(&query, Some(&project))
     })
     .await
