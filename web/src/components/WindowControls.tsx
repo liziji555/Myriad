@@ -43,13 +43,21 @@ export function WindowControls() {
     const onDouble = (event: MouseEvent) => {
       if (onBar(event)) chrome("maximize");
     };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "F11" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        chrome("fullscreen");
+      }
+    };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("mousemove", onMove);
     document.addEventListener("dblclick", onDouble);
+    window.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("dblclick", onDouble);
+      window.removeEventListener("keydown", onKey);
     };
   }, [invoke]);
 

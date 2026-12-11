@@ -264,6 +264,7 @@ fn main() {
         .expect("桌面外壳启动失败");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
+            save_window_state(handle);
             handle.state::<Shell>().stop_server();
         }
     });
@@ -342,9 +343,50 @@ fn start_local(handle: &AppHandle, shell: &Shell, workdir: PathBuf) -> tauri::Re
             *shell.local_url.lock().unwrap() = Some(url.clone());
             open_main(handle, shell, url)
         }
-        Ok(Err(reason)) => open_failed(handle, shell, &reason),
+        Ok(Err(reason)) => {
+            // 本机若已有 sa serve 在跑（常见于终端先开了服务、又点了桌面图标），直接附着到现成服务，不弹报错页。
+            if let Some(url) = running_local_url(&shell.data_dir) {
+                *shell.server.lock().unwrap() = None;
+                *shell.serving.lock().unwrap() = Some(workdir);
+                *shell.local_url.lock().unwrap() = Some(url.clone());
+                tracing::info!("检测到本机已有运行中的 sa serve，桌面窗口直接附着连接");
+                return open_main(handle, shell, url);
+            }
+            open_failed(handle, shell, &reason)
+        }
         Err(_) => open_failed(handle, shell, "服务还没开始就退出了"),
     }
+}
+
+/// 探测数据目录里是否已经有一个活着的本机 `sa serve`；有的话返回带登录令牌的首页地址。
+fn running_local_url(data_dir: &DataDir) -> Option<Url> {
+    let addr = std::fs::read_to_string(data_dir.server_addr()).ok()?;
+    let addr = addr.trim();
+    let token = std::fs::read_to_string(data_dir.token()).ok()?;
+    let token = token.trim();
+    if addr.is_empty() || token.is_empty() {
+        return None;
+    }
+    let sock: std::net::SocketAddr = addr.parse().ok()?;
+    if !sock.ip().is_loopback() {
+        return None;
+    }
+    let mut stream = std::net::TcpStream::connect_timeout(&sock, Duration::from_secs(1)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    use std::io::{Read, Write};
+    write!(
+        stream,
+        "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut buf = [0u8; 64];
+    let n = stream.read(&mut buf).ok()?;
+    let head = std::str::from_utf8(&buf[..n]).ok()?;
+    if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
+        return None;
+    }
+    format!("http://{addr}/auth?token={token}").parse().ok()
 }
 
 /// 连 `target`：连的时候主窗口照常用，连上了才换到隧道这头的页面并记下它。
@@ -463,12 +505,21 @@ fn pick_folder(handle: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tau
         .set_title("选择 Bot 能读写的工作目录")
 }
 
+/// 记住的主窗口尺寸与最大化状态。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowBounds {
+    width: f64,
+    height: f64,
+    maximized: bool,
+}
+
 /// `desktop.json` 里记着的东西。老版本只记了 `workdir`，那就是用本机。
 #[derive(Default, Debug, PartialEq)]
 struct Remembered {
     workdir: Option<PathBuf>,
     server: Option<SshTarget>,
     use_server: bool,
+    window: Option<WindowBounds>,
 }
 
 fn read_remembered(path: &Path) -> Remembered {
@@ -486,6 +537,22 @@ fn read_remembered(path: &Path) -> Remembered {
         .get("sshKey")
         .and_then(serde_json::Value::as_str)
         .map(PathBuf::from);
+    let window = value.get("window").and_then(|w| {
+        let width = w.get("width")?.as_f64()?;
+        let height = w.get("height")?.as_f64()?;
+        if !width.is_finite() || !height.is_finite() || width < 320.0 || height < 320.0 {
+            return None;
+        }
+        let maximized = w
+            .get("maximized")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        Some(WindowBounds {
+            width,
+            height,
+            maximized,
+        })
+    });
     Remembered {
         workdir: value
             .get("workdir")
@@ -497,6 +564,7 @@ fn read_remembered(path: &Path) -> Remembered {
             .and_then(|host| SshTarget::parse(host, port).ok())
             .map(|target| target.with_identity(key)),
         use_server: value.get("mode").and_then(serde_json::Value::as_str) == Some("server"),
+        window,
     }
 }
 
@@ -518,6 +586,13 @@ fn remember(shell: &Shell, change: impl FnOnce(&mut Remembered)) {
         if let Some(key) = &target.identity {
             value["sshKey"] = key.to_string_lossy().into();
         }
+    }
+    if let Some(win) = remembered.window {
+        value["window"] = serde_json::json!({
+            "width": win.width.round(),
+            "height": win.height.round(),
+            "maximized": win.maximized,
+        });
     }
     // 第一次启动时数据目录可能还没有：照 sa 的规矩建成只有自己能进的。
     let saved = shell
@@ -888,6 +963,7 @@ fn window_chrome(window: WebviewWindow, action: &str) -> Result<(), String> {
         "minimize" => window.minimize(),
         "maximize" if window.is_maximized().unwrap_or(false) => window.unmaximize(),
         "maximize" => window.maximize(),
+        "fullscreen" => window.set_fullscreen(!window.is_fullscreen().unwrap_or(false)),
         "close" => window.close(),
         _ => return Err(format!("不认识的窗口操作：{action}")),
     }
@@ -908,16 +984,50 @@ fn retry(window: WebviewWindow) -> Result<(), String> {
 const MAIN_SIZE: (f64, f64) = (1280.0, 820.0);
 const MAIN_CHROME: (f64, f64) = (32.0, 48.0);
 
-/// 主窗口打开时的大小：屏幕放得下就用 [`MAIN_SIZE`]，放不下就缩到屏幕里。
-fn main_size(handle: &AppHandle) -> (f64, f64) {
+/// 主窗口打开时的大小：优先恢复上次记住的尺寸，再按当前屏幕工作区裁剪确保不越界。
+fn main_size(handle: &AppHandle, saved: Option<WindowBounds>) -> (f64, f64) {
+    let want = saved.map(|w| (w.width, w.height)).unwrap_or(MAIN_SIZE);
     let Ok(Some(monitor)) = handle.primary_monitor() else {
-        return MAIN_SIZE;
+        return want;
     };
     let area = monitor
         .work_area()
         .size
         .to_logical::<f64>(monitor.scale_factor());
-    fit(MAIN_SIZE, (area.width, area.height))
+    fit(want, (area.width, area.height))
+}
+
+/// 关闭窗口或退出时把主窗口的逻辑宽高与最大化状态记进 `desktop.json`。
+fn save_window_state(handle: &AppHandle) {
+    let Some(window) = handle.get_webview_window(MAIN) else {
+        return;
+    };
+    let maximized = window.is_maximized().unwrap_or(false);
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let Ok(size) = window.inner_size() else {
+        return;
+    };
+    let logical = size.to_logical::<f64>(scale);
+    if logical.width < 320.0 || logical.height < 320.0 {
+        return;
+    }
+    let shell = handle.state::<Shell>();
+    remember(&shell, |remembered| {
+        // 最大化时保留之前非最大化的宽高，只更新 maximized 标志，还原窗口时不会卡在满屏尺寸。
+        let (width, height) = if maximized {
+            remembered
+                .window
+                .map(|w| (w.width, w.height))
+                .unwrap_or((logical.width, logical.height))
+        } else {
+            (logical.width, logical.height)
+        };
+        remembered.window = Some(WindowBounds {
+            width,
+            height,
+            maximized,
+        });
+    });
 }
 
 fn fit(want: (f64, f64), area: (f64, f64)) -> (f64, f64) {
@@ -932,16 +1042,23 @@ fn fit(want: (f64, f64), area: (f64, f64)) -> (f64, f64) {
 fn open_main(handle: &AppHandle, shell: &Shell, url: Url) -> tauri::Result<()> {
     *shell.homes.lock().unwrap() = vec![origin(&url)];
     let (links, popups, downloads) = (handle.clone(), handle.clone(), handle.clone());
-    let (width, height) = main_size(handle);
-    WebviewWindowBuilder::new(handle, MAIN, WebviewUrl::External(url))
+    let saved = read_remembered(&shell.remembered()).window;
+    let (width, height) = main_size(handle, saved);
+    let mut builder = WebviewWindowBuilder::new(handle, MAIN, WebviewUrl::External(url))
         .title("Myriad")
         .inner_size(width, height)
         .min_inner_size(width.min(720.0), height.min(480.0))
         .center()
+        // 启动底色与默认深色主题对齐（#0f1115），消除 WebView 加载瞬间的刺眼白屏闪烁。
+        .background_color(tauri::window::Color(15, 17, 21, 255))
         // 标题栏由页面自己画，和界面是一块玻璃。
         .decorations(false)
         // 页面靠它知道自己在桌面版里，再用 desktop_state 问现在连的是哪个。
-        .initialization_script("window.__SA_DESKTOP__ = true;")
+        .initialization_script("window.__SA_DESKTOP__ = true;");
+    if saved.is_some_and(|w| w.maximized) {
+        builder = builder.maximized(true);
+    }
+    let window = builder
         // 窗口里只看 Myriad 自己的页面；别的网址（PR 链接之类）交给系统的浏览器。
         .on_navigation(move |to| {
             let home = links
@@ -995,8 +1112,14 @@ fn open_main(handle: &AppHandle, shell: &Shell, url: Url) -> tauri::Result<()> {
             }
             true
         })
-        .build()
-        .map(drop)
+        .build()?;
+    let close_handle = handle.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { .. } = event {
+            save_window_state(&close_handle);
+        }
+    });
+    Ok(())
 }
 
 /// `folder` 里一个还没被占用的文件名：`名字.json`、`名字 (1).json`……
@@ -1133,7 +1256,7 @@ mod tests {
         );
         std::fs::write(
             &file,
-            r#"{ "mode": "server", "workdir": "/tmp/项目", "server": "me@vps", "sshPort": 2222, "sshKey": "/home/me/.ssh/vps" }"#,
+            r#"{ "mode": "server", "workdir": "/tmp/项目", "server": "me@vps", "sshPort": 2222, "sshKey": "/home/me/.ssh/vps", "window": { "width": 1440, "height": 900, "maximized": true } }"#,
         )
         .unwrap();
         assert_eq!(
@@ -1146,6 +1269,11 @@ mod tests {
                         .with_identity(Some(PathBuf::from("/home/me/.ssh/vps"))),
                 ),
                 use_server: true,
+                window: Some(WindowBounds {
+                    width: 1440.0,
+                    height: 900.0,
+                    maximized: true,
+                }),
             }
         );
         // 记着的服务器地址不对：当没记过。

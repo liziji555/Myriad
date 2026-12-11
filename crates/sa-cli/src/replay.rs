@@ -150,7 +150,19 @@ pub(crate) fn dispatch(data_dir: &DataDir, command: ReplayCommand) -> Result<Exi
         }
     } else {
         data_dir.create()?;
-        if crate::app::try_acquire_data_dir_lock(&data_dir.lock())?.is_none() {
+        // 多线程测试或刚关闭服务时，Linux flock 可能短暂被子进程继承，无 server.addr 时短暂重试几轮。
+        let mut locked = false;
+        for attempt in 0..6 {
+            if crate::app::try_acquire_data_dir_lock(&data_dir.lock())?.is_some() {
+                locked = true;
+                break;
+            }
+            if data_dir.server_addr().exists() || attempt == 5 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !locked {
             anyhow::bail!(
                 "sa serve 或桌面端正开着这个数据目录。sa replay run 和 sa replay holdout 要独占它，先关掉服务再运行。"
             );

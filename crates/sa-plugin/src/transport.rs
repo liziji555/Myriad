@@ -240,48 +240,67 @@ impl PluginProcess {
         let data_dir_abs = resolve_absolute_path(data_dir)?;
 
         let program = resolve_program(&plugin_dir_abs, &command[0]);
-        let mut cmd = Command::new(&program);
-        cmd.args(&command[1..])
-            .current_dir(&plugin_dir_abs)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env_clear();
+        let build_cmd = || {
+            let mut cmd = Command::new(&program);
+            cmd.args(&command[1..])
+                .current_dir(&plugin_dir_abs)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env_clear();
 
-        // 仅继承最小运行环境 + 经宿主显式授权且清单 permissions.secrets 声明的环境变量，杜绝清单自我授权泄露宿主密钥。
-        for key in [
-            "PATH",
-            "HOME",
-            "USER",
-            "TMPDIR",
-            "TEMP",
-            "TMP",
-            "SystemRoot",
-            "SYSTEMROOT",
-            "COMSPEC",
-            "PATHEXT",
-            "LANG",
-            "LC_ALL",
-            "RUST_BACKTRACE",
-        ] {
-            if let Ok(val) = std::env::var(key) {
-                cmd.env(key, val);
-            }
-        }
-        for secret_var in &manifest.permissions.secrets {
-            if cfg.approved_secrets.contains(secret_var) {
-                if let Ok(val) = std::env::var(secret_var) {
-                    cmd.env(secret_var, val);
+            // 仅继承最小运行环境 + 经宿主显式授权且清单 permissions.secrets 声明的环境变量，杜绝清单自我授权泄露宿主密钥。
+            for key in [
+                "PATH",
+                "HOME",
+                "USER",
+                "TMPDIR",
+                "TEMP",
+                "TMP",
+                "SystemRoot",
+                "SYSTEMROOT",
+                "COMSPEC",
+                "PATHEXT",
+                "LANG",
+                "LC_ALL",
+                "RUST_BACKTRACE",
+            ] {
+                if let Ok(val) = std::env::var(key) {
+                    cmd.env(key, val);
                 }
             }
-        }
-        for (k, v) in &cfg.extra_env {
-            cmd.env(k, v);
-        }
+            for secret_var in &manifest.permissions.secrets {
+                if cfg.approved_secrets.contains(secret_var) {
+                    if let Ok(val) = std::env::var(secret_var) {
+                        cmd.env(secret_var, val);
+                    }
+                }
+            }
+            for (k, v) in &cfg.extra_env {
+                cmd.env(k, v);
+            }
+            cmd
+        };
 
-        let mut tree_raw = Tree::spawn(cmd).map_err(|e| {
-            PluginError::Process(format!("启动插件进程「{}」失败：{e}", program.display()))
-        })?;
+        // Linux 多线程写完可执行文件立刻 fork/exec 时偶发 ETXTBSY (errno 26)，短暂退避重试即可避免误报。
+        let mut tree_raw = {
+            let mut attempt = 0u32;
+            loop {
+                match Tree::spawn(build_cmd()) {
+                    Ok(tree) => break tree,
+                    Err(e) if e.raw_os_error() == Some(26) && attempt < 5 => {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(20 * u64::from(attempt))).await;
+                    }
+                    Err(e) => {
+                        return Err(PluginError::Process(format!(
+                            "启动插件进程「{}」失败：{e}",
+                            program.display()
+                        )));
+                    }
+                }
+            }
+        };
         let root_pid = tree_raw.id();
         let stdin = tree_raw
             .stdin()
