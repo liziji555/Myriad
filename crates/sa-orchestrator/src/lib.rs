@@ -417,6 +417,7 @@ impl Orchestrator {
         })
         .await?;
         self.arrived(&message);
+        suggest_experience(&self.shared, message.clone());
         Ok(message)
     }
 
@@ -861,4 +862,58 @@ impl ModelRouter for SingleModel {
     fn resolve(&self, _tier: ModelTier) -> Result<ResolvedModel, String> {
         Ok(self.0.clone())
     }
+}
+
+/// 房间在哪个项目里干活：用共享目录时是 `share:<名字>`，否则是 `dir:<服务的工作目录>`。
+pub(crate) fn project_scope(root: &str, share: Option<&str>) -> String {
+    match share {
+        Some(name) => format!("share:{name}"),
+        None => format!("dir:{root}"),
+    }
+}
+
+/// 你定下的、在这个房间的项目里算数的规矩；读不出来只记警告，不耽误回复。
+/// 外链房间（Telegram / GitHub）和持久记忆一样不带，免得外面的人问出你的规矩。
+pub(crate) async fn user_rules(
+    shared: &Arc<Shared>,
+    room_id: &RoomId,
+    share: Option<&str>,
+) -> String {
+    let project = project_scope(&shared.settings.fence.root_display(), share);
+    let (engine, room) = (shared.engine.clone(), room_id.clone());
+    match room::db(move || {
+        if engine.list_links()?.iter().any(|link| link.room_id == room) {
+            return Ok(String::new());
+        }
+        engine.user_rules_block(Some(&project))
+    })
+    .await
+    {
+        Ok(block) => block,
+        Err(error) => {
+            tracing::warn!("读不出你定的规矩：{error}");
+            String::new()
+        }
+    }
+}
+
+/// 人刚说的话像在定规矩，就在后台发一条「记住这条规矩」的建议。只用本地规则，出错只记警告，不耽误回复。
+pub(crate) fn suggest_experience(shared: &Arc<Shared>, message: Message) {
+    let engine = shared.engine.clone();
+    let root = shared.settings.fence.root_display();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    runtime.spawn_blocking(move || {
+        let project = match engine.get_room(&message.room_id) {
+            Ok(room) => project_scope(&root, room.share.as_deref()),
+            Err(error) => {
+                tracing::warn!(room = %message.room_id, "没给出规矩建议：{error}");
+                return;
+            }
+        };
+        if let Err(error) = engine.suggest_experience(&message, Some(&project)) {
+            tracing::warn!(room = %message.room_id, "没给出规矩建议：{error}");
+        }
+    });
 }

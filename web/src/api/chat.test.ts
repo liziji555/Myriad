@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addSuggestion,
   applyDelta,
   emptyChat,
   mergePage,
@@ -169,3 +170,15 @@ describe("setQueue", () => {
   });
 });
 
+describe("addSuggestion", () => {
+  const suggestion = { room_id: ROOM, message_id: "msg_1", body: "以后都用 pnpm", scope: "dir:/w" };
+
+  it("挂在说那句话的消息下面", () => {
+    const state = addSuggestion(watchRoom(emptyChat, ROOM), suggestion);
+    expect(state.rooms[ROOM].suggestions).toEqual({ msg_1: suggestion });
+  });
+
+  it("没打开的房间不记", () => {
+    expect(addSuggestion(emptyChat, suggestion)).toBe(emptyChat);
+  });
+});

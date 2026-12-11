@@ -78,9 +78,12 @@ async fn run(shared: &Arc<Shared>, task: &Task, feedback: Option<String>) {
     if let Some(feedback) = feedback {
         let requests = user_rules(&feedback)
             .into_iter()
-            .map(|rule| user_rule(task, rule, format!("feedback:{}", task.id)))
+            .map(|rule| {
+                let request = user_rule(task, rule, format!("feedback:{}", task.id));
+                (request, feedback.clone())
+            })
             .collect();
-        kept += save_all(shared, requests).await;
+        kept += save_rules(shared, requests).await;
     }
     let distilled = distill(shared, task).await;
     if kept + distilled == 0 {
@@ -122,10 +125,41 @@ async fn keep_user_rules(shared: &Arc<Shared>, task: &Task) -> usize {
             continue;
         }
         for rule in user_rules(&message.content) {
-            requests.push(user_rule(task, rule, format!("message:{}", message.id)));
+            let request = user_rule(task, rule, format!("message:{}", message.id));
+            requests.push((request, message.content.clone()));
         }
     }
-    save_all(shared, requests).await
+    save_rules(shared, requests).await
+}
+
+/// 你定的规矩按任务所在的项目存：整段话里没说「所有项目」「全局」的，只在这个项目里算数。
+/// 每条带上它出自的整段话，和对话里「记住」的建议按同一段话定范围。
+/// 任务总是在服务自己的工作目录里开独立目录干活（不用共享目录），所以项目就是这个工作目录。
+async fn save_rules(shared: &Arc<Shared>, requests: Vec<(SaveExperienceRequest, String)>) -> usize {
+    if requests.is_empty() {
+        return 0;
+    }
+    let engine = shared.engine.clone();
+    let project = crate::project_scope(&shared.settings.fence.root_display(), None);
+    db(move || {
+        let mut saved = 0;
+        for (request, said) in requests {
+            let scope = match sa_engine::rule_scope(&said, Some(&project)) {
+                Ok(scope) => scope,
+                Err(error) => {
+                    tracing::warn!("规矩没存上：{error}");
+                    continue;
+                }
+            };
+            match engine.save_scoped_experience(request, scope) {
+                Ok(_) => saved += 1,
+                Err(error) => tracing::warn!("规矩没存上：{error}"),
+            }
+        }
+        Ok(saved)
+    })
+    .await
+    .unwrap_or(0)
 }
 
 fn user_rule(task: &Task, rule: String, evidence: String) -> SaveExperienceRequest {

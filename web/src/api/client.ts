@@ -1,4 +1,7 @@
 import type {
+  Experience,
+  ExperienceId,
+  QuickSaveExperienceRequest,
   Handoff,
   HandoffId,
   EditQueuedRequest,
@@ -167,6 +170,12 @@ export const api = {
     postJson<RoomQueue>(`/api/queue/${encodeURIComponent(id)}`, body, "PATCH"),
   cancelQueued: (id: QueuedId) =>
     request<RoomQueue>(`/api/queue/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  /** 对话里的规矩建议点了「记住」：马上生效。 */
+  quickSaveExperience: (body: QuickSaveExperienceRequest) =>
+    postJson<Experience>("/api/experiences/quick-save", body),
+  /** 撤销记住的规矩。 */
+  deleteExperience: (id: ExperienceId) =>
+    request<void>(`/api/experiences/${encodeURIComponent(id)}`, { method: "DELETE" }),
   stopReply: (roomId: RoomId) =>
     postJson<StopResponse>(`/api/rooms/${encodeURIComponent(roomId)}/stop`, {}),
   /** 只停房间里的一个 Bot：它正在说的这一轮和排着的队，别的 Bot 照常。 */

@@ -8,7 +8,7 @@ use sa_protocol::{
     KnowledgeId, KnowledgePage, TaskId,
 };
 
-const COLUMNS: &str = "id, kind, origin, state, body, code, detail_hash, source_task, evidence_json, uses, wins, created_at, updated_at";
+const COLUMNS: &str = "id, kind, origin, state, body, code, detail_hash, source_task, evidence_json, uses, wins, created_at, updated_at, scope";
 const SCORE: &str = "((wins + 1.0) / (uses + 2.0))";
 const PAGE_COLUMNS: &str = "id, title, body, evidence_json, source_task, created_at, updated_at";
 /// 三字切分的全文索引搜不了两个字以下的词，这种词改用 LIKE。
@@ -16,8 +16,8 @@ const MIN_FTS_CHARS: usize = 3;
 
 pub fn insert(conn: &Connection, e: &Experience, body_key: &str) -> Result<()> {
     conn.execute(
-        "INSERT INTO experiences (id, kind, origin, state, body, body_key, code, detail_hash, source_task, evidence_json, uses, wins, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        "INSERT INTO experiences (id, kind, origin, state, body, body_key, code, detail_hash, source_task, evidence_json, uses, wins, created_at, updated_at, scope)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             e.id.as_str(),
             e.kind.as_str(),
@@ -33,9 +33,15 @@ pub fn insert(conn: &Connection, e: &Experience, body_key: &str) -> Result<()> {
             e.wins,
             e.created_at,
             e.updated_at,
+            e.scope,
         ],
     )?;
     Ok(())
+}
+
+/// 删掉一条经验，全文索引跟着删。返回是不是真有这条。
+pub fn delete(conn: &Connection, id: &ExperienceId) -> Result<bool> {
+    Ok(conn.execute("DELETE FROM experiences WHERE id = ?1", [id.as_str()])? > 0)
 }
 
 pub fn get(conn: &Connection, id: &ExperienceId) -> Result<Option<Experience>> {
@@ -85,6 +91,20 @@ pub fn list_scope(
         read,
     )?;
     rows.map(|row| row?).collect()
+}
+
+/// 你亲口定下、现在生效的规矩：全局的和这个项目的，取最新的 `limit` 条，先定的在前。
+pub fn user_rules(conn: &Connection, scope: Option<&str>, limit: u32) -> Result<Vec<Experience>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM experiences
+         WHERE kind = 'strategy' AND origin = 'user' AND state = 'active' AND code IS NULL
+           AND (scope IS NULL OR scope = ?1)
+         ORDER BY created_at DESC, id DESC LIMIT ?2"
+    ))?;
+    let rows = stmt.query_map(params![scope, limit], read)?;
+    let mut rules = rows.map(|row| row?).collect::<Result<Vec<_>>>()?;
+    rules.reverse();
+    Ok(rules)
 }
 
 /// 按状态列出，成绩好的、新的在前。
@@ -340,6 +360,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Experience>> {
         score: (f64::from(wins) + 1.0) / (f64::from(uses) + 2.0),
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
+        scope: row.get(13)?,
     }))
 }
 

@@ -1,5 +1,7 @@
 import type {
+  ExperienceSuggestion,
   Message,
+  MessageId,
   MessageDelta,
   MessagePage,
   MessageRef,
@@ -20,6 +22,8 @@ export interface RoomChat {
   readonly activity?: RoomActivity;
   /** 待发队列：Bot 忙的时候说的话，排在前面的先发。没拉到之前是空的。 */
   readonly queue: readonly QueuedInput[];
+  /** 人说的话像在定规矩时，按那句话的编号记下的「记住这条规矩」建议。 */
+  readonly suggestions?: Readonly<Record<MessageId, ExperienceSuggestion>>;
 }
 
 export interface ChatState {
@@ -81,6 +85,14 @@ export function setQueue(state: ChatState, queue: RoomQueue): ChatState {
   const room = state.rooms[queue.room_id];
   if (!room) return state;
   return { ...state, rooms: { ...state.rooms, [queue.room_id]: { ...room, queue: queue.items } } };
+}
+
+/** 收到一条「记住这条规矩」的建议，挂在说那句话的消息下面。 */
+export function addSuggestion(state: ChatState, suggestion: ExperienceSuggestion): ChatState {
+  const room = state.rooms[suggestion.room_id];
+  if (!room) return state;
+  const suggestions = { ...room.suggestions, [suggestion.message_id]: suggestion };
+  return { ...state, rooms: { ...state.rooms, [suggestion.room_id]: { ...room, suggestions } } };
 }
 
 /** 拉到的一页消息并进来。`older` 表示这是往前翻的一页，否则是最新的一页。 */

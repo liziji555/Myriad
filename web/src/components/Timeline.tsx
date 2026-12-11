@@ -8,6 +8,8 @@ import type { RoomChat } from "../api/chat";
 import { safeUrl, sourceName, splitEvent } from "../api/links";
 import { shownTriggers, triggerTitle } from "../api/routines";
 import { hueOf } from "../api/avatar";
+import { api } from "../api/client";
+import { offered, ruleBar, type RuleAction } from "../api/ruleSuggestions";
 import { repliesOf, type Reply } from "../api/replies";
 import { steersOf, type Steer } from "../api/steer";
 import { isLatestDelivery, type TaskBoard } from "../api/tasks";
@@ -17,6 +19,7 @@ import type {
   ApprovalId,
   Bot,
   CheckpointInfo,
+  ExperienceSuggestion,
   Message,
   RewindReport,
   Task,
@@ -286,6 +289,7 @@ export function Timeline({
               chain={chain.get(message.id)}
               steer={steers.get(message.id)}
               reply={replies.get(message.id)}
+              suggestion={chat?.suggestions?.[message.id]}
               work={
                 message.kind === "run"
                   ? {
@@ -626,6 +630,63 @@ function TaskMessage({
   );
 }
 
+/** 「💡 记住这条规矩」那一行：点了「记住」才存，存了马上生效，也能撤销。 */
+function RuleSuggestion({ suggestion }: { suggestion: ExperienceSuggestion }) {
+  const [bar, setBar] = useState(offered);
+  const act = (action: RuleAction) => setBar((current) => ruleBar(current, action));
+  const failed = (error: unknown) =>
+    act({ type: "failed", error: error instanceof Error ? error.message : String(error) });
+  const save = () => {
+    if (bar.phase !== "offered") return;
+    act({ type: "save" });
+    api
+      .quickSaveExperience({
+        body: suggestion.body,
+        scope: suggestion.scope,
+        message_id: suggestion.message_id,
+      })
+      .then((saved) => act({ type: "saved", id: saved.id }), failed);
+  };
+  const undo = () => {
+    if (bar.phase !== "saved") return;
+    act({ type: "undo" });
+    api.deleteExperience(bar.id).then(() => act({ type: "undone" }), failed);
+  };
+  if (bar.phase === "ignored") return null;
+  const error = "error" in bar ? bar.error : undefined;
+  const busy = bar.phase === "saving" || bar.phase === "undoing";
+  return (
+    <p className="sa-msg-note sa-rule-suggestion" role="status">
+      {bar.phase === "saved" || bar.phase === "undoing" ? (
+        <>
+          <span>✓ 已记住</span>
+          <button type="button" className="sa-link" onClick={undo} disabled={busy}>
+            撤销
+          </button>
+        </>
+      ) : (
+        <>
+          <span>
+            💡 记住这条规矩：「{suggestion.body}」{suggestion.scope ? "" : "（所有项目）"}
+          </span>
+          <button type="button" className="sa-link" onClick={save} disabled={busy}>
+            记住
+          </button>
+          <button
+            type="button"
+            className="sa-link"
+            onClick={() => act({ type: "ignore" })}
+            disabled={busy}
+          >
+            忽略
+          </button>
+        </>
+      )}
+      {error && <span className="sa-msg-error">{error}</span>}
+    </p>
+  );
+}
+
 function MessageItem({
   message,
   bots,
@@ -636,6 +697,7 @@ function MessageItem({
   chain,
   steer,
   reply,
+  suggestion,
 }: {
   message: Message;
   bots: readonly Bot[];
@@ -648,6 +710,8 @@ function MessageItem({
   steer?: Steer;
   /** 人说的这句话有没有 Bot 接。 */
   reply?: Reply;
+  /** 这句话像在定规矩：问人要不要记住。 */
+  suggestion?: ExperienceSuggestion;
 }) {
   const [stopping, setStopping] = useState(false);
   const { sender, state } = message;
@@ -786,6 +850,7 @@ function MessageItem({
           {steeredBot}没有停下，下一次想之前会看到这句话
         </p>
       )}
+      {suggestion && <RuleSuggestion suggestion={suggestion} />}
       {state === "cancelled" && <p className="sa-msg-note">已停止</p>}
       {state === "interrupted" && (
         <p className="sa-msg-note">

@@ -1315,6 +1315,25 @@ pub async fn create_experience(
     Ok((StatusCode::CREATED, Json(experience)))
 }
 
+/// 对话里的规矩建议点了「记住」：存成你定的策略，马上生效。
+pub async fn quick_save_experience(
+    State(state): State<AppState>,
+    body: Result<Json<sa_protocol::QuickSaveExperienceRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<sa_protocol::Experience>), AppError> {
+    let Json(body) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
+    let saved = blocking(&state, move |engine| engine.quick_save_experience(body)).await?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+/// 撤销记住的规矩：直接删掉，马上不再生效。
+pub async fn delete_experience(
+    State(state): State<AppState>,
+    Path(id): Path<sa_protocol::ExperienceId>,
+) -> Result<StatusCode, AppError> {
+    blocking(&state, move |engine| engine.delete_experience(&id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[cfg(feature = "evolution")]
 pub async fn get_experience(
     State(state): State<AppState>,

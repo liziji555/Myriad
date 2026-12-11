@@ -183,7 +183,8 @@ pub(crate) async fn run(shared: Arc<Shared>, room_id: RoomId, link: Arc<RoomLink
             // 都说完了：待发队列里排在最前面的一句现在发出去，下一圈像人刚说的话一样处理。
             let (engine, id) = (shared.engine.clone(), room_id.clone());
             match db(move || engine.dispatch_queued(&id)).await {
-                Ok(Some(_)) => {
+                Ok(Some(message)) => {
+                    crate::suggest_experience(&shared, message);
                     link.wake.notify_one();
                     link.steer_watch.send_modify(|n| *n = n.wrapping_add(1));
                 }
@@ -997,6 +998,11 @@ async fn turn(
                 base_system_prompt.push_str("\n\n");
                 base_system_prompt.push_str(&memory_block);
             }
+            let rules = crate::user_rules(shared, room_id, share.as_deref()).await;
+            if !rules.is_empty() {
+                base_system_prompt.push_str("\n\n");
+                base_system_prompt.push_str(rules.trim_end());
+            }
             #[cfg(feature = "team-orchestration")]
             if bot.is_master {
                 base_system_prompt.push_str(crate::master::MASTER_ACTIONS_GUIDE);
@@ -1692,7 +1698,8 @@ async fn harness_turn(
                 trace.annotate(serde_json::json!({ "workdir": workdir.path }));
             }
             let resume = resume_of(bot, &desk);
-            let prompt = harness_prompt(bot, &said, resume.is_some(), &workdir.path);
+            let rules = crate::user_rules(shared, room_id, None).await;
+            let prompt = harness_prompt(bot, &said, resume.is_some(), &workdir.path, &rules);
             let mcp_servers = shared.mcp_specs();
             let acp_scope = crate::harness::acp_scope(room_id, &bot.id);
             let launch = crate::harness::Launch {
@@ -1834,7 +1841,7 @@ fn resume_of(bot: &Bot, desk: &sa_engine::Desk) -> Option<String> {
         .map(String::from)
 }
 
-fn harness_prompt(bot: &Bot, said: &[String], resumed: bool, dir: &str) -> String {
+fn harness_prompt(bot: &Bot, said: &[String], resumed: bool, dir: &str, rules: &str) -> String {
     let mut prompt = String::new();
     if !resumed {
         prompt.push_str(&format!(
@@ -1842,6 +1849,11 @@ fn harness_prompt(bot: &Bot, said: &[String], resumed: bool, dir: &str) -> Strin
             bot.name,
             bot.persona.trim()
         ));
+    }
+    // 接着上次的会话时也带上：规矩可能是中途才记住的。
+    if !rules.is_empty() {
+        prompt.push_str(rules);
+        prompt.push('\n');
     }
     prompt.push_str(&said.join("\n\n"));
     prompt
@@ -1977,7 +1989,8 @@ async fn shared_harness(
     if let Some(trace) = &observer.trace {
         trace.annotate(serde_json::json!({ "workdir": workdir.path }));
     }
-    let prompt = harness_prompt(bot, said, resume.is_some(), &workdir.path);
+    let rules = crate::user_rules(shared, room_id, Some(name)).await;
+    let prompt = harness_prompt(bot, said, resume.is_some(), &workdir.path, &rules);
     let job = share_desk::Run {
         workdir,
         harness: bot.harness,

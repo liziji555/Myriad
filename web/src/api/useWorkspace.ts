@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  addSuggestion,
   applyDelta,
   emptyChat,
   mergePage,
@@ -39,6 +40,7 @@ import type {
   Pairing,
   CreateTaskRequest,
   Event,
+  ExperienceSuggestion,
   Message,
   MessageDelta,
   MessageRef,
@@ -156,6 +158,8 @@ function applyChatEvent(chat: ChatState, event: Event): ChatState {
       return setActivity(chat, event.payload as RoomActivity);
     case "queue.updated":
       return setQueue(chat, event.payload as RoomQueue);
+    case "experience.suggested":
+      return addSuggestion(chat, event.payload as ExperienceSuggestion);
     case "room.deleted": {
       const gone = event.payload as { id: RoomId };
       if (!chat.rooms[gone.id]) return chat;

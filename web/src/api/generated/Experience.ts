@@ -29,4 +29,8 @@ evidence: Array<string>, uses: number, wins: number,
 /**
  * 成绩：`(wins + 1) / (uses + 2)`，没用过的是 0.5。
  */
-score: number, created_at: number, updated_at: number, };
+score: number, created_at: number, updated_at: number, 
+/**
+ * 只在哪个项目里算数（`dir:<工作目录>` 或 `share:<共享目录名>`）；空是全局。
+ */
+scope?: string, };

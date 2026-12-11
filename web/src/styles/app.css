@@ -1201,6 +1201,12 @@ button.sa-row:hover {
   font-size: var(--sa-text-sm);
   color: var(--sa-fg-muted);
 }
+.sa-rule-suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
 .sa-thinking {
   display: flex;
   align-items: center;

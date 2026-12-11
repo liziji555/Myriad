@@ -85,6 +85,9 @@ pub enum EventKind {
     /// 插件安装、状态变化、版本切换或卸载。payload 是 [`crate::PluginUpdatedEvent`]。
     #[serde(rename = "plugin.updated")]
     PluginUpdated,
+    /// 人说了句像规矩的话，建议记住。payload 是 [`crate::ExperienceSuggestion`]。
+    #[serde(rename = "experience.suggested")]
+    ExperienceSuggested,
 }
 
 impl EventKind {
@@ -117,6 +120,7 @@ impl EventKind {
             Self::NodeUpdated => "node.updated",
             Self::VersionActivated => "version.activated",
             Self::PluginUpdated => "plugin.updated",
+            Self::ExperienceSuggested => "experience.suggested",
         }
     }
 
@@ -149,6 +153,7 @@ impl EventKind {
             "node.updated" => Some(Self::NodeUpdated),
             "version.activated" => Some(Self::VersionActivated),
             "plugin.updated" => Some(Self::PluginUpdated),
+            "experience.suggested" => Some(Self::ExperienceSuggested),
             _ => None,
         }
     }
@@ -209,6 +214,7 @@ mod tests {
             EventKind::NodeUpdated,
             EventKind::VersionActivated,
             EventKind::PluginUpdated,
+            EventKind::ExperienceSuggested,
         ] {
             assert_eq!(EventKind::parse(kind.as_str()), Some(kind));
             assert_eq!(
