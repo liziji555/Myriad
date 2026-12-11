@@ -16,6 +16,8 @@ use std::time::Duration;
 pub const MAX_DISTILLS_PER_DAY: usize = 3;
 const DISTILL_ACTION: &str = "experience.distill_skill";
 const DISTILL_TIMEOUT: Duration = Duration::from_secs(120);
+/// 同一时间只跑一次蒸馏：不然两次请求会挑中同一批对子，重复调模型，也会超过每天的份额。
+static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const MENTOR_PROMPT: &str = r#"你是技能整理员。下面是同一个房间里的两轮对话：内置 Bot 没做成，换外部 Agent 后做成了。
 素材里只有外部 Agent 实际做过的工具步骤。请把它整理成以后遇到同类问题时照着做的技能说明。
@@ -54,6 +56,10 @@ impl Orchestrator {
     pub async fn distill_from_harness(&self) -> Result<DistillReport, OrchestratorError> {
         let shared = &self.shared;
         let mut report = DistillReport::default();
+        let Ok(_running) = RUNNING.try_lock() else {
+            report.skipped = Some("上一次蒸馏还没跑完".into());
+            return Ok(report);
+        };
         if !shared.learning.load(std::sync::atomic::Ordering::Relaxed) {
             report.skipped = Some("现在不学习（回放中）".into());
             return Ok(report);
