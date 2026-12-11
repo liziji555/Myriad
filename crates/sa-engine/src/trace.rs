@@ -252,7 +252,9 @@ impl TraceRecorder {
             "ms": started.elapsed().as_millis() as u64,
         });
         if !title.is_empty() {
-            fields["title"] = Value::String(title.chars().take(TITLE_CHARS).collect());
+            // 先隐去再截短：截断可能把密钥切成认不出来的半截。
+            fields["title"] =
+                Value::String(redact_secrets(&title).chars().take(TITLE_CHARS).collect());
         }
         self.push("tool_call", fields);
     }
