@@ -637,7 +637,8 @@ fn classify_command_failure(command: &str, output: &str) -> FailureCode {
     FailureCode::Tool
 }
 
-fn classify_tool_call_failure(call: &ObservedToolCall) -> Option<FailureSignature> {
+/// 一次失败（出错或没获批准）的工具调用的失败签名；成功的是空。
+pub fn classify_tool_call_failure(call: &ObservedToolCall) -> Option<FailureSignature> {
     let out = call.output.trim();
     let cmd_identity = if call.command.trim().is_empty() {
         call.tool.as_str()

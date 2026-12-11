@@ -2270,6 +2270,9 @@ pub struct Experience {
     #[serde(default)]
     #[ts(optional)]
     pub scope: Option<String>,
+    /// 提前带进提示词、那一轮也没再犯对应的错的次数。只给清理时参考，不算进成绩。
+    #[serde(default)]
+    pub cites: u32,
 }
 
 /// 人在对话里说了句像规矩的话（「以后都用 pnpm」）：本地规则提炼出的一句草稿，点了「记住」才生效。

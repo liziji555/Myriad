@@ -54,7 +54,8 @@ pub use candidates::{
 pub use desks::Desk;
 pub use experiences::{
     rule_scope, suggest_rule, text_similarity, DUPLICATE_SIMILARITY, FAILURE_EXPERIENCE_LIMIT,
-    MAX_EXPERIENCE_CHARS, MAX_SKILL_CHARS, MAX_SUGGESTION_CHARS,
+    MAX_EXPERIENCE_CHARS, MAX_PROACTIVE_CHARS, MAX_SKILL_CHARS, MAX_SUGGESTION_CHARS,
+    PROACTIVE_LIMIT,
 };
 pub use external::{Incoming, IncomingKind, Receipt, PAIRING_TTL_MS};
 pub use handoffs::{

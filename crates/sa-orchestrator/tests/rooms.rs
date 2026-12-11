@@ -535,6 +535,87 @@ async fn plain_chat_leaves_no_trace_but_a_stopped_reply_does() {
 }
 
 #[tokio::test]
+async fn proven_experiences_are_recalled_before_the_turn_and_cited_after_it() {
+    use sa_protocol::{
+        ExperienceKind, ExperienceOrigin, ExperienceState, FailureCode, SaveExperienceRequest,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), vec![MockReply::text("好，字段加上了。")], true);
+    let save = |body: &str, origin, state, code| {
+        rig.engine
+            .save_experience(SaveExperienceRequest {
+                kind: ExperienceKind::Strategy,
+                body: body.into(),
+                origin: Some(origin),
+                state,
+                code,
+                detail_hash: None,
+                source_task: None,
+                evidence: None,
+            })
+            .unwrap()
+    };
+    // 你认过的、针对测试失败的经验：直接生效。
+    let yours = save(
+        "改数据库迁移时先跑全部迁移测试",
+        ExperienceOrigin::User,
+        None,
+        Some(FailureCode::Test),
+    );
+    // 还没验证过的候选，不能带进去。
+    save(
+        "改数据库迁移时跳过测试",
+        ExperienceOrigin::Distilled,
+        None,
+        None,
+    );
+    // 生效了但成绩不够的，也不带。
+    let weak = save(
+        "改数据库迁移时直接删表重建",
+        ExperienceOrigin::Distilled,
+        Some(ExperienceState::Active),
+        None,
+    );
+    for won in [true, false, false] {
+        rig.engine.record_experience_use(&weak.id, won).unwrap();
+    }
+
+    rig.say("帮我改一下数据库迁移，加个字段").await;
+    let reply = rig.settled(2).await.pop().unwrap();
+    assert_eq!(reply.state, MessageState::Complete);
+    let requests = rig.provider.requests();
+    let system = requests[0]
+        .messages
+        .iter()
+        .find(|m| m.role == sa_llm::Role::System)
+        .map(|m| m.content.clone())
+        .unwrap();
+    let reminders = &system[system.find("## 历史经验提醒").expect(&system)..];
+    assert!(
+        reminders.contains("改数据库迁移时先跑全部迁移测试"),
+        "{system}"
+    );
+    assert!(!system.contains("跳过测试"), "{system}");
+    assert!(!system.contains("删表重建"), "{system}");
+    assert!(
+        reminders.chars().count() <= sa_engine::MAX_PROACTIVE_CHARS + 50,
+        "{reminders}"
+    );
+
+    // 这一轮正常说完、没再犯测试失败：记一次引用，成绩不动。
+    for _ in 0..500 {
+        if rig.engine.get_experience(&yours.id).unwrap().cites == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let after = rig.engine.get_experience(&yours.id).unwrap();
+    assert_eq!(after.cites, 1);
+    assert_eq!((after.uses, after.wins), (0, 0));
+    rig.orchestrator.shutdown().await;
+}
+
+#[tokio::test]
 async fn stop_cancels_the_reply_and_the_room_keeps_working() {
     let dir = tempfile::tempdir().unwrap();
     let rig = start(

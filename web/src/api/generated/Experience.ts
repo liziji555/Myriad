@@ -33,4 +33,8 @@ score: number, created_at: number, updated_at: number,
 /**
  * 只在哪个项目里算数（`dir:<工作目录>` 或 `share:<共享目录名>`）；空是全局。
  */
-scope?: string, };
+scope?: string, 
+/**
+ * 提前带进提示词、那一轮也没再犯对应的错的次数。只给清理时参考，不算进成绩。
+ */
+cites: number, };
