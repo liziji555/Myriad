@@ -87,7 +87,26 @@ pub fn run(data_dir: &DataDir, command: VersionCommand) -> Result<ExitCode> {
             }
         }
         VersionCommand::Activate { id } => {
-            let v = engine.activate_version(&id)?;
+            // 和服务一样：版本里的插件先过协议自检、装好，才切数据库里的配置。
+            let engine = std::sync::Arc::new(engine);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let v = runtime.block_on(async {
+                let plugins = sa_plugin::PluginHost::new(
+                    data_dir.plugins(),
+                    sa_plugin::HostConfig::default(),
+                );
+                let switched = sa_orchestrator::evolved::activate_version(
+                    &engine,
+                    &plugins,
+                    data_dir.root(),
+                    &id,
+                )
+                .await;
+                plugins.shutdown_all().await;
+                switched
+            })?;
             writeln!(
                 out,
                 "已切换到 {}（{}）。正在跑的节点用完旧配置，下一个节点起用这个版本。",
