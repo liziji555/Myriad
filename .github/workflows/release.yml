@@ -48,7 +48,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: 插件协议化石兼容测试（02 §8.3，不通过禁止发布）
         run: cargo test --locked -p sa-plugin --test fossil_compat -- --nocapture
-      - run: cargo build --release --locked -p sa-cli --features team-orchestration
+      - run: cargo build --release --locked -p sa-cli --features team-orchestration,evolution
       - name: 2.0 体积与内存预算门禁（Linux）
         if: runner.os == 'Linux'
         run: ./scripts/v2_budget.sh --max-sa-mb 18 --max-rss-mb 20
@@ -99,7 +99,7 @@ jobs:
         with:
           workspaces: desktop
       - name: 打包桌面版
-        run: pnpm dlx @tauri-apps/cli@2.12.4 build --bundles ${{ matrix.bundles }} --features team-orchestration -- --locked
+        run: pnpm dlx @tauri-apps/cli@2.12.4 build --bundles ${{ matrix.bundles }} --features team-orchestration,evolution -- --locked
         working-directory: desktop
       - name: 重命名产物
         shell: bash
