@@ -45,6 +45,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0040_experience_scope.sql"),
     include_str!("../migrations/0041_experience_cites.sql"),
     include_str!("../migrations/0042_candidate_trials.sql"),
+    include_str!("../migrations/0043_evolve_settings.sql"),
 ];
 
 pub const LATEST_SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

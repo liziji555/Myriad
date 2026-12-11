@@ -4,6 +4,8 @@ import {
   formatDiffValue,
   isFeatureDisabled,
   type CandidateDetail,
+  type EvolutionMode,
+  type EvolutionSettings,
   type EvolveCandidate,
   type RedTeamReport,
   type TidyReport,
@@ -11,6 +13,12 @@ import {
 import type { Experience } from "../api/types";
 
 const MAX_VISIBLE_CANDIDATES = 3;
+
+const MODE_OPTIONS: readonly { id: EvolutionMode; label: string; hint: string }[] = [
+  { id: "off", label: "关", hint: "暂停自动提炼与候选推荐" },
+  { id: "distill_only", label: "仅提炼", hint: "只出草稿与建议，由你手动拍板" },
+  { id: "semi_auto", label: "半自动", hint: "过红队与门禁后自动准备 5 单试用" },
+];
 
 /**
  * 右栏「进化」轻抽屉：4 块极简结构，默认不打扰主对话。
@@ -21,6 +29,9 @@ const MAX_VISIBLE_CANDIDATES = 3;
 export function EvolvePanel() {
   const [candidates, setCandidates] = useState<EvolveCandidate[] | null>(null);
   const [experiences, setExperiences] = useState<Experience[] | null>(null);
+  const [settings, setSettings] = useState<EvolutionSettings | null>(null);
+  const [budgetDraft, setBudgetDraft] = useState("1.00");
+  const [savedNotice, setSavedNotice] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -32,12 +43,15 @@ export function EvolvePanel() {
   const load = useCallback(async () => {
     setBusy("load");
     try {
-      const [cands, exps] = await Promise.all([
+      const [cands, exps, cfg] = await Promise.all([
         evolveApi.listCandidates(),
         evolveApi.listExperiences(),
+        evolveApi.getSettings().catch(() => ({ mode: "distill_only" as const, daily_budget_usd: 1.0 })),
       ]);
       setCandidates(cands);
       setExperiences(exps);
+      setSettings(cfg);
+      setBudgetDraft(cfg.daily_budget_usd.toFixed(2));
       setUnavailable(false);
       setError(null);
     } catch (cause) {
@@ -88,6 +102,21 @@ export function EvolvePanel() {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
     await load();
+  };
+
+  const saveSettings = async (next: EvolutionSettings) => {
+    setBusy("settings");
+    setSavedNotice(false);
+    try {
+      const saved = await evolveApi.saveSettings(next);
+      setSettings(saved);
+      setBudgetDraft(saved.daily_budget_usd.toFixed(2));
+      setSavedNotice(true);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+    setBusy(null);
   };
 
   if (unavailable) {
@@ -301,6 +330,67 @@ export function EvolvePanel() {
           </ol>
         )}
       </section>
+
+      {/* 4. 底部设置栏：进化档位 + 每日预算上限 */}
+      {settings && (
+        <section className="sa-audit-entry" style={{ marginTop: 14 }} aria-label="进化档位与预算设置">
+          <div className="sa-audit-head">
+            <span className="sa-audit-who">进化设置</span>
+            <span className="sa-row-meta">
+              {MODE_OPTIONS.find((m) => m.id === settings.mode)?.hint ?? ""}
+            </span>
+          </div>
+          <div className="sa-audit-buttons" role="radiogroup" aria-label="进化档位" style={{ marginTop: 6 }}>
+            {MODE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={settings.mode === opt.id}
+                className={settings.mode === opt.id ? "sa-button" : "sa-button sa-button-quiet"}
+                disabled={busy !== null}
+                title={opt.hint}
+                onClick={() => void saveSettings({ ...settings, mode: opt.id })}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <form
+            style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10 }}
+            onSubmit={(event) => {
+              event.preventDefault();
+              const parsed = Number.parseFloat(budgetDraft);
+              if (Number.isNaN(parsed)) {
+                setError("请输入有效的数字预算");
+                return;
+              }
+              void saveSettings({ ...settings, daily_budget_usd: parsed });
+            }}
+          >
+            <label className="sa-row-meta" htmlFor="sa-evolve-budget">
+              每日预算上限 ($)
+            </label>
+            <input
+              id="sa-evolve-budget"
+              type="number"
+              min={0}
+              max={100}
+              step={0.1}
+              value={budgetDraft}
+              onChange={(event) => {
+                setBudgetDraft(event.target.value);
+                setSavedNotice(false);
+              }}
+              style={{ width: 76, padding: "4px 6px" }}
+            />
+            <button type="submit" className="sa-button sa-button-quiet" disabled={busy !== null}>
+              保存
+            </button>
+            {savedNotice && <span className="sa-row-meta">已保存</span>}
+          </form>
+        </section>
+      )}
     </div>
   );
 }

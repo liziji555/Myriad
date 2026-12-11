@@ -8,8 +8,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use sa_engine::{
-    now_ms, Candidate, GeneImportReport, GenePack, NewCandidate, Protected, RedTeamReport,
-    ReplayComparison, ReplayRun, ReplayTask, Role, TidyReport, SUITE_HOLDOUT,
+    now_ms, Candidate, EvolutionSettings, GeneImportReport, GenePack, NewCandidate, Protected,
+    RedTeamReport, ReplayComparison, ReplayRun, ReplayTask, Role, TidyReport, SUITE_HOLDOUT,
 };
 use sa_protocol::{TaskId, VersionDiff};
 use serde::{Deserialize, Serialize};
@@ -223,6 +223,24 @@ pub async fn import_gene_pack(
     let Json(pack) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
     Ok(Json(
         blocking(&state, move |engine| engine.import_gene_pack(&pack)).await?,
+    ))
+}
+
+pub async fn get_evolve_settings(
+    State(state): State<AppState>,
+) -> Result<Json<EvolutionSettings>, AppError> {
+    Ok(Json(
+        blocking(&state, move |engine| engine.evolve_settings()).await?,
+    ))
+}
+
+pub async fn save_evolve_settings(
+    State(state): State<AppState>,
+    body: Result<Json<EvolutionSettings>, JsonRejection>,
+) -> Result<Json<EvolutionSettings>, AppError> {
+    let Json(settings) = body.map_err(|e| AppError::bad_request(e.body_text()))?;
+    Ok(Json(
+        blocking(&state, move |engine| engine.save_evolve_settings(settings)).await?,
     ))
 }
 

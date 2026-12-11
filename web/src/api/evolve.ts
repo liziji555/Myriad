@@ -61,6 +61,14 @@ export interface TidyReport {
   details: string[];
 }
 
+export type EvolutionMode = "off" | "distill_only" | "semi_auto";
+
+export interface EvolutionSettings {
+  mode: EvolutionMode;
+  daily_budget_usd: number;
+  updated_at?: number;
+}
+
 export class EvolveApiError extends Error {
   constructor(
     readonly status: number,
@@ -89,9 +97,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-function post<T>(path: string, body: unknown = {}): Promise<T> {
+function post<T>(path: string, body: unknown = {}, method = "POST"): Promise<T> {
   return req<T>(path, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -107,6 +115,8 @@ export const evolveApi = {
     post<EvolveCandidate>(`/api/evolve/candidates/${encodeURIComponent(id)}/reject`, { reason }),
   rollbackTrial: (reason = "手动退回") => post<EvolveCandidate>("/api/evolve/rollback", { reason }),
   sleepTidy: () => post<TidyReport>("/api/evolve/tidy"),
+  getSettings: () => req<EvolutionSettings>("/api/evolve/settings"),
+  saveSettings: (settings: EvolutionSettings) => post<EvolutionSettings>("/api/evolve/settings", settings, "PUT"),
   listExperiences: () => req<Experience[]>("/api/experiences?limit=60"),
   setExperienceState: (id: ExperienceId, state: "active" | "retired") =>
     post<Experience>(`/api/experiences/${encodeURIComponent(id)}/state`, { state }),

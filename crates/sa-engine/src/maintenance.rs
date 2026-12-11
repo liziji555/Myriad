@@ -6,11 +6,58 @@
 //! 3. **归档长期未用经验**：非用户手写的经验中，连续 30 天未更新/未命中的自动归档停用（`Retired`）；
 //! 4. **绝对保护用户手写规矩**：`origin == User` 的规矩永远不会被自动合并、停用或归档。
 
-use crate::{Audit, Engine, Result};
+use crate::{now_ms, Audit, Engine, EngineError, Result};
 use sa_protocol::{Experience, ExperienceOrigin, ExperienceState};
 use sa_store::experiences as store;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+
+/// 进化运行档位：关 / 仅提炼（默认）/ 半自动。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EvolutionMode {
+    Off,
+    #[default]
+    DistillOnly,
+    SemiAuto,
+}
+
+impl EvolutionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::DistillOnly => "distill_only",
+            Self::SemiAuto => "semi_auto",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "off" => Self::Off,
+            "semi_auto" => Self::SemiAuto,
+            _ => Self::DistillOnly,
+        }
+    }
+}
+
+/// 自进化面板底部设置：进化档位与每日预算上限（美元）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvolutionSettings {
+    pub mode: EvolutionMode,
+    pub daily_budget_usd: f64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+impl Default for EvolutionSettings {
+    fn default() -> Self {
+        Self {
+            mode: EvolutionMode::DistillOnly,
+            daily_budget_usd: 1.0,
+            updated_at: 0,
+        }
+    }
+}
 
 /// 判定两条经验高度相似的 3-gram Jaccard 阈值。
 pub const TIDY_MERGE_SIMILARITY: f64 = 0.85;
@@ -195,6 +242,71 @@ impl Engine {
         self.audit(Audit::system("evolve.tidy", summary).detail(report.details.join("\n")));
         Ok(report)
     }
+
+    /// 读取当前进化档位与每日预算上限。
+    pub fn evolve_settings(&self) -> Result<EvolutionSettings> {
+        let row = self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT mode, daily_budget_usd, updated_at FROM evolve_settings WHERE id = 1",
+            )?;
+            let mut rows = stmt.query([])?;
+            if let Some(r) = rows.next()? {
+                let mode: String = r.get(0)?;
+                let budget: f64 = r.get(1)?;
+                let updated_at: i64 = r.get(2)?;
+                Ok(Some(EvolutionSettings {
+                    mode: EvolutionMode::from_db(&mode),
+                    daily_budget_usd: budget,
+                    updated_at,
+                }))
+            } else {
+                Ok(None)
+            }
+        })?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// 保存进化档位与每日预算上限（范围 0..=100 美元）。
+    pub fn save_evolve_settings(
+        &self,
+        mut settings: EvolutionSettings,
+    ) -> Result<EvolutionSettings> {
+        if !settings.daily_budget_usd.is_finite()
+            || settings.daily_budget_usd < 0.0
+            || settings.daily_budget_usd > 100.0
+        {
+            return Err(EngineError::Invalid(
+                "每日进化预算上限必须在 0 到 100 美元之间".into(),
+            ));
+        }
+        settings.daily_budget_usd = (settings.daily_budget_usd * 100.0).round() / 100.0;
+        settings.updated_at = now_ms();
+        self.store.write(|tx| {
+            tx.execute(
+                "INSERT INTO evolve_settings (id, mode, daily_budget_usd, updated_at)
+                 VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET
+                   mode = excluded.mode,
+                   daily_budget_usd = excluded.daily_budget_usd,
+                   updated_at = excluded.updated_at",
+                (
+                    settings.mode.as_str(),
+                    settings.daily_budget_usd,
+                    settings.updated_at,
+                ),
+            )?;
+            Ok(())
+        })?;
+        self.audit(Audit::user(
+            "evolve.settings",
+            format!(
+                "调整进化设置：档位 {}，每日预算上限 ${:.2}",
+                settings.mode.as_str(),
+                settings.daily_budget_usd
+            ),
+        ));
+        Ok(settings)
+    }
 }
 
 #[cfg(test)]
@@ -344,5 +456,36 @@ mod tests {
         let kept = all.iter().find(|e| e.id == dup_hi.id).unwrap();
         assert!(kept.evidence.contains(&"ev1".to_string()));
         assert!(kept.evidence.contains(&"ev2".to_string()));
+    }
+
+    #[test]
+    fn evolve_settings_defaults_persists_and_validates_budget() {
+        let engine = Engine::new(sa_store::Store::open_in_memory().unwrap()).unwrap();
+        let def = engine.evolve_settings().unwrap();
+        assert_eq!(def.mode, EvolutionMode::DistillOnly);
+        assert!((def.daily_budget_usd - 1.0).abs() < 1e-6);
+
+        let saved = engine
+            .save_evolve_settings(EvolutionSettings {
+                mode: EvolutionMode::SemiAuto,
+                daily_budget_usd: 2.5,
+                updated_at: 0,
+            })
+            .unwrap();
+        assert_eq!(saved.mode, EvolutionMode::SemiAuto);
+        assert!((saved.daily_budget_usd - 2.5).abs() < 1e-6);
+        assert!(saved.updated_at > 0);
+        assert_eq!(
+            engine.evolve_settings().unwrap().mode,
+            EvolutionMode::SemiAuto
+        );
+
+        assert!(engine
+            .save_evolve_settings(EvolutionSettings {
+                mode: EvolutionMode::Off,
+                daily_budget_usd: -1.0,
+                updated_at: 0,
+            })
+            .is_err());
     }
 }

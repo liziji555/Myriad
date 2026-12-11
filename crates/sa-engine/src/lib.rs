@@ -82,8 +82,8 @@ pub use handoffs::{
     MAX_HANDOFF_SUMMARY_CHARS,
 };
 pub use maintenance::{
-    trigram_jaccard, TidyReport, TIDY_MERGE_SIMILARITY, TIDY_MIN_USES_FOR_RETIRE,
-    TIDY_MIN_WIN_RATE, TIDY_STALE_MS,
+    trigram_jaccard, EvolutionMode, EvolutionSettings, TidyReport, TIDY_MERGE_SIMILARITY,
+    TIDY_MIN_USES_FOR_RETIRE, TIDY_MIN_WIN_RATE, TIDY_STALE_MS,
 };
 pub use master::{
     action_label, canonical_approach_key, validate_retry_approach, NewMasterDecision,

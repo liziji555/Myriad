@@ -200,6 +200,10 @@ fn evolution_routes() -> Router<AppState> {
         .route("/evolve/tidy", post(evolve::sleep_tidy))
         .route("/evolve/export", get(evolve::export_gene_pack))
         .route("/evolve/import", post(evolve::import_gene_pack))
+        .route(
+            "/evolve/settings",
+            get(evolve::get_evolve_settings).put(evolve::save_evolve_settings),
+        )
         .route("/replay/tasks", get(evolve::list_replay_tasks))
         .route("/replay/save", post(evolve::save_replay))
         .route("/replay/runs", get(evolve::list_replay_runs))
