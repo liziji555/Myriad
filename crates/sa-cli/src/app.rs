@@ -179,13 +179,18 @@ impl App {
     /// 加载 `plugins.lock` 中所有已启用的插件（钩子、工具、技能等）；单个插件失败不影响核心启动。
     /// 所有会触发 Bot 轮次或任务执行的入口（`sa serve`、`sa chat`、`sa task add/resume/reject`）统一调用此方法。
     pub async fn load_plugins(&self) -> Vec<sa_plugin::PluginStatus> {
-        match self.orchestrator.plugin_host().load().await {
+        let statuses = match self.orchestrator.plugin_host().load().await {
             Ok(statuses) => statuses,
             Err(error) => {
                 tracing::warn!("加载 plugins.lock 失败（忽略继续启动）：{error}");
                 vec![]
             }
+        };
+        // 离线切过版本时，版本里的技能和插件在这里跟上。
+        if let Err(error) = self.orchestrator.sync_evolved().await {
+            tracing::warn!("版本里的技能和插件没装上（忽略继续启动）：{error}");
         }
+        statuses
     }
 
     /// 配置里启用着的 MCP 服务。它们在工作目录里启动。

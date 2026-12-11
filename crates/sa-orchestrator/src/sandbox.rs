@@ -35,6 +35,8 @@ pub(crate) fn evolution_tools(shared: &Shared, bot: &Bot, candidates: bool) -> T
         });
         tools.register(crate::evolve::CandidateSubmitTool {
             engine: shared.engine.clone(),
+            plugins: shared.plugins.clone(),
+            root: crate::evolved::data_root(shared),
             bot_name: bot.name.clone(),
         });
     }

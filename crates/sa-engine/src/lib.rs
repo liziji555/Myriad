@@ -49,8 +49,9 @@ pub use audit::{
 };
 pub use budget::{micros_to_cost, NewNotice, TaskSpend, UsageBreakdown};
 pub use candidates::{
-    NewCandidate, WorkingCopy, CANDIDATE_ITEMS, CANDIDATE_METHODS, CANDIDATE_REJECTED,
-    CANDIDATE_STATE, EVOLUTION_ROLE,
+    entry_files, method_id, method_label, stored_files, NewCandidate, WorkingCopy, CANDIDATE_ITEMS,
+    CANDIDATE_METHODS, CANDIDATE_REJECTED, CANDIDATE_STATE, EVOLUTION_ROLE, EVOLVED_SKILLS_PLUGIN,
+    FILE_ITEMS,
 };
 pub use desks::Desk;
 pub use distill::{

@@ -21,6 +21,7 @@ mod distill;
 mod episode;
 #[cfg(feature = "evolution")]
 mod evolve;
+pub mod evolved;
 mod extensions;
 mod github;
 #[cfg(feature = "team-orchestration")]
@@ -387,6 +388,30 @@ impl Orchestrator {
     /// 返回编排层持有的插件宿主句柄（用于加载 `plugins.lock`、安装/启停插件与查询状态）。
     pub fn plugin_host(&self) -> &Arc<sa_plugin::PluginHost> {
         &self.shared.plugins
+    }
+
+    /// 人提交候选：技能和插件先写进 staging 检查，插件跑完整协议自检。
+    pub async fn submit_candidate(
+        &self,
+        new: sa_engine::NewCandidate,
+    ) -> Result<sa_engine::Candidate, EngineError> {
+        let root = evolved::data_root(&self.shared);
+        evolved::submit_candidate(&self.shared.engine, &self.shared.plugins, &root, new, true).await
+    }
+
+    /// 切到一个版本（回滚也用它），版本里的技能和插件跟着热装、热卸。
+    pub async fn activate_version(
+        &self,
+        id: &str,
+    ) -> Result<sa_protocol::ConfigVersion, EngineError> {
+        let root = evolved::data_root(&self.shared);
+        evolved::activate_version(&self.shared.engine, &self.shared.plugins, &root, id).await
+    }
+
+    /// 插件宿主跟上 `HEAD` 里的技能和插件（启动时调用）。
+    pub async fn sync_evolved(&self) -> Result<(), EngineError> {
+        let root = evolved::data_root(&self.shared);
+        evolved::sync(&self.shared.engine, &self.shared.plugins, &root).await
     }
 
     /// 开关「节点客观失败后的主控自动重试 / 说明卡回路」（默认开启；单轮手动续跑测试可按需关闭）。
