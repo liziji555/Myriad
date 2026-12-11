@@ -21,6 +21,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+sa-tools.workspace = true
 tempfile.workspace = true
 
 [lints]

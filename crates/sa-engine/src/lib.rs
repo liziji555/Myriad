@@ -9,6 +9,7 @@ mod budget;
 mod candidates;
 pub mod cron;
 mod desks;
+mod distill;
 mod experiences;
 mod external;
 mod handoffs;
@@ -52,6 +53,11 @@ pub use candidates::{
     CANDIDATE_STATE, EVOLUTION_ROLE,
 };
 pub use desks::Desk;
+pub use distill::{
+    find_mentor_pairs, mentor_material, mentor_steps, parse_skill_draft, skill_markdown, ChatTurn,
+    MentorPair, SkillDraft, StagedSkill, DISTILL_ORIGIN, DISTILL_SCAN_MS, MAX_MENTOR_STEPS,
+    MENTOR_WINDOW_MS,
+};
 pub use experiences::{
     rule_scope, suggest_rule, text_similarity, DUPLICATE_SIMILARITY, FAILURE_EXPERIENCE_LIMIT,
     MAX_EXPERIENCE_CHARS, MAX_PROACTIVE_CHARS, MAX_SKILL_CHARS, MAX_SUGGESTION_CHARS,

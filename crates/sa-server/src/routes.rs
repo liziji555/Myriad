@@ -1325,6 +1325,13 @@ pub async fn quick_save_experience(
     Ok((StatusCode::CREATED, Json(saved)))
 }
 
+/// 把最近 24 小时「内置没做成、换外部 harness 做成了」的对话蒸馏成技能草稿，只进候选池。
+pub async fn distill_from_harness(
+    State(state): State<AppState>,
+) -> Result<Json<sa_orchestrator::DistillReport>, AppError> {
+    Ok(Json(state.orchestrator.distill_from_harness().await?))
+}
+
 /// 撤销记住的规矩：直接删掉，马上不再生效。
 pub async fn delete_experience(
     State(state): State<AppState>,

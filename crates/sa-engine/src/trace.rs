@@ -18,7 +18,9 @@ const DEFAULT_SEARCH_LIMIT: u32 = 200;
 const MAX_SEARCH_LIMIT: u32 = 2000;
 const MAX_SEARCH_NODES: u32 = 500;
 /// 对话轮次的轨迹放在轨迹目录的这个子目录下：`rooms/<房间>/<消息>.jsonl`。
-const ROOM_TRACES: &str = "rooms";
+pub(crate) const ROOM_TRACES: &str = "rooms";
+/// 工具调用标题最多留多少字。
+const TITLE_CHARS: usize = 200;
 
 /// 一次对话轮次的轨迹放在哪。
 pub fn room_trace_path(traces: &Path, room: &RoomId, message: &MessageId) -> PathBuf {
@@ -160,8 +162,8 @@ fn object(fields: Value) -> Map<String, Value> {
 /// 一个节点运行期间的轨迹，结束时一次写成文件。
 pub struct TraceRecorder {
     records: Mutex<Vec<Value>>,
-    /// 开始了还没结束的工具调用：调用编号 →（工具、参数、开始时刻）。
-    pending: Mutex<HashMap<String, (String, Value, Instant)>>,
+    /// 开始了还没结束的工具调用：调用编号 →（工具、标题、参数、开始时刻）。
+    pending: Mutex<HashMap<String, (String, String, Value, Instant)>>,
 }
 
 impl TraceRecorder {
@@ -221,31 +223,38 @@ impl TraceRecorder {
     }
 
     pub fn tool_started(&self, call_id: &str, tool: &str, arguments: &str) {
+        self.tool_started_titled(call_id, tool, "", arguments);
+    }
+
+    /// 带上给人看的标题：外部 harness 的步骤常常只有标题（「运行 cargo test」），没有参数。
+    pub fn tool_started_titled(&self, call_id: &str, tool: &str, title: &str, arguments: &str) {
         let input = serde_json::from_str::<Value>(arguments)
             .unwrap_or_else(|_| Value::String(arguments.to_string()));
         self.pending.lock().unwrap().insert(
             call_id.to_string(),
-            (tool.to_string(), input, Instant::now()),
+            (tool.to_string(), title.to_string(), input, Instant::now()),
         );
     }
 
     /// `state` 用 `ok` / `error` / `cancelled`。
     pub fn tool_finished(&self, call_id: &str, state: &str, output: &str) {
-        let Some((tool, input, started)) = self.pending.lock().unwrap().remove(call_id) else {
+        let Some((tool, title, input, started)) = self.pending.lock().unwrap().remove(call_id)
+        else {
             return;
         };
-        self.push(
-            "tool_call",
-            json!({
-                "id": call_id,
-                "tool": tool,
-                "input": input,
-                "state": state,
-                "output": clip_output(output),
-                "artifact": Self::archived_artifact(output),
-                "ms": started.elapsed().as_millis() as u64,
-            }),
-        );
+        let mut fields = json!({
+            "id": call_id,
+            "tool": tool,
+            "input": input,
+            "state": state,
+            "output": clip_output(output),
+            "artifact": Self::archived_artifact(output),
+            "ms": started.elapsed().as_millis() as u64,
+        });
+        if !title.is_empty() {
+            fields["title"] = Value::String(title.chars().take(TITLE_CHARS).collect());
+        }
+        self.push("tool_call", fields);
     }
 
     /// 工具结果被归档进产物库时，摘要末尾写着句柄（见 `sa_tools::pack_artifact`）。
