@@ -30,7 +30,6 @@ pub mod harness;
 mod manage_bots;
 #[cfg(feature = "team-orchestration")]
 pub mod master;
-#[cfg(feature = "team-orchestration")]
 pub mod observer;
 mod plan;
 mod project_docs;
@@ -895,6 +894,103 @@ pub(crate) async fn user_rules(
             String::new()
         }
     }
+}
+
+/// 每轮开始前先提醒的历史经验（T2-3 事前避坑），和提醒了哪几条。按这一轮的输入加上工作目录的特征去找；
+/// 外链房间和你定的规矩一样不带。读不出来只记警告，不耽误回复。
+pub(crate) async fn experience_reminders(
+    shared: &Arc<Shared>,
+    room_id: &RoomId,
+    share: Option<&str>,
+    said: String,
+) -> (String, Vec<sa_protocol::Experience>) {
+    let project = project_scope(&shared.settings.fence.root_display(), share);
+    let root = share
+        .is_none()
+        .then(|| shared.settings.fence.root().to_path_buf());
+    let (engine, room) = (shared.engine.clone(), room_id.clone());
+    match room::db(move || {
+        if engine.list_links()?.iter().any(|link| link.room_id == room) {
+            return Ok((String::new(), vec![]));
+        }
+        // 工作目录特征放在前面，话很长、检索词取满时也不会被挤掉。
+        let mut query = root.map(|root| workspace_terms(&root)).unwrap_or_default();
+        query.push('\n');
+        query.push_str(&said);
+        engine.experience_reminders(&query, Some(&project))
+    })
+    .await
+    {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!("没找出历史经验提醒：{error}");
+            (String::new(), vec![])
+        }
+    }
+}
+
+/// 工作目录的特征：看根目录里有哪些项目文件，换成检索词。
+fn workspace_terms(root: &std::path::Path) -> String {
+    const MARKERS: &[(&str, &str)] = &[
+        ("Cargo.toml", "rust cargo"),
+        ("package.json", "node npm"),
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("pyproject.toml", "python"),
+        ("requirements.txt", "python pip"),
+        ("go.mod", "golang"),
+        ("pom.xml", "java maven"),
+        ("build.gradle", "java gradle"),
+        ("Dockerfile", "docker"),
+        ("Makefile", "make"),
+    ];
+    MARKERS
+        .iter()
+        .filter(|(file, _)| root.join(file).exists())
+        .map(|(_, terms)| *terms)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 这一轮正常说完了：提前提醒过、又没再犯对应失败的经验各记一次引用（不算进成绩）。
+/// 不针对某种失败的经验，这一轮有任何工具调用失败就不记。在后台记，出错只记警告。
+pub(crate) fn cite_experiences(
+    shared: &Arc<Shared>,
+    recalled: Vec<sa_protocol::Experience>,
+    failures: &[sa_protocol::FailureSignature],
+    completed: bool,
+) {
+    if !completed || recalled.is_empty() {
+        return;
+    }
+    let ids: Vec<sa_protocol::ExperienceId> = recalled
+        .into_iter()
+        .filter(|experience| {
+            !failures.iter().any(|failure| match experience.code {
+                None => true,
+                Some(code) => {
+                    code == failure.code
+                        && experience
+                            .detail_hash
+                            .as_ref()
+                            .is_none_or(|hash| *hash == failure.detail_hash)
+                }
+            })
+        })
+        .map(|experience| experience.id)
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let engine = shared.engine.clone();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    runtime.spawn_blocking(move || {
+        if let Err(error) = engine.record_experience_cites(&ids) {
+            tracing::warn!("没记上经验的引用：{error}");
+        }
+    });
 }
 
 /// 人刚说的话像在定规矩，就在后台发一条「记住这条规矩」的建议。只用本地规则，出错只记警告，不耽误回复。

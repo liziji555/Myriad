@@ -8,7 +8,7 @@ use sa_protocol::{
     KnowledgeId, KnowledgePage, TaskId,
 };
 
-const COLUMNS: &str = "id, kind, origin, state, body, code, detail_hash, source_task, evidence_json, uses, wins, created_at, updated_at, scope";
+const COLUMNS: &str = "id, kind, origin, state, body, code, detail_hash, source_task, evidence_json, uses, wins, created_at, updated_at, scope, cites";
 const SCORE: &str = "((wins + 1.0) / (uses + 2.0))";
 const PAGE_COLUMNS: &str = "id, title, body, evidence_json, source_task, created_at, updated_at";
 /// 三字切分的全文索引搜不了两个字以下的词，这种词改用 LIKE。
@@ -168,6 +168,56 @@ pub fn search(conn: &Connection, terms: &[String], limit: u32) -> Result<Vec<Exp
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(args), read)?;
     rows.map(|row| row?).collect()
+}
+
+/// 每轮开始前提前带上的经验：生效的策略和抗体，你写的，或者用过至少 2 次、胜率不低于六成的；
+/// 全局的和 `scope` 这个项目的，和 `terms` 里任一个词沾边，越相关、成绩越好越靠前。
+/// 跳过已经整段写进提示词的那 `skip_rules` 条你定的规矩（和 [`user_rules`] 取的是同样最新的几条）。词都不到 3 个字就不查。
+pub fn proactive(
+    conn: &Connection,
+    terms: &[String],
+    scope: Option<&str>,
+    skip_rules: u32,
+    limit: u32,
+) -> Result<Vec<Experience>> {
+    let terms: Vec<String> = terms
+        .iter()
+        .filter(|t| t.chars().count() >= MIN_FTS_CHARS)
+        .cloned()
+        .collect();
+    if terms.is_empty() {
+        return Ok(vec![]);
+    }
+    let query = terms
+        .iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM experiences_fts JOIN experiences e ON e.rowid = experiences_fts.rowid
+         WHERE experiences_fts MATCH ?1 AND e.state = 'active' AND e.kind != 'skill'
+           AND (e.scope IS NULL OR e.scope = ?2)
+           AND (e.origin = 'user' OR (e.uses >= 2 AND e.wins * 10 >= e.uses * 6))
+           AND e.id NOT IN (SELECT id FROM experiences
+             WHERE kind = 'strategy' AND origin = 'user' AND state = 'active' AND code IS NULL
+               AND (scope IS NULL OR scope = ?2)
+             ORDER BY created_at DESC, id DESC LIMIT ?3)
+         ORDER BY bm25(experiences_fts) * ((e.wins + 1.0) / (e.uses + 2.0)), e.updated_at DESC LIMIT ?4",
+        prefixed("e", COLUMNS)
+    ))?;
+    let rows = stmt.query_map(params![query, scope, skip_rules, limit], read)?;
+    rows.map(|row| row?).collect()
+}
+
+/// 提前带上的这些经验，这一轮没再犯对应的错：各记一次。不动成绩和更新时间。
+pub fn record_cites(conn: &Connection, ids: &[ExperienceId]) -> Result<()> {
+    for id in ids {
+        conn.execute(
+            "UPDATE experiences SET cites = cites + 1 WHERE id = ?1",
+            [id.as_str()],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn set_state(
@@ -361,6 +411,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Experience>> {
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
         scope: row.get(13)?,
+        cites: row.get(14)?,
     }))
 }
 

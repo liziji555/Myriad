@@ -32,6 +32,14 @@ const MAX_SCOPE_CHARS: usize = 500;
 const MAX_PROMPT_RULES: u32 = 30;
 /// 看前面几条消息，判断这句话是不是紧跟在一次被停下的回复后面。
 const INTERRUPT_LOOKBACK: u32 = 5;
+/// 每轮开始前最多提前带上这么多条经验（T2-3 事前避坑）。
+pub const PROACTIVE_LIMIT: usize = 2;
+/// 提前带上的经验加起来最多这么多字（约 150 tokens），不拖慢首字、不占上下文。
+pub const MAX_PROACTIVE_CHARS: usize = 400;
+/// 截到剩这么几个字就不再往里塞半句了。
+const MIN_PROACTIVE_TAIL: usize = 20;
+/// 从一轮的输入里最多取这么多个检索词。
+const MAX_KEYWORDS: usize = 64;
 
 /// 一看就是在定规矩的说法。
 const RULE_MARKERS: &[&str] = &[
@@ -179,6 +187,7 @@ impl Engine {
                 created_at: now,
                 updated_at: now,
                 scope,
+                cites: 0,
             };
             store::insert(tx, &experience, &key)?;
             Ok(experience)
@@ -282,6 +291,62 @@ impl Engine {
             block.push_str(&format!("- {}\n", rule.body));
         }
         Ok(block)
+    }
+
+    /// 按这一轮要做的事（`query`）提前找出最多 `limit` 条值得先提醒的经验：生效的策略和抗体，
+    /// 你写的，或者用过至少 2 次、胜率不低于六成的；全局的和 `scope` 这个项目的。
+    /// 候选和退役的不会出现。正文加起来截在 [`MAX_PROACTIVE_CHARS`] 字以内。
+    pub fn recall_proactive(
+        &self,
+        query: &str,
+        scope: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Experience>> {
+        self.recall(query, scope, limit, false)
+    }
+
+    /// 每轮系统提示词里的「历史经验提醒」，和提醒了哪几条。你定的规矩已经整段写进提示词，这里不重复。
+    pub fn experience_reminders(
+        &self,
+        query: &str,
+        project: Option<&str>,
+    ) -> Result<(String, Vec<Experience>)> {
+        let recalled = self.recall(query, project, PROACTIVE_LIMIT, true)?;
+        if recalled.is_empty() {
+            return Ok((String::new(), recalled));
+        }
+        let mut block = String::from("## 历史经验提醒\n以前在类似的事上总结过，先看一眼再动手：\n");
+        for experience in &recalled {
+            block.push_str(&format!("- {}\n", experience.body));
+        }
+        Ok((block, recalled))
+    }
+
+    /// 提前提醒过的这些经验，这一轮没再犯对应的错：各记一次，给以后清理时参考，不算进成绩。
+    pub fn record_experience_cites(&self, ids: &[ExperienceId]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        Ok(self.store.write(|tx| store::record_cites(tx, ids))?)
+    }
+
+    fn recall(
+        &self,
+        query: &str,
+        scope: Option<&str>,
+        limit: usize,
+        skip_rules: bool,
+    ) -> Result<Vec<Experience>> {
+        let limit = u32::try_from(limit).unwrap_or(MAX_LIMIT).min(MAX_LIMIT);
+        let terms = keywords(query);
+        if limit == 0 || terms.is_empty() {
+            return Ok(vec![]);
+        }
+        let found = self.store.read(|conn| {
+            let skip = if skip_rules { MAX_PROMPT_RULES } else { 0 };
+            store::proactive(conn, &terms, scope, skip, limit)
+        })?;
+        Ok(fit(found, MAX_PROACTIVE_CHARS))
     }
 
     /// 删掉一条经验，马上就搜不到、也不再用。
@@ -561,6 +626,61 @@ fn terms(text: &str) -> Vec<String> {
         .map(str::to_string)
         .take(MAX_TERMS)
         .collect()
+}
+
+/// 从一轮的输入里取检索词：英文、数字按词取（3 个字符以上），中文这类不分词的按相邻三个字取，
+/// 和全文索引的三字切分对得上。
+fn keywords(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let lower = text.to_lowercase();
+    for run in lower.split(|c: char| !c.is_alphanumeric()) {
+        let chars: Vec<char> = run.chars().collect();
+        let mut start = 0;
+        while start < chars.len() && out.len() < MAX_KEYWORDS {
+            let ascii = chars[start].is_ascii();
+            let end = chars[start..]
+                .iter()
+                .position(|c| c.is_ascii() != ascii)
+                .map_or(chars.len(), |n| start + n);
+            let segment = &chars[start..end];
+            if ascii {
+                push_keyword(&mut out, segment.iter().collect());
+            } else {
+                for window in segment.windows(3) {
+                    push_keyword(&mut out, window.iter().collect());
+                }
+            }
+            start = end;
+        }
+    }
+    out
+}
+
+fn push_keyword(out: &mut Vec<String>, word: String) {
+    if word.chars().count() >= 3 && out.len() < MAX_KEYWORDS && !out.contains(&word) {
+        out.push(word);
+    }
+}
+
+/// 正文加起来截在 `max` 字以内：放不下的那条截短，剩得太少就不放了。
+fn fit(experiences: Vec<Experience>, max: usize) -> Vec<Experience> {
+    let mut left = max;
+    let mut out = vec![];
+    for mut experience in experiences {
+        let chars = experience.body.chars().count();
+        if chars > left {
+            if left < MIN_PROACTIVE_TAIL {
+                break;
+            }
+            let kept: String = experience.body.chars().take(left - 1).collect();
+            experience.body = format!("{kept}…");
+            out.push(experience);
+            break;
+        }
+        left -= chars;
+        out.push(experience);
+    }
+    out
 }
 
 fn clamp(limit: u32) -> u32 {
@@ -1139,5 +1259,134 @@ mod tests {
         assert_ne!(a.id, b.id);
         assert_ne!(a.id, global.id);
         assert_eq!(save(Some("dir:/a")).id, a.id);
+    }
+
+    fn proven(engine: &Engine, body: &str, uses: u32, wins: u32) -> Experience {
+        let saved = engine
+            .save_experience(SaveExperienceRequest {
+                origin: Some(ExperienceOrigin::Distilled),
+                state: Some(ExperienceState::Active),
+                ..strategy(body)
+            })
+            .unwrap();
+        for i in 0..uses {
+            engine.record_experience_use(&saved.id, i < wins).unwrap();
+        }
+        engine.get_experience(&saved.id).unwrap()
+    }
+
+    #[test]
+    fn only_yours_and_proven_entries_are_recalled_before_a_turn() {
+        let engine = engine();
+        let yours = engine
+            .save_experience(SaveExperienceRequest {
+                code: Some(FailureCode::Test),
+                ..strategy("改数据库迁移时先跑全部迁移测试")
+            })
+            .unwrap();
+        let good = proven(&engine, "改数据库迁移前先备份数据库文件", 3, 2);
+        proven(&engine, "改数据库迁移时直接删表重建", 5, 2);
+        proven(&engine, "改数据库迁移时顺手升级依赖", 1, 1);
+        engine
+            .save_experience(SaveExperienceRequest {
+                origin: Some(ExperienceOrigin::Distilled),
+                ..strategy("改数据库迁移时跳过测试")
+            })
+            .unwrap();
+        let retired = proven(&engine, "改数据库迁移时手写 SQL 别用工具", 4, 4);
+        engine
+            .set_experience_state(&retired.id, ExperienceState::Retired)
+            .unwrap();
+        engine
+            .save_scoped_experience(
+                SaveExperienceRequest {
+                    code: Some(FailureCode::Test),
+                    ..strategy("改数据库迁移时用另一个项目的脚本")
+                },
+                Some("dir:/other".into()),
+            )
+            .unwrap();
+
+        let recalled = engine
+            .recall_proactive("帮我改一下数据库迁移，加个字段", Some("dir:/w"), 10)
+            .unwrap();
+        let mut ids: Vec<String> = recalled.iter().map(|e| e.id.to_string()).collect();
+        ids.sort();
+        let mut want = vec![yours.id.to_string(), good.id.to_string()];
+        want.sort();
+        assert_eq!(ids, want, "{recalled:#?}");
+        assert!(engine
+            .recall_proactive("今天天气怎么样", Some("dir:/w"), 10)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn recalled_entries_stay_within_400_chars() {
+        let engine = engine();
+        for i in 0..6 {
+            proven(
+                &engine,
+                &format!("部署服务第{i}条：{}", "先在预发环境验证再上线。".repeat(15)),
+                4,
+                4,
+            );
+        }
+        let recalled = engine.recall_proactive("帮我部署服务", None, 10).unwrap();
+        let total: usize = recalled.iter().map(|e| e.body.chars().count()).sum();
+        assert!(total <= MAX_PROACTIVE_CHARS, "{total}");
+        assert!(recalled.len() >= 2, "{recalled:#?}");
+        assert!(recalled.last().unwrap().body.ends_with('…'));
+    }
+
+    #[test]
+    fn a_rule_pushed_out_of_the_rules_block_can_still_be_a_reminder() {
+        let (engine, _room) = engine_with_room();
+        engine
+            .save_experience(strategy("部署服务前先跑冒烟测试"))
+            .unwrap();
+        for n in 0..MAX_PROMPT_RULES {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            engine
+                .quick_save_experience(QuickSaveExperienceRequest {
+                    body: format!("规矩第 {n} 条"),
+                    scope: None,
+                    message_id: None,
+                })
+                .unwrap();
+        }
+        assert!(!engine.user_rules_block(None).unwrap().contains("冒烟测试"));
+        let (block, _) = engine.experience_reminders("帮我部署服务", None).unwrap();
+        assert!(block.contains("部署服务前先跑冒烟测试"), "{block}");
+    }
+
+    #[test]
+    fn reminders_skip_rules_already_in_the_prompt_and_cites_leave_the_score_alone() {
+        let engine = engine();
+        engine
+            .save_experience(strategy("部署服务前先跑冒烟测试"))
+            .unwrap();
+        let good = proven(&engine, "部署服务时先看磁盘还剩多少", 2, 2);
+        let (block, recalled) = engine
+            .experience_reminders("帮我部署服务", Some("dir:/w"))
+            .unwrap();
+        assert!(block.starts_with("## 历史经验提醒"), "{block}");
+        assert!(block.contains("部署服务时先看磁盘还剩多少"), "{block}");
+        assert!(!block.contains("冒烟测试"), "{block}");
+        assert_eq!(recalled.len(), 1);
+
+        engine
+            .record_experience_cites(std::slice::from_ref(&good.id))
+            .unwrap();
+        let after = engine.get_experience(&good.id).unwrap();
+        assert_eq!(after.cites, 1);
+        assert_eq!((after.uses, after.wins), (good.uses, good.wins));
+        assert_eq!(after.updated_at, good.updated_at);
+    }
+
+    #[test]
+    fn keywords_cut_chinese_into_threes_and_keep_english_words() {
+        assert_eq!(keywords("改用pnpm安装, go"), vec!["pnpm"]);
+        assert_eq!(keywords("数据库迁移"), vec!["数据库", "据库迁", "库迁移"]);
     }
 }

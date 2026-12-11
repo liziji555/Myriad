@@ -902,6 +902,15 @@ async fn turn(
         }
     }
     inbox.rest.trace = trace.clone();
+    // 这一轮要做的事，开工前按它找历史经验提醒。
+    let said = inbox
+        .first
+        .iter()
+        .flatten()
+        .map(|input| input.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut recalled = vec![];
 
     let observer = RoomObserver {
         shared: shared.clone(),
@@ -1003,6 +1012,13 @@ async fn turn(
                 base_system_prompt.push_str("\n\n");
                 base_system_prompt.push_str(rules.trim_end());
             }
+            let (reminders, injected) =
+                crate::experience_reminders(shared, room_id, share.as_deref(), said).await;
+            if !reminders.is_empty() {
+                base_system_prompt.push_str("\n\n");
+                base_system_prompt.push_str(reminders.trim_end());
+            }
+            recalled = injected;
             #[cfg(feature = "team-orchestration")]
             if bot.is_master {
                 base_system_prompt.push_str(crate::master::MASTER_ACTIONS_GUIDE);
@@ -1416,6 +1432,12 @@ async fn turn(
         ),
         Ok(TurnEnd::Failed(reason)) | Err(reason) => (MessageState::Failed, Some(reason)),
     };
+    crate::cite_experiences(
+        shared,
+        recalled,
+        &observer.failures(),
+        state == MessageState::Complete,
+    );
     if let (Some(trace), Some(path)) = (trace, trace_path) {
         save_turn_trace(trace, path, state, error.as_deref(), inbox.rest.steered);
     }
@@ -2747,6 +2769,24 @@ impl RoomObserver {
         if changed {
             self.save_steps().await;
         }
+    }
+
+    /// 这一轮里失败的工具调用各自的失败签名。
+    pub(crate) fn failures(&self) -> Vec<sa_protocol::FailureSignature> {
+        #[cfg(feature = "team-orchestration")]
+        let calls = self.observed_tool_calls();
+        #[cfg(not(feature = "team-orchestration"))]
+        let calls: Vec<_> = self
+            .steps
+            .lock()
+            .unwrap()
+            .iter()
+            .map(crate::observer::ObservedToolCall::from_tool_step)
+            .collect();
+        calls
+            .iter()
+            .filter_map(crate::observer::classify_tool_call_failure)
+            .collect()
     }
 
     /// 导出供观察器分析的工具调用列表（自动排除观察器自身执行的验收命令，并携带原始参数规范化指纹）。
