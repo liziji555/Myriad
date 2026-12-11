@@ -25,8 +25,8 @@ const MAX_SKILL_NAME_CHARS: usize = 40;
 const MAX_DESCRIPTION_CHARS: usize = 200;
 const STEP_CHARS: usize = 160;
 const SAID_CHARS: usize = 300;
-/// 不算干活的步骤：开工位、排队、思考、插话这些是 Myriad 自己记的。
-const BOOKKEEPING_TOOLS: &[&str] = &["harness", "workdir", "think", "steer"];
+/// 不算干活的步骤：开工位、排队、思考、插话是 Myriad 自己记的；`todo` 只是更新计划。
+const BOOKKEEPING_TOOLS: &[&str] = &["harness", "workdir", "think", "steer", "todo"];
 /// 你换了 harness 时说的这些话，算是在否定上一轮内置 Bot 的结果。
 const DENIALS: &[&str] = &[
     "不对",
@@ -125,6 +125,13 @@ impl ChatTurn {
         DENIALS.iter().any(|d| said.contains(d))
     }
 
+    fn workdir(&self) -> &str {
+        self.records[0]
+            .get("workdir")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
     /// 这一轮在轨迹目录里的相对位置，写进 `source_trace`。
     pub fn source_trace(&self) -> String {
         format!("{ROOM_TRACES}/{}/{}", self.room, self.message)
@@ -202,11 +209,10 @@ pub fn find_mentor_pairs(traces: &Path, now: i64) -> Vec<MentorPair> {
 /// 大师那一轮的工具步骤，一行一步：「工具（结果）：做了什么」。
 /// 工作目录换成 `.`、家目录换成 `~`，密钥隐去，每步截短。
 pub fn mentor_steps(turn: &ChatTurn) -> Vec<String> {
-    let workdir = turn.records[0]
-        .get("workdir")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    steps(turn, &[turn.workdir()])
+}
+
+fn steps(turn: &ChatTurn, workdirs: &[&str]) -> Vec<String> {
     turn.work_calls()
         .take(MAX_MENTOR_STEPS)
         .map(|call| {
@@ -218,7 +224,7 @@ pub fn mentor_steps(turn: &ChatTurn) -> Vec<String> {
                 .filter(|t| !t.trim().is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| key_argument(&call["input"]));
-            let what = scrub(&what, &workdir);
+            let what = scrub(&what, workdirs);
             if what.is_empty() {
                 format!("{tool}（{state}）")
             } else {
@@ -255,11 +261,13 @@ fn key_argument(input: &Value) -> String {
 }
 
 /// 去掉项目里的敏感信息：工作目录、家目录、密钥；压成一行再截短。
-fn scrub(text: &str, workdir: &str) -> String {
+fn scrub(text: &str, workdirs: &[&str]) -> String {
     let mut out = redact_secrets(text);
-    let workdir = workdir.trim_end_matches(['/', '\\']);
-    if workdir.len() > 1 {
-        out = out.replace(workdir, ".");
+    for workdir in workdirs {
+        let workdir = workdir.trim_end_matches(['/', '\\']);
+        if workdir.len() > 1 {
+            out = out.replace(workdir, ".");
+        }
     }
     for home in [
         r"/home/[^/\s]+",
@@ -283,11 +291,9 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// 给模型的素材：内置那一轮怎么没做成、大师那一轮的工具步骤。只有步骤，不带外部 harness 的提示词和回复原文。
+/// 两轮的工作目录都要去掉：外部 harness 常在自己的独立目录里干活。
 pub fn mentor_material(pair: &MentorPair) -> String {
-    let workdir = pair.stumble.records[0]
-        .get("workdir")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let workdir = &[pair.stumble.workdir(), pair.mentor.workdir()][..];
     let mut out = String::new();
     out.push_str(&format!(
         "## 内置 Bot 那一轮（{}）\n你说：{}\n",
@@ -304,7 +310,7 @@ pub fn mentor_material(pair: &MentorPair) -> String {
     if !error.is_empty() {
         out.push_str(&format!("出错：{}\n", scrub(error, workdir)));
     }
-    for step in mentor_steps(&pair.stumble).iter().take(10) {
+    for step in steps(&pair.stumble, workdir).iter().take(10) {
         out.push_str(&format!("- {step}\n"));
     }
     out.push_str(&format!(
@@ -315,7 +321,7 @@ pub fn mentor_material(pair: &MentorPair) -> String {
             .take(SAID_CHARS)
             .collect::<String>()
     ));
-    for (i, step) in mentor_steps(&pair.mentor).iter().enumerate() {
+    for (i, step) in steps(&pair.mentor, workdir).iter().enumerate() {
         out.push_str(&format!("{}. {step}\n", i + 1));
     }
     out
@@ -699,6 +705,47 @@ mod tests {
             "{material}"
         );
         assert!(material.contains("换成 codex 后做成的那一轮"), "{material}");
+    }
+
+    #[test]
+    fn distill_material_hides_both_workdirs_and_plan_only_turns_do_not_count() {
+        let dir = tempfile::tempdir().unwrap();
+        builtin_fail(dir.path(), "r_a", "m_1", T0);
+        let mentor = |message: &str, start: i64, tool: &str| {
+            let trace = TraceRecorder::new(json!({
+                "room": "r_a",
+                "message": message,
+                "harness": "codex",
+                "workdir": "D:\\desks\\d1",
+                "started_at": start,
+            }));
+            trace.input("在 D:\\desks\\d1\\src 里再试", false);
+            trace.tool_started_titled("c1", tool, "读 D:\\desks\\d1\\src\\lib.rs", "");
+            trace.tool_finished("c1", "ok", "");
+            trace.annotate(json!({ "outcome": "complete" }));
+            trace.push("footer", json!({ "ended_at": start + MIN }));
+            trace
+                .write(&room_trace_path(
+                    dir.path(),
+                    &RoomId::from("r_a".to_string()),
+                    &MessageId::from(message.to_string()),
+                ))
+                .unwrap();
+        };
+        // 只更新了计划，没真干活。
+        mentor("m_2", T0 + 2 * MIN, "todo");
+        assert!(find_mentor_pairs(dir.path(), T0 + 60 * MIN).is_empty());
+        std::fs::remove_file(room_trace_path(
+            dir.path(),
+            &RoomId::from("r_a".to_string()),
+            &MessageId::from("m_2".to_string()),
+        ))
+        .unwrap();
+        mentor("m_3", T0 + 2 * MIN, "read");
+        let pair = find_mentor_pairs(dir.path(), T0 + 60 * MIN).remove(0);
+        let material = mentor_material(&pair);
+        assert!(!material.contains("desks"), "{material}");
+        assert!(material.contains("读 .\\src\\lib.rs"), "{material}");
     }
 
     #[test]
