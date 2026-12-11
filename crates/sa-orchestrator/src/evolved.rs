@@ -325,7 +325,8 @@ async fn apply(
             self_test(&dir).await?;
         }
         for name in &gone {
-            match plugins.remove(name, true).await {
+            // 留着插件的 data/：切回来时数据和设置还在。
+            match plugins.remove(name, false).await {
                 Ok(()) | Err(PluginError::NotFound(_)) => {}
                 Err(error) => return Err(plugin_error(error)),
             }
@@ -540,7 +541,7 @@ mod tests {
             .plugins
             .installed_versions(EVOLVED_SKILLS_PLUGIN)
             .is_empty());
-        assert!(!w.root.join("plugins").join(EVOLVED_SKILLS_PLUGIN).exists());
+        assert!(!w.root.join("plugins").join(EVOLVED_SKILLS_PLUGIN).join("1.0.0").exists());
     }
 
     #[tokio::test]
@@ -582,7 +583,8 @@ mod tests {
             .unwrap();
         assert!(w.plugins.status().iter().all(|s| s.name != "rm-guard"));
         assert!(!w.plugins.has_hooks());
-        assert!(!w.root.join("plugins/rm-guard").exists(), "回滚后不留文件");
+        assert!(w.plugins.installed_versions("rm-guard").is_empty(), "回滚后不留代码");
+        assert!(!w.root.join("plugins/rm-guard/0.1.0").exists());
         w.plugins.shutdown_all().await;
     }
 
