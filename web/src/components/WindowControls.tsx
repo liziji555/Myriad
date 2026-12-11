@@ -47,6 +47,24 @@ export function WindowControls() {
       if (event.key === "F11" && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         chrome("fullscreen");
+        return;
+      }
+      if (event.altKey && event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        chrome("pin");
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        if (event.key === "=" || event.key === "+") {
+          event.preventDefault();
+          chrome("zoom_in");
+        } else if (event.key === "-") {
+          event.preventDefault();
+          chrome("zoom_out");
+        } else if (event.key === "0") {
+          event.preventDefault();
+          chrome("zoom_reset");
+        }
       }
     };
     document.addEventListener("mousedown", onDown);

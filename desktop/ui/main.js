@@ -15,3 +15,4 @@ const run = (command) =>
   });
 $("retry").addEventListener("click", () => run("retry"));
 $("pick").addEventListener("click", () => run("pick_workdir"));
+$("open-data").addEventListener("click", () => run("open_data_dir"));

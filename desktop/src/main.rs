@@ -123,6 +123,10 @@ struct Shell {
     link: Mutex<Link>,
     /// 主窗口里能开的页面是哪几个来源：本机服务的，和隧道这头的。只有它们能调命令。
     homes: Mutex<Vec<String>>,
+    /// 当前缩放倍率（0.75..=1.50），退出或调整时持久化到 desktop.json。
+    zoom: Mutex<f64>,
+    /// 主窗口是否置顶显示。
+    always_on_top: Mutex<bool>,
 }
 
 impl Shell {
@@ -224,6 +228,9 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let initial_zoom = read_remembered(&data_dir.root().join("desktop.json"))
+        .zoom
+        .unwrap_or(1.0);
     let shell = Shell {
         args,
         data_dir,
@@ -232,6 +239,8 @@ fn main() {
         local_url: Mutex::new(None),
         link: Mutex::new(Link::default()),
         homes: Mutex::new(Vec::new()),
+        zoom: Mutex::new(initial_zoom),
+        always_on_top: Mutex::new(false),
     };
 
     let app = tauri::Builder::default()
@@ -248,6 +257,7 @@ fn main() {
             pick_key,
             pick_workdir,
             open_data_dir,
+            open_workdir,
             window_chrome,
             check_desktop_update,
             install_desktop_update,
@@ -520,6 +530,15 @@ struct Remembered {
     server: Option<SshTarget>,
     use_server: bool,
     window: Option<WindowBounds>,
+    zoom: Option<f64>,
+}
+
+const ZOOM_MIN: f64 = 0.75;
+const ZOOM_MAX: f64 = 1.50;
+const ZOOM_STEP: f64 = 0.10;
+
+fn clamp_zoom(z: f64) -> f64 {
+    ((z.clamp(ZOOM_MIN, ZOOM_MAX) * 100.0).round()) / 100.0
 }
 
 fn read_remembered(path: &Path) -> Remembered {
@@ -553,6 +572,11 @@ fn read_remembered(path: &Path) -> Remembered {
             maximized,
         })
     });
+    let zoom = value
+        .get("zoom")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|z| z.is_finite() && *z >= ZOOM_MIN && *z <= ZOOM_MAX)
+        .map(clamp_zoom);
     Remembered {
         workdir: value
             .get("workdir")
@@ -565,6 +589,7 @@ fn read_remembered(path: &Path) -> Remembered {
             .map(|target| target.with_identity(key)),
         use_server: value.get("mode").and_then(serde_json::Value::as_str) == Some("server"),
         window,
+        zoom,
     }
 }
 
@@ -593,6 +618,9 @@ fn remember(shell: &Shell, change: impl FnOnce(&mut Remembered)) {
             "height": win.height.round(),
             "maximized": win.maximized,
         });
+    }
+    if let Some(zoom) = remembered.zoom {
+        value["zoom"] = serde_json::json!(clamp_zoom(zoom));
     }
     // 第一次启动时数据目录可能还没有：照 sa 的规矩建成只有自己能进的。
     let saved = shell
@@ -932,11 +960,34 @@ async fn install_desktop_update(window: WebviewWindow) -> Result<Value, String> 
     }
 }
 
-/// 在系统的文件管理器里打开数据目录。只有本机页面能调，避免远程服务器页面打开本机目录。
+/// 在系统的文件管理器里打开数据目录。启动页或本机页面能调，避免远程服务器页面打开本机目录。
 #[tauri::command]
 fn open_data_dir(window: WebviewWindow) -> Result<(), String> {
-    from_local(&window)?;
+    if window.label() != START {
+        from_local(&window)?;
+    }
     show_data_dir(window.app_handle()).map_err(|error| error.to_string())
+}
+
+/// 在系统的文件管理器里打开当前本机工作目录。
+#[tauri::command]
+fn open_workdir(window: WebviewWindow) -> Result<(), String> {
+    from_local(&window)?;
+    show_workdir(window.app_handle())
+}
+
+fn show_workdir(handle: &AppHandle) -> Result<(), String> {
+    let dir = handle
+        .state::<Shell>()
+        .serving
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "当前没有本机工作目录".to_string())?;
+    handle
+        .opener()
+        .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|error| error.to_string())
 }
 
 fn show_data_dir(handle: &AppHandle) -> Result<(), tauri_plugin_opener::Error> {
@@ -964,6 +1015,31 @@ fn window_chrome(window: WebviewWindow, action: &str) -> Result<(), String> {
         "maximize" if window.is_maximized().unwrap_or(false) => window.unmaximize(),
         "maximize" => window.maximize(),
         "fullscreen" => window.set_fullscreen(!window.is_fullscreen().unwrap_or(false)),
+        "pin" => {
+            let shell = window.state::<Shell>();
+            let next = {
+                let mut pinned = shell.always_on_top.lock().unwrap();
+                *pinned = !*pinned;
+                *pinned
+            };
+            let res = window.set_always_on_top(next);
+            notify(window.app_handle());
+            res
+        }
+        "zoom_in" | "zoom_out" | "zoom_reset" => {
+            let shell = window.state::<Shell>();
+            let next = {
+                let mut z = shell.zoom.lock().unwrap();
+                *z = match action {
+                    "zoom_in" => clamp_zoom(*z + ZOOM_STEP),
+                    "zoom_out" => clamp_zoom(*z - ZOOM_STEP),
+                    _ => 1.0,
+                };
+                *z
+            };
+            remember(&shell, |r| r.zoom = Some(next));
+            window.set_zoom(next)
+        }
         "close" => window.close(),
         _ => return Err(format!("不认识的窗口操作：{action}")),
     }
@@ -1114,6 +1190,10 @@ fn open_main(handle: &AppHandle, shell: &Shell, url: Url) -> tauri::Result<()> {
         })
         .build()?;
     let close_handle = handle.clone();
+    let initial_zoom = *shell.zoom.lock().unwrap();
+    if (initial_zoom - 1.0).abs() > 0.01 {
+        let _ = window.set_zoom(initial_zoom);
+    }
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { .. } = event {
             save_window_state(&close_handle);
@@ -1176,6 +1256,7 @@ fn menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             .text("local", "换回本机");
     }
     let file = file
+        .text("open-workdir", "打开工作目录")
         .text("data-dir", "打开数据目录")
         .separator()
         .text("quit", "退出")
@@ -1203,6 +1284,11 @@ fn on_menu(handle: &AppHandle, event: tauri::menu::MenuEvent) {
         "local" => {
             if let Err(error) = back_to_local(handle) {
                 tracing::warn!("换不回本机：{error}");
+            }
+        }
+        "open-workdir" => {
+            if let Err(error) = show_workdir(handle) {
+                tracing::warn!("打不开工作目录：{error}");
             }
         }
         "data-dir" => {
@@ -1274,6 +1360,7 @@ mod tests {
                     height: 900.0,
                     maximized: true,
                 }),
+                zoom: None,
             }
         );
         // 记着的服务器地址不对：当没记过。

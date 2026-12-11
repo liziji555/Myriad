@@ -1,7 +1,7 @@
 [package]
 name = "sa-desktop"
 description = "Myriad 的桌面外壳：一个窗口，里面是同一个本机服务和同一个界面"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -43,4 +43,5 @@ unsafe_code = "forbid"
 opt-level = "z"
 lto = true
 codegen-units = 1
+panic = "abort"
 strip = true

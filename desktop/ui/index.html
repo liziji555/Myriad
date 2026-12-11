@@ -13,12 +13,13 @@
       <div class="actions">
         <button id="retry" type="button">重试</button>
         <button id="pick" type="button" class="secondary">换工作目录…</button>
+        <button id="open-data" type="button" class="secondary">打开数据目录</button>
       </div>
       <p id="error" class="error" hidden></p>
       <h2>常见原因</h2>
       <ul>
-        <li>已经开着一个 Myriad（包括终端里的 <code>sa serve</code>、<code>sa chat</code>）：关掉它再打开。</li>
-        <li><code>config.toml</code> 写错了：按上面的提示改好再打开。</li>
+        <li>已有 <code>sa chat</code> 或无响应的旧进程占用数据目录：关掉后再重试（运行中的 <code>sa serve</code> 桌面版会自动连接）。</li>
+        <li><code>config.toml</code> 写错了：点「打开数据目录」改好后点重试。</li>
         <li>选的工作目录打不开：点「换工作目录」另选一个。</li>
       </ul>
       <p>数据目录：<code id="data-dir"></code>（菜单「文件 → 打开数据目录」）</p>

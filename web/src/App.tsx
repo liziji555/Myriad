@@ -729,6 +729,23 @@ function Shell() {
             hint: "Obsidian / Paper / Slate",
             run: () => showPanel("theme"),
           },
+          ...(desktopInvoke()
+            ? [
+                {
+                  id: "action:desktop-pin",
+                  group: "action" as const,
+                  title: "切换窗口置顶（Always on Top）",
+                  shortcut: "Alt+Shift+P",
+                  run: () => void desktopInvoke()?.("window_chrome", { action: "pin" }).catch(() => {}),
+                },
+                {
+                  id: "action:desktop-open-workdir",
+                  group: "action" as const,
+                  title: "在文件管理器中打开当前工作目录",
+                  run: () => void desktopInvoke()?.("open_workdir").catch(() => {}),
+                },
+              ]
+            : []),
           ...THEME_PRESETS.map((preset) => ({
             id: `action:theme-${preset.id}`,
             group: "action" as const,
