@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import {
   KINDS,
@@ -13,8 +14,16 @@ import {
   type ProviderDraft,
 } from "../api/models";
 import type { ModelTier, ProviderKind, TestModelResult, TierChoice } from "../api/types";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
 
-/** 右栏的「模型」页：接哪些模型服务，三个档位各用哪个模型。保存后马上生效。 */
+const selectClass =
+  "flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+
 export function ModelsPanel() {
   const [draft, setDraft] = useState<ModelsDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -35,7 +44,7 @@ export function ModelsPanel() {
   useEffect(load, []);
 
   if (!draft) {
-    return <p className="sa-panel-empty">{error ?? "正在加载…"}</p>;
+    return <div className="p-4 text-xs text-muted-foreground">{error ?? "加载中…"}</div>;
   }
 
   const change = (next: ModelsDraft) => {
@@ -47,7 +56,6 @@ export function ModelsPanel() {
     const old = draft.providers[index].name.trim();
     const providers = draft.providers.map((p, i) => (i === index ? { ...p, ...patch } : p));
     const next = { ...draft, providers };
-    // 改了名字，用着它的档位跟着改。
     const name = patch.name?.trim();
     if (name !== undefined && name !== old) {
       for (const { id } of TIERS) {
@@ -90,160 +98,175 @@ export function ModelsPanel() {
   };
 
   return (
-    <div className="sa-members">
-      <section className="sa-links-section" aria-labelledby="sa-models-providers">
-        <h3 id="sa-models-providers" className="sa-section-title">
-          模型服务
-        </h3>
-        <p className="sa-links-hint">
-          接口选「OpenAI 兼容」能接 OpenAI、DeepSeek 和大多数中转；选「Anthropic」接 Claude 官方和兼容它的中转。API Key
-          只存在服务器上，这里不会再显示出来。
-        </p>
+    <div className="flex flex-col gap-4 p-3.5 text-xs">
+      <section className="flex flex-col gap-2.5" aria-labelledby="sa-models-providers">
+        <div className="flex items-center justify-between px-0.5">
+          <h3 id="sa-models-providers" className="text-xs font-medium text-foreground">
+            模型服务
+          </h3>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() =>
+              change({
+                ...draft,
+                providers: [
+                  ...draft.providers,
+                  { name: "", kind: "openai_compat", base_url: "", api_key: "", has_key: false, saved: false, saved_url: null },
+                ],
+              })
+            }
+          >
+            <Plus className="h-3 w-3" />
+            添加
+          </Button>
+        </div>
+
         {draft.providers.map((provider, index) => (
-          <fieldset key={index} className="sa-form sa-model-provider" aria-label={`模型服务 ${provider.name}`}>
-            <label className="sa-field">
-              <span>名字</span>
-              <input
-                value={provider.name}
-                maxLength={24}
-                spellCheck={false}
-                placeholder="比如 deepseek"
-                disabled={provider.saved}
-                title={provider.saved ? "存过的模型服务不能改名；要换名字就删掉它再加一个" : undefined}
-                onChange={(event) => setProvider(index, { name: event.target.value })}
-              />
-            </label>
-            <label className="sa-field">
-              <span>接口</span>
-              <select
-                value={provider.kind}
-                onChange={(event) => setProvider(index, { kind: event.target.value as ProviderKind })}
-              >
-                {KINDS.map(({ id, label }) => (
-                  <option key={id} value={id}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="sa-field">
-              <span>地址</span>
-              <input
-                value={provider.base_url}
-                spellCheck={false}
-                placeholder={KINDS.find((kind) => kind.id === provider.kind)?.hint}
-                onChange={(event) => setProvider(index, { base_url: event.target.value })}
-              />
-            </label>
-            <label className="sa-field">
-              <span>API Key</span>
-              <input
-                type="password"
-                value={provider.api_key}
-                autoComplete="off"
-                placeholder={
-                  keepsKey(provider) ? "已经存着，不改就留空" : provider.has_key ? "地址改了，要重新填" : "还没有填"
-                }
-                onChange={(event) => setProvider(index, { api_key: event.target.value })}
-              />
-            </label>
-            <button
-              type="button"
-              className="sa-link sa-link-danger"
-              onClick={() => change({ ...draft, providers: draft.providers.filter((_, i) => i !== index) })}
-            >
-              删掉这个模型服务
-            </button>
-          </fieldset>
+          <Card key={index}>
+            <CardContent className="flex flex-col gap-2.5 pt-3">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-col gap-1">
+                  <Label>名称</Label>
+                  <Input
+                    value={provider.name}
+                    maxLength={24}
+                    spellCheck={false}
+                    placeholder="deepseek"
+                    disabled={provider.saved}
+                    onChange={(event) => setProvider(index, { name: event.target.value })}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label>接口协议</Label>
+                  <select
+                    className={selectClass}
+                    value={provider.kind}
+                    onChange={(event) => setProvider(index, { kind: event.target.value as ProviderKind })}
+                  >
+                    {KINDS.map(({ id, label }) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label>Base URL</Label>
+                <Input
+                  value={provider.base_url}
+                  spellCheck={false}
+                  placeholder={KINDS.find((kind) => kind.id === provider.kind)?.hint}
+                  onChange={(event) => setProvider(index, { base_url: event.target.value })}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label>API Key</Label>
+                <Input
+                  type="password"
+                  value={provider.api_key}
+                  autoComplete="off"
+                  placeholder={
+                    keepsKey(provider) ? "已保存，留空不变" : provider.has_key ? "地址已改，请重填" : "输入 API Key"
+                  }
+                  onChange={(event) => setProvider(index, { api_key: event.target.value })}
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="text-destructive hover:text-destructive"
+                  onClick={() => change({ ...draft, providers: draft.providers.filter((_, i) => i !== index) })}
+                >
+                  <Trash2 className="h-3 w-3" />
+                  删除
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
         ))}
-        <button
-          type="button"
-          className="sa-button sa-button-quiet"
-          onClick={() =>
-            change({
-              ...draft,
-              providers: [
-                ...draft.providers,
-                { name: "", kind: "openai_compat", base_url: "", api_key: "", has_key: false, saved: false, saved_url: null },
-              ],
-            })
-          }
-        >
-          添加模型服务
-        </button>
       </section>
 
-      <section className="sa-links-section" aria-labelledby="sa-models-tiers">
-        <h3 id="sa-models-tiers" className="sa-section-title">
-          三个档位
+      <Separator />
+
+      <section className="flex flex-col gap-2.5" aria-labelledby="sa-models-tiers">
+        <h3 id="sa-models-tiers" className="px-0.5 text-xs font-medium text-foreground">
+          档位映射
         </h3>
-        <p className="sa-links-hint">每个 Bot 选一个档位，这里定每个档位实际用哪个模型。</p>
         {TIERS.map(({ id, label, note }) => {
           const choice = draft[id];
           const result = results[id];
           return (
-            <fieldset key={id} className="sa-form sa-model-provider" aria-label={`「${label}」档`}>
-              <legend className="sa-model-tier">
-                {label}
-                <span>{note}</span>
-              </legend>
-              <label className="sa-field">
-                <span>模型服务</span>
-                <select value={choice.provider} onChange={(event) => setTier(id, { provider: event.target.value })}>
-                  {!draft.providers.some((p) => p.name.trim() === choice.provider) && <option value="">请选择</option>}
-                  {draft.providers
-                    .filter((p) => p.name.trim() !== "")
-                    .map((p) => (
-                      <option key={p.name} value={p.name.trim()}>
-                        {p.name.trim()}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <label className="sa-field">
-                <span>模型</span>
-                <input
-                  value={choice.model}
-                  spellCheck={false}
-                  placeholder="模型服务那边的模型名字"
-                  onChange={(event) => setTier(id, { model: event.target.value })}
-                />
-              </label>
-              <button
-                type="button"
-                className="sa-button sa-button-quiet"
-                disabled={testing !== null || choice.model.trim() === ""}
-                onClick={() => void test(id)}
-              >
-                {testing === id ? "正在测试…" : "测试"}
-              </button>
-              {result && (
-                <p className="sa-routine-last" data-result={result.ok ? "ok" : "failed"} role="status">
-                  {result.ok ? `通了，模型回的是：${result.message}` : `没通：${result.message}`}
-                </p>
-              )}
-            </fieldset>
+            <Card key={id}>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle>{label}</CardTitle>
+                  <span className="text-[11px] text-muted-foreground">{note}</span>
+                </div>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    className={selectClass}
+                    aria-label={`${label} 服务`}
+                    value={choice.provider}
+                    onChange={(event) => setTier(id, { provider: event.target.value })}
+                  >
+                    {!draft.providers.some((p) => p.name.trim() === choice.provider) && <option value="">选择服务</option>}
+                    {draft.providers
+                      .filter((p) => p.name.trim() !== "")
+                      .map((p) => (
+                        <option key={p.name} value={p.name.trim()}>
+                          {p.name.trim()}
+                        </option>
+                      ))}
+                  </select>
+                  <Input
+                    aria-label={`${label} 模型`}
+                    value={choice.model}
+                    spellCheck={false}
+                    placeholder="模型 ID"
+                    onChange={(event) => setTier(id, { model: event.target.value })}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={testing !== null || choice.model.trim() === ""}
+                    onClick={() => void test(id)}
+                  >
+                    {testing === id ? "测试中…" : "连通测试"}
+                  </Button>
+                  {result && (
+                    <Badge variant={result.ok ? "secondary" : "destructive"} className="max-w-[200px] truncate">
+                      {result.ok ? `正常：${result.message}` : `失败：${result.message}`}
+                    </Badge>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
           );
         })}
       </section>
 
       {(error ?? problem) && (
-        <p className="sa-form-error" role="alert">
+        <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
           {error ?? problem}
-        </p>
+        </div>
       )}
-      {saved && (
-        <p className="sa-links-hint" role="status">
-          已保存，下一条消息就用新的设置。
-        </p>
-      )}
-      <div className="sa-form-actions">
-        <button type="button" className="sa-button" disabled={busy || problem !== null} onClick={() => void save()}>
-          {busy ? "保存中…" : "保存"}
-        </button>
-        <button type="button" className="sa-button sa-button-quiet" disabled={busy} onClick={load}>
-          重新读取
-        </button>
+
+      <div className="flex items-center gap-2">
+        <Button size="sm" disabled={busy || problem !== null} onClick={() => void save()}>
+          {busy ? "保存中…" : "保存配置"}
+        </Button>
+        <Button variant="outline" size="sm" disabled={busy} onClick={load}>
+          <RefreshCw className="h-3 w-3" />
+          重置
+        </Button>
+        {saved && <span className="text-[11px] text-muted-foreground">已保存</span>}
       </div>
     </div>
   );

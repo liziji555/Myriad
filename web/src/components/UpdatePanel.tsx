@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
+import { ArrowRight, ExternalLink, RefreshCw, X } from "lucide-react";
 import { api } from "../api/client";
 import type { DesktopState, DesktopUpdateInfo } from "../api/desktop";
 import type { UpdateStatus } from "../api/types";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 
 interface Props {
   serverVersion: string | null;
@@ -13,7 +17,6 @@ interface Props {
   onClose(): void;
 }
 
-/** 检查更新与一键同步更新（远端服务端 + 本机桌面版）。 */
 export function UpdatePanel({
   serverVersion,
   desktop,
@@ -44,7 +47,7 @@ export function UpdatePanel({
           setServerUpdate(found);
         },
         (cause: unknown) => {
-          errors.push(`服务端检查失败：${cause instanceof Error ? cause.message : String(cause)}`);
+          errors.push(`服务端：${cause instanceof Error ? cause.message : String(cause)}`);
         },
       ),
     ];
@@ -57,7 +60,7 @@ export function UpdatePanel({
             setDesktopUpdate(found);
           },
           (cause: unknown) => {
-            errors.push(`桌面版检查失败：${cause instanceof Error ? cause.message : String(cause)}`);
+            errors.push(`桌面版：${cause instanceof Error ? cause.message : String(cause)}`);
           },
         ),
       );
@@ -71,7 +74,6 @@ export function UpdatePanel({
 
   useEffect(() => {
     void checkAll();
-    // 面板打开时主动查一次最新 Release。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -85,7 +87,7 @@ export function UpdatePanel({
 
   const updateServer = async () => {
     setError(null);
-    setNotice("正在下载并校验服务端更新包…");
+    setNotice("正在下载并校验服务端更新…");
     const result = await api.applyUpdate();
     setNotice(result.message);
     return result;
@@ -94,7 +96,7 @@ export function UpdatePanel({
   const updateDesktop = async () => {
     if (!invokeDesktop) return;
     setError(null);
-    setNotice("正在下载并校验桌面更新包，完成后将自动就地更新并重启…");
+    setNotice("正在下载并校验桌面更新…");
     const result = (await invokeDesktop("install_desktop_update")) as {
       version: string;
       path: string;
@@ -102,8 +104,8 @@ export function UpdatePanel({
     };
     setNotice(
       result.silent
-        ? `桌面版 v${result.version} 已校验完成，正在自动更新并重启 Myriad…`
-        : `桌面版 v${result.version} 安装包已校验并启动（${result.path}）。`,
+        ? `桌面版 v${result.version} 已校验，正在自动重启更新…`
+        : `桌面版 v${result.version} 安装包已启动（${result.path}）。`,
     );
   };
 
@@ -118,7 +120,7 @@ export function UpdatePanel({
       } else {
         const res = await updateServer();
         if (desktopUpdate?.can_download) {
-          setNotice(`${res.message} 正在下载桌面版更新包…`);
+          setNotice(`${res.message} 正在下载桌面版…`);
           await updateDesktop();
         }
       }
@@ -134,7 +136,6 @@ export function UpdatePanel({
   const isRemote = remoteServer !== null;
   const isDesktopLocal = Boolean(invokeDesktop && !isRemote);
 
-  // 本机桌面模式下内置服务随桌面版一起打包，不需要单独更新服务端。
   const showServerUpdate = !isDesktopLocal && Boolean(serverUpdate?.can_self_update);
   const showDesktopUpdate = Boolean(invokeDesktop && desktopUpdate?.can_download);
   const canSyncBoth = showServerUpdate && showDesktopUpdate;
@@ -145,155 +146,148 @@ export function UpdatePanel({
 
   return (
     <div
-      className="sa-palette-backdrop"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
       onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}
     >
-      <div className="sa-connect-panel sa-update-panel" role="dialog" aria-modal="true" aria-label="检查更新">
-        <header className="sa-connect-head">
-          <h2>软件更新</h2>
-          <button type="button" className="sa-link" disabled={busy !== null} onClick={onClose} aria-label="关闭">
-            关闭
-          </button>
+      <div
+        className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label="软件更新"
+      >
+        <header className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-sm font-semibold text-foreground">软件更新</h2>
+          <Button variant="ghost" size="icon" disabled={busy !== null} onClick={onClose} aria-label="关闭">
+            <X className="h-4 w-4" />
+          </Button>
         </header>
 
-        <section className="sa-update-body">
-          <div className="sa-update-cards">
+        <section className="flex flex-col gap-3 overflow-y-auto p-4 text-xs">
+          <div className="flex flex-col gap-2">
             {!isDesktopLocal && (
-              <div className="sa-update-card">
-                <div className="sa-update-card-head">
-                  <span className="sa-update-card-title">
-                    {remoteServer ? `远端服务端（${remoteServer}）` : "服务端（sa）"}
-                  </span>
-                  <StatusPill
-                    checking={checking}
-                    available={Boolean(serverUpdate?.available)}
-                    hasLatest={Boolean(serverUpdate?.latest)}
-                  />
-                </div>
-                <div className="sa-update-card-ver">
-                  <span>当前 v{serverCurrent}</span>
-                  {serverUpdate?.latest && serverUpdate.available && (
-                    <>
-                      <span className="sa-update-arrow">→</span>
-                      <strong>最新 v{serverUpdate.latest}</strong>
-                    </>
-                  )}
-                </div>
-              </div>
+              <Card>
+                <CardContent className="flex flex-col gap-1.5 pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      {remoteServer ? `远端服务端（${remoteServer}）` : "服务端（sa）"}
+                    </span>
+                    <StatusPill
+                      checking={checking}
+                      available={Boolean(serverUpdate?.available)}
+                      hasLatest={Boolean(serverUpdate?.latest)}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                    <span>v{serverCurrent}</span>
+                    {serverUpdate?.latest && serverUpdate.available && (
+                      <>
+                        <ArrowRight className="h-3 w-3" />
+                        <strong className="text-foreground">v{serverUpdate.latest}</strong>
+                      </>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
             )}
 
             {invokeDesktop && (
-              <div className="sa-update-card">
-                <div className="sa-update-card-head">
-                  <span className="sa-update-card-title">
-                    {isDesktopLocal ? "Myriad 桌面版（含内置本机服务）" : "本机桌面版"}
-                  </span>
-                  <StatusPill
-                    checking={checking}
-                    available={Boolean(desktopUpdate?.available)}
-                    hasLatest={Boolean(desktopUpdate?.latest)}
-                  />
-                </div>
-                <div className="sa-update-card-ver">
-                  <span>当前 v{desktopCurrent}</span>
-                  {desktopUpdate?.latest && desktopUpdate.available && (
-                    <>
-                      <span className="sa-update-arrow">→</span>
-                      <strong>最新 v{desktopUpdate.latest}</strong>
-                    </>
-                  )}
-                </div>
-              </div>
+              <Card>
+                <CardContent className="flex flex-col gap-1.5 pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      {isDesktopLocal ? "Myriad 桌面版" : "本机桌面版"}
+                    </span>
+                    <StatusPill
+                      checking={checking}
+                      available={Boolean(desktopUpdate?.available)}
+                      hasLatest={Boolean(desktopUpdate?.latest)}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                    <span>v{desktopCurrent}</span>
+                    {desktopUpdate?.latest && desktopUpdate.available && (
+                      <>
+                        <ArrowRight className="h-3 w-3" />
+                        <strong className="text-foreground">v{desktopUpdate.latest}</strong>
+                      </>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
             )}
           </div>
 
           {serverUpdate?.notes && (
-            <div className="sa-update-notes-wrap">
-              <div className="sa-update-section-label">更新说明</div>
-              <pre className="sa-update-notes">{serverUpdate.notes}</pre>
-            </div>
+            <pre className="max-h-40 overflow-y-auto rounded-md border border-border bg-muted/40 p-2.5 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap">
+              {serverUpdate.notes}
+            </pre>
           )}
 
           {(canSyncBoth || showServerUpdate || showDesktopUpdate) && (
-            <div className="sa-update-primary">
+            <div className="flex flex-wrap items-center gap-2">
               {canSyncBoth && (
-                <button
-                  type="button"
-                  className="sa-button sa-update-btn"
-                  disabled={busy !== null || checking}
-                  onClick={() => void runAction("both")}
-                >
-                  {busy === "both" ? "正在同步更新…" : "同步更新服务端与桌面版"}
-                </button>
+                <Button size="sm" disabled={busy !== null || checking} onClick={() => void runAction("both")}>
+                  {busy === "both" ? "同步更新中…" : "同步更新全部"}
+                </Button>
               )}
               {showServerUpdate && (
-                <button
-                  type="button"
-                  className={canSyncBoth ? "sa-button sa-button-quiet sa-update-btn" : "sa-button sa-update-btn"}
+                <Button
+                  variant={canSyncBoth ? "outline" : "default"}
+                  size="sm"
                   disabled={busy !== null || checking}
                   onClick={() => void runAction("server")}
                 >
-                  {busy === "server"
-                    ? "正在更新服务端…"
-                    : canSyncBoth
-                      ? "仅更新服务端"
-                      : "更新服务端"}
-                </button>
+                  {busy === "server" ? "更新中…" : canSyncBoth ? "仅更新服务端" : "更新服务端"}
+                </Button>
               )}
               {showDesktopUpdate && (
-                <button
-                  type="button"
-                  className={canSyncBoth ? "sa-button sa-button-quiet sa-update-btn" : "sa-button sa-update-btn"}
+                <Button
+                  variant={canSyncBoth ? "outline" : "default"}
+                  size="sm"
                   disabled={busy !== null || checking}
                   onClick={() => void runAction("desktop")}
                 >
                   {busy === "desktop"
-                    ? "正在下载并更新…"
+                    ? "下载中…"
                     : canSyncBoth
                       ? "仅更新桌面版"
                       : desktopUpdate?.latest
-                        ? `立即更新到 v${desktopUpdate.latest}`
-                        : "立即更新桌面版"}
-                </button>
+                        ? `更新至 v${desktopUpdate.latest}`
+                        : "更新桌面版"}
+                </Button>
               )}
             </div>
           )}
 
-          <div className="sa-update-secondary">
-            <button
-              type="button"
-              className="sa-button sa-button-quiet sa-update-btn"
-              disabled={busy !== null || checking}
-              onClick={() => void checkAll()}
-            >
-              {checking ? "正在检查…" : "重新检查"}
-            </button>
+          <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
+            <Button variant="outline" size="xs" disabled={busy !== null || checking} onClick={() => void checkAll()}>
+              <RefreshCw className="h-3 w-3" />
+              {checking ? "检查中…" : "重新检查"}
+            </Button>
             {releaseUrl && /^https?:\/\//i.test(releaseUrl) && (
-              <a className="sa-link sa-update-link" href={releaseUrl} target="_blank" rel="noreferrer">
-                查看 GitHub 发布页 ↗
+              <a
+                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                href={releaseUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                GitHub Releases
+                <ExternalLink className="h-3 w-3" />
               </a>
             )}
           </div>
 
-          <p className="sa-links-hint">
-            {isRemote
-              ? "当前已连接远端服务器：点击同步更新会自动更新服务器并重启服务，同时就地更新本机桌面端。"
-              : isDesktopLocal
-                ? "当前处于本机模式：桌面版已内置本机服务，直接更新桌面版即可。如需更新远端 VPS，请先点击左下角切换到服务器。"
-                : "更新包均会核对 GitHub Release 的 SHA256SUMS.txt；服务端以 systemd 常驻运行时会自动重启生效。"}
-          </p>
+          {notice && (
+            <div role="status" className="rounded-md border border-border bg-muted/50 px-3 py-2 text-foreground">
+              {notice}
+            </div>
+          )}
+          {error && (
+            <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
+              {error}
+            </div>
+          )}
         </section>
-
-        {notice && (
-          <p className="sa-update-notice" role="status">
-            {notice}
-          </p>
-        )}
-        {error && (
-          <p className="sa-form-error" role="alert">
-            {error}
-          </p>
-        )}
       </div>
     </div>
   );
@@ -308,14 +302,8 @@ function StatusPill({
   available: boolean;
   hasLatest: boolean;
 }) {
-  if (checking) {
-    return <span className="sa-update-pill">检查中…</span>;
-  }
-  if (available) {
-    return <span className="sa-update-pill" data-state="available">可更新</span>;
-  }
-  if (hasLatest) {
-    return <span className="sa-update-pill" data-state="latest">已是最新</span>;
-  }
-  return <span className="sa-update-pill">未发现发布</span>;
+  if (checking) return <Badge variant="outline">检查中…</Badge>;
+  if (available) return <Badge variant="default">可更新</Badge>;
+  if (hasLatest) return <Badge variant="secondary">已是最新</Badge>;
+  return <Badge variant="outline">无发布</Badge>;
 }

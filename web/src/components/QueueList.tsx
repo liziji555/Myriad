@@ -1,23 +1,22 @@
 import { useState, type KeyboardEvent } from "react";
+import { ArrowDown, ArrowUp, Pencil, X } from "lucide-react";
 import type { EditQueuedRequest, QueuedId, QueuedInput } from "../api/types";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 
 interface Props {
   items: readonly QueuedInput[];
-  /** 改字或挪一位，做成了返回 `true`。出错由外面显示。 */
   onEdit(id: QueuedId, edit: EditQueuedRequest): Promise<boolean>;
   onCancel(id: QueuedId): Promise<boolean>;
 }
 
-/** 待发队列：输入框上面一排，排在前面的先发。已经发出去的就不在这里了，改不了也取消不了。 */
 export function QueueList({ items, onEdit, onCancel }: Props) {
   const [editing, setEditing] = useState<{ id: QueuedId; text: string } | null>(null);
   if (items.length === 0) return null;
-  // 正在改的那句发出去了：编辑框跟着消失。
   const open = editing && items.some((item) => item.id === editing.id) ? editing : null;
 
   const save = async () => {
     if (!open || open.text.trim() === "") return;
-    // 没改成（比如太长）：编辑框留着，改好的字不丢。
     if (await onEdit(open.id, { content: open.text })) setEditing(null);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -32,63 +31,84 @@ export function QueueList({ items, onEdit, onCancel }: Props) {
   };
 
   return (
-    <section className="sa-queue" aria-label="待发队列">
-      <p className="sa-queue-title">
-        待发 {items.length} 句 · 正在说的 Bot 都说完了按顺序发，停止不会清掉
+    <section
+      className="mx-auto mb-2 w-full max-w-[820px] rounded-lg border border-border bg-card px-3 py-2 text-xs"
+      aria-label="待发队列"
+    >
+      <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+        待发队列 · {items.length} 条
       </p>
-      <ol className="sa-queue-list">
+      <ol className="flex flex-col divide-y divide-border">
         {items.map((item, index) => (
-          <li key={item.id} className="sa-queue-item">
-            <span className="sa-queue-index">{index + 1}</span>
+          <li key={item.id} className="flex items-start gap-2 py-1.5 first:pt-0 last:pb-0">
+            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded bg-muted font-mono text-[10px] text-muted-foreground">
+              {index + 1}
+            </span>
             {open?.id === item.id ? (
-              <textarea
-                className="sa-queue-edit"
-                aria-label="改这一句"
+              <Textarea
+                aria-label="编辑待发消息"
                 rows={2}
                 autoFocus
+                className="min-h-[52px] flex-1"
                 value={open.text}
                 onChange={(event) => setEditing({ id: item.id, text: event.target.value })}
                 onKeyDown={onKeyDown}
               />
             ) : (
-              <span className="sa-queue-text">{item.content}</span>
+              <span className="min-w-0 flex-1 text-foreground leading-relaxed break-words">
+                {item.content}
+              </span>
             )}
-            <span className="sa-queue-actions">
+            <span className="flex shrink-0 items-center gap-0.5">
               {open?.id === item.id ? (
                 <>
-                  <button type="button" disabled={open.text.trim() === ""} onClick={() => void save()}>
+                  <Button size="xs" disabled={open.text.trim() === ""} onClick={() => void save()}>
                     保存
-                  </button>
-                  <button type="button" onClick={() => setEditing(null)}>
-                    不改了
-                  </button>
+                  </Button>
+                  <Button variant="ghost" size="xs" onClick={() => setEditing(null)}>
+                    取消
+                  </Button>
                 </>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    aria-label="往前挪"
-                    title="往前挪"
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6"
+                    aria-label="上移"
                     disabled={index === 0}
                     onClick={() => void onEdit(item.id, { offset: -1 })}
                   >
-                    ↑
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="往后挪"
-                    title="往后挪"
+                    <ArrowUp className="h-3 w-3" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6"
+                    aria-label="下移"
                     disabled={index === items.length - 1}
                     onClick={() => void onEdit(item.id, { offset: 1 })}
                   >
-                    ↓
-                  </button>
-                  <button type="button" onClick={() => setEditing({ id: item.id, text: item.content })}>
-                    改
-                  </button>
-                  <button type="button" onClick={() => void onCancel(item.id)}>
-                    取消
-                  </button>
+                    <ArrowDown className="h-3 w-3" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6"
+                    aria-label="编辑"
+                    onClick={() => setEditing({ id: item.id, text: item.content })}
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6"
+                    aria-label="取消发送"
+                    onClick={() => void onCancel(item.id)}
+                  >
+                    <X className="h-3 w-3" />
+                  </Button>
                 </>
               )}
             </span>

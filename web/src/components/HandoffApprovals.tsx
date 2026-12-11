@@ -1,8 +1,10 @@
+import { ExternalLink } from "lucide-react";
 import { approvalChoices } from "../api/approvals";
 import type { PendingApproval } from "../api/orgchart";
 import type { ApprovalDecision, ApprovalId, Bot, Room, RoomId } from "../api/types";
 import { BotAvatar } from "./BotAvatar";
 import { ApprovalCard } from "./Timeline";
+import { Button } from "@/components/ui/button";
 
 interface Props {
   approvals: readonly PendingApproval[];
@@ -12,30 +14,32 @@ interface Props {
   onOpenRoom(roomId: RoomId): void;
 }
 
-/**
- * 从这个房间派出去的活里，有 Bot 在自己的房间等人批准：把审批卡搬到这里，不用切过去也能批。
- * 没有就什么都不画。
- */
 export function HandoffApprovals({ approvals, bots, rooms, onDecide, onOpenRoom }: Props) {
   if (approvals.length === 0) return null;
-  const name = (id: string) => bots.find((bot) => bot.id === id)?.name ?? "已删掉的 Bot";
+  const name = (id: string) => bots.find((bot) => bot.id === id)?.name ?? "已删除 Bot";
   return (
-    <ul className="sa-handoff-approvals" aria-label="派出去的活在等你批准">
+    <ul
+      className="mx-auto flex w-full max-w-[820px] flex-col gap-2 px-4 pt-3"
+      aria-label="跨房间待审批"
+    >
       {approvals.map((item) => (
-        <li key={item.approval.id}>
-          <div className="sa-handoff-approval-head">
-            <BotAvatar id={item.handoff.to_bot_id} name={name(item.handoff.to_bot_id)} state="waiting" size={22} />
-            <span>
-              <strong>{name(item.handoff.to_bot_id)}</strong> 在做派给它的活，等你批准
-            </span>
-            <button
-              type="button"
-              className="sa-button-quiet"
+        <li key={item.approval.id} className="rounded-lg border border-border bg-card p-3">
+          <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <BotAvatar id={item.handoff.to_bot_id} name={name(item.handoff.to_bot_id)} state="waiting" size={20} />
+              <span className="truncate text-foreground">
+                <strong>{name(item.handoff.to_bot_id)}</strong> 请求批准
+              </span>
+            </div>
+            <Button
+              variant="ghost"
+              size="xs"
               onClick={() => onOpenRoom(item.handoff.target_room_id)}
-              title={`去「${rooms.find((room) => room.id === item.handoff.target_room_id)?.name ?? "它的房间"}」看它做到哪了`}
+              title={`打开「${rooms.find((room) => room.id === item.handoff.target_room_id)?.name ?? "目标房间"}」`}
             >
-              去它的房间看
-            </button>
+              <ExternalLink className="h-3 w-3" />
+              查看房间
+            </Button>
           </div>
           <ApprovalCard
             id={item.approval.id}

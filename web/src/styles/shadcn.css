@@ -183,9 +183,69 @@
 
 .sa-plugin-card,
 .sa-model-card,
-.sa-member-card {
+.sa-member-card,
+.sa-task-card,
+.sa-file-row,
+.sa-routine-card,
+.sa-connect-panel,
+.sa-profile-card {
   border-radius: var(--radius-lg);
   border: 1px solid var(--border);
   background: var(--card);
   box-shadow: none;
+}
+
+/* 左侧栏与主时间线收敛：清爽留白、克制 hover 与细线分隔 */
+.sa-stage {
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+
+.sa-island-pill {
+  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: var(--radius-lg);
+  box-shadow: none;
+}
+
+.sa-island-pill:hover {
+  background: var(--accent);
+}
+
+.sa-message-card,
+.sa-approval-card,
+.sa-result-card {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: none;
+}
+
+.sa-chip {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.sa-chip[aria-pressed="true"],
+.sa-chip.is-active {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.sa-tag {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.sa-kbd {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
 }

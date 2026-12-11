@@ -1,8 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Palette, X } from "lucide-react";
 import { api } from "../api/client";
 import type { Bot, CreateBotRequest, Harness, HarnessProbe, ModelTier } from "../api/types";
 import { AvatarStudioModal, type AvatarDraft } from "./AvatarStudio";
 import { BotMascot } from "./BotMascot";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 
 const HARNESSES: readonly { id: Harness; label: string }[] = [
   { id: "builtin", label: "直接调模型 API" },
@@ -63,12 +68,14 @@ const PRESETS: readonly {
   },
 ];
 
+const selectClass =
+  "flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+
 interface Props {
   onCreate(body: CreateBotRequest, openChat: boolean): Promise<Bot>;
   onClose(): void;
 }
 
-/** 独立创建 Bot 弹窗（集成自建动态角色形象选择与快速角色模板）。 */
 export function BotCreateModal({ onCreate, onClose }: Props) {
   const [previewId] = useState(() => `draft-${Math.random().toString(36).slice(2, 8)}`);
   const [name, setName] = useState("");
@@ -113,7 +120,7 @@ export function BotCreateModal({ onCreate, onClose }: Props) {
     event.preventDefault();
     if (busy) return;
     if (!name.trim()) {
-      setError("请给新 Bot 起一个名字。");
+      setError("请填写 Bot 名称。");
       return;
     }
     setBusy(true);
@@ -144,15 +151,20 @@ export function BotCreateModal({ onCreate, onClose }: Props) {
 
   return (
     <div
-      className="sa-palette-backdrop"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
       onMouseDown={(event) => event.target === event.currentTarget && !busy && !studioOpen && onClose()}
     >
-      <div className="sa-connect-panel sa-create-modal" role="dialog" aria-modal="true" aria-label="新建 Bot">
-        <header className="sa-connect-head">
-          <h2>新建 Bot</h2>
-          <button type="button" className="sa-link" disabled={busy} onClick={onClose}>
-            关闭
-          </button>
+      <div
+        className="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label="新建 Bot"
+      >
+        <header className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-sm font-semibold text-foreground">新建 Bot</h2>
+          <Button variant="ghost" size="icon" disabled={busy} onClick={onClose} aria-label="关闭">
+            <X className="h-4 w-4" />
+          </Button>
         </header>
 
         {studioOpen && (
@@ -165,82 +177,85 @@ export function BotCreateModal({ onCreate, onClose }: Props) {
           />
         )}
 
-        <div className="sa-create-hero">
-          <BotMascot
-            id={previewId}
-            name={name.trim() || "新 Bot"}
-            shape={avatar.avatar_shape}
-            color={avatar.avatar_color}
-            image={avatar.avatar_image}
-            state="idle"
-            size={64}
-            gaze
-            interactive
-          />
-          <div className="sa-create-hero-copy">
-            <strong>{name.trim() || "给新 Bot 选个专属形象"}</strong>
-            <small>8 种造型 × 11 种颜色，也支持上传图片</small>
-            <button
-              type="button"
-              className="sa-button sa-button-quiet"
-              onClick={() => setStudioOpen(true)}
-            >
-              切换造型与配色
-            </button>
+        <form className="flex flex-col gap-3.5 overflow-y-auto p-4 text-xs" onSubmit={submit}>
+          <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-3">
+            <BotMascot
+              id={previewId}
+              name={name.trim() || "新 Bot"}
+              shape={avatar.avatar_shape}
+              color={avatar.avatar_color}
+              image={avatar.avatar_image}
+              state="idle"
+              size={52}
+              gaze
+              interactive
+            />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <strong className="truncate font-medium text-foreground">{name.trim() || "专属形象"}</strong>
+              <Button variant="outline" size="xs" className="w-fit" onClick={() => setStudioOpen(true)}>
+                <Palette className="h-3 w-3" />
+                自定义形象
+              </Button>
+            </div>
           </div>
-        </div>
 
-        <div className="sa-preset-row" aria-label="快速角色模板">
-          <span className="sa-preset-label">快速填充：</span>
-          {PRESETS.map((preset) => (
-            <button
-              key={preset.name}
-              type="button"
-              className="sa-chip"
-              onClick={() => {
-                setName(preset.name);
-                setRole(preset.role);
-                setPersona(preset.persona);
-                setTier(preset.tier);
-                setAvatar({
-                  avatar_shape: preset.shape,
-                  avatar_color: preset.color,
-                  avatar_image: "",
-                });
-              }}
-            >
-              {preset.name}
-            </button>
-          ))}
-        </div>
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="快速角色模板">
+            <span className="text-[11px] text-muted-foreground">模板：</span>
+            {PRESETS.map((preset) => (
+              <Button
+                key={preset.name}
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  setName(preset.name);
+                  setRole(preset.role);
+                  setPersona(preset.persona);
+                  setTier(preset.tier);
+                  setAvatar({
+                    avatar_shape: preset.shape,
+                    avatar_color: preset.color,
+                    avatar_image: "",
+                  });
+                }}
+              >
+                {preset.name}
+              </Button>
+            ))}
+          </div>
 
-        <form className="sa-form" onSubmit={submit}>
-          <div className="sa-create-row">
-            <label className="sa-field">
-              Bot 名字
-              <input
+          <div className="grid grid-cols-2 gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="sa-bot-name">名称</Label>
+              <Input
+                id="sa-bot-name"
                 autoFocus
                 maxLength={24}
                 value={name}
-                placeholder="例如：前端专家、代码审查"
+                placeholder="例如：前端专家"
                 onChange={(e) => setName(e.target.value)}
               />
-            </label>
-            <label className="sa-field">
-              职责标签（可选）
-              <input
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="sa-bot-role">职责（可选）</Label>
+              <Input
+                id="sa-bot-role"
                 maxLength={24}
                 value={role}
                 placeholder="例如：界面与交互"
                 onChange={(e) => setRole(e.target.value)}
               />
-            </label>
+            </div>
           </div>
 
-          <div className="sa-create-row">
-            <label className="sa-field">
-              执行引擎（Harness）
-              <select value={harness} onChange={(e) => setHarness(e.target.value as Harness)}>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="sa-bot-harness">执行引擎</Label>
+              <select
+                id="sa-bot-harness"
+                className={selectClass}
+                value={harness}
+                onChange={(e) => setHarness(e.target.value as Harness)}
+              >
                 {HARNESSES.map((item) => {
                   const p = probes.find((x) => x.harness === item.id);
                   const suffix = p ? (p.available ? " · 已安装" : " · 未检测到") : "";
@@ -252,69 +267,81 @@ export function BotCreateModal({ onCreate, onClose }: Props) {
                   );
                 })}
               </select>
-            </label>
+            </div>
 
             {harness === "builtin" && (
-              <label className="sa-field">
-                模型档位
-                <select value={tier} onChange={(e) => setTier(e.target.value as ModelTier)}>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="sa-bot-tier">模型档位</Label>
+                <select
+                  id="sa-bot-tier"
+                  className={selectClass}
+                  value={tier}
+                  onChange={(e) => setTier(e.target.value as ModelTier)}
+                >
                   {TIERS.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.label}
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
             )}
           </div>
 
           {activeProbe && harness !== "builtin" && (
-            <p className="sa-links-hint">
+            <p className="text-[11px] text-muted-foreground">
               {activeProbe.available
-                ? `已探测到 ${activeProbe.path ?? activeProbe.program}${activeProbe.version ? `（${activeProbe.version}）` : ""}`
-                : `当前机器 PATH 中未检测到 ${activeProbe.program}，也可以在下方填写自定义路径。`}
+                ? `已探测：${activeProbe.path ?? activeProbe.program}${activeProbe.version ? `（${activeProbe.version}）` : ""}`
+                : `未在 PATH 中检测到 ${activeProbe.program}，可填写自定义命令。`}
             </p>
           )}
 
           {(harness === "acp" || harness === "command") && (
-            <label className="sa-field">
-              启动命令
-              <input
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="sa-bot-cmd">启动命令</Label>
+              <Input
+                id="sa-bot-cmd"
                 value={command}
-                placeholder={harness === "acp" ? "例如：gemini --experimental-acp" : "例如：my-agent --json"}
+                placeholder={harness === "acp" ? "gemini --experimental-acp" : "my-agent --json"}
                 onChange={(e) => setCommand(e.target.value)}
               />
-            </label>
+            </div>
           )}
 
-          <label className="sa-field">
-            职责与分工（可选）
-            <textarea
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="sa-bot-persona">人设与分工（可选）</Label>
+            <Textarea
+              id="sa-bot-persona"
               rows={3}
               value={persona}
-              placeholder="写清楚它擅长什么、应该怎么配合你或主 Bot 工作…"
+              placeholder="简述它擅长什么、如何协作…"
               onChange={(e) => setPersona(e.target.value)}
             />
-          </label>
+          </div>
 
-          <label className="sa-check">
-            <input type="checkbox" checked={openChat} onChange={(e) => setOpenChat(e.target.checked)} />
-            <span>创建后直接进入与该 Bot 的 1 对 1 对话</span>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+            <input
+              type="checkbox"
+              checked={openChat}
+              onChange={(e) => setOpenChat(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-input"
+            />
+            <span>创建后直接进入 1 对 1 对话</span>
           </label>
 
           {error && (
-            <p className="sa-form-error" role="alert">
+            <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
               {error}
-            </p>
+            </div>
           )}
 
-          <div className="sa-connect-actions">
-            <button type="button" className="sa-button sa-button-quiet" disabled={busy} onClick={onClose}>
+          <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
+            <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>
               取消
-            </button>
-            <button type="submit" className="sa-button" disabled={busy}>
+            </Button>
+            <Button type="submit" size="sm" disabled={busy}>
               {busy ? "创建中…" : "创建 Bot"}
-            </button>
+            </Button>
           </div>
         </form>
       </div>

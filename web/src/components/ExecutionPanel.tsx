@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
+import { ListTodo, Square } from "lucide-react";
 import { ago, EXEC_LABEL, elapsed, type ExecCard } from "../api/execution";
 import { STEP_LABEL, stepIcon } from "../api/steps";
 import type { ModelTier, TaskId } from "../api/types";
 import { BotAvatar } from "./BotAvatar";
 import { Icon } from "./Icon";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 
-const TIER: Record<ModelTier, string> = { cheap: "便宜档", mid: "中档", strong: "强档" };
-/** 卡片上只列最近这几步，全部的在主线上。 */
+const TIER: Record<ModelTier, string> = { cheap: "便宜", mid: "中档", strong: "强档" };
 const RECENT = 4;
 
 interface Props {
@@ -16,7 +19,6 @@ interface Props {
   onShowTask(taskId: TaskId): void;
 }
 
-/** 每秒走一次的钟：有 Bot 在干活时才走。 */
 function useNow(ticking: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -28,12 +30,13 @@ function useNow(ticking: boolean): number {
   return now;
 }
 
-/** 右边的「执行」页：每个 Bot 一张卡片，写着它此刻在做什么、做到第几步、用了多久。 */
 export function ExecutionPanel({ cards, onJump, onStop, onShowTask }: Props) {
   const now = useNow(cards.some((card) => card.since !== undefined));
-  if (cards.length === 0) return <p className="sa-panel-empty">这个房间还没有 Bot。</p>;
+  if (cards.length === 0) {
+    return <div className="p-4 text-xs text-muted-foreground">暂无房间成员。</div>;
+  }
   return (
-    <ul className="sa-exec-list" aria-label="每个 Bot 在做什么">
+    <ul className="flex flex-col gap-2.5 p-3.5 text-xs" aria-label="执行态势">
       {cards.map((card) => (
         <ExecItem key={card.botId} card={card} now={now} onJump={onJump} onStop={onStop} onShowTask={onShowTask} />
       ))}
@@ -46,85 +49,87 @@ function ExecItem({ card, now, onJump, onStop, onShowTask }: { card: ExecCard; n
   const recent = card.steps.slice(-RECENT);
   const hidden = card.steps.length - recent.length;
   return (
-    <li className="sa-exec" data-state={card.state} data-busy={busy}>
-      <div className="sa-exec-head">
-        <BotAvatar id={card.botId} name={card.name} state={card.state} />
-        <span className="sa-exec-name">{card.name}</span>
-        <span className="sa-exec-tier">{TIER[card.tier]}</span>
-        <span className="sa-exec-state">{EXEC_LABEL[card.state]}</span>
-        <span className="sa-exec-time">
-          {busy ? (
-            <time title="这一次回复用了多久">{elapsed(now - card.since!)}</time>
-          ) : card.lastAt !== undefined ? (
-            <time title="上一次说完话">{ago(now - card.lastAt)}</time>
-          ) : null}
-        </span>
-      </div>
-      {card.state !== "idle" && card.state !== "off" && <p className="sa-exec-text">{card.text}</p>}
-      {card.taskTitle && (
-        <button type="button" className="sa-exec-task" onClick={() => card.taskId && onShowTask(card.taskId)}>
-          <Icon name="tasks" size={12} />
-          <span>{card.taskTitle}</span>
-        </button>
-      )}
-      {card.steps.length > 0 && (
-        <>
-          <div className="sa-exec-progress">
-            <ol className="sa-exec-bar" aria-hidden="true">
-              {card.steps.map((step) => (
-                <li key={step.id} data-state={step.state} />
-              ))}
-            </ol>
-            <span>
-              {card.steps.length} 步 · 做完 {card.done}
-              {card.failed > 0 && <em> · {card.failed} 步没成</em>}
+    <li>
+      <Card data-state={card.state} data-busy={busy}>
+        <CardContent className="flex flex-col gap-2 pt-3">
+          <div className="flex items-center gap-2">
+            <BotAvatar id={card.botId} name={card.name} state={card.state} size={22} />
+            <span className="truncate font-medium text-foreground">{card.name}</span>
+            <Badge variant="outline" className="shrink-0">
+              {TIER[card.tier]}
+            </Badge>
+            <Badge variant={busy ? "default" : "secondary"} className="shrink-0">
+              {EXEC_LABEL[card.state]}
+            </Badge>
+            <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
+              {busy ? (
+                <time>{elapsed(now - card.since!)}</time>
+              ) : card.lastAt !== undefined ? (
+                <time>{ago(now - card.lastAt)}</time>
+              ) : null}
             </span>
           </div>
-          <ul className="sa-steps sa-exec-steps" aria-label="最近几步">
-            {hidden > 0 && <li className="sa-exec-more">前面还有 {hidden} 步</li>}
-            {recent.map((step) => (
-              <li key={step.id} className="sa-step" data-state={step.state}>
-                <div className="sa-step-line">
-                  <span className="sa-step-icon" aria-hidden="true">
-                    <Icon name={stepIcon(step.tool)} size={13} />
-                  </span>
-                  <span className="sa-step-title" title={step.title}>
-                    {step.title}
-                  </span>
-                  <span className="sa-step-state">
-                    <span className="sa-step-dot" aria-hidden="true" />
-                    {STEP_LABEL[step.state]}
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      {((card.messageId && busy) || card.stoppable) && (
-        <div className="sa-exec-actions">
-          {card.stoppable && (
-            <button
-              type="button"
-              className="sa-link sa-exec-stop"
-              title={`只停${card.name}，别的 Bot 照常`}
-              onClick={() => onStop(card)}
-            >
-              <Icon name="stop" size={12} />
-              停止
-            </button>
+
+          {card.state !== "idle" && card.state !== "off" && (
+            <p className="text-xs text-muted-foreground leading-relaxed">{card.text}</p>
           )}
-          {card.messageId && busy && (
-            <button
-              type="button"
-              className={card.state === "approval" ? "sa-button sa-exec-approve" : "sa-link"}
-              onClick={() => onJump(card)}
+
+          {card.taskTitle && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="w-fit justify-start px-1.5 text-foreground"
+              onClick={() => card.taskId && onShowTask(card.taskId)}
             >
-              {card.state === "approval" ? "去批准" : "在主线上看"}
-            </button>
+              <ListTodo className="h-3 w-3" />
+              <span className="truncate">{card.taskTitle}</span>
+            </Button>
           )}
-        </div>
-      )}
+
+          {card.steps.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/40 p-2">
+              <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+                <span>
+                  {card.done}/{card.steps.length} 步完成
+                </span>
+                {card.failed > 0 && <span className="text-destructive">{card.failed} 失败</span>}
+              </div>
+              <ul className="flex flex-col gap-1" aria-label="最近步骤">
+                {hidden > 0 && <li className="text-[11px] text-muted-foreground">+{hidden} 步已折叠</li>}
+                {recent.map((step) => (
+                  <li key={step.id} className="flex items-center gap-1.5 text-[11px]">
+                    <Icon name={stepIcon(step.tool)} size={12} />
+                    <span className="min-w-0 flex-1 truncate text-foreground" title={step.title}>
+                      {step.title}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground">{STEP_LABEL[step.state]}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {((card.messageId && busy) || card.stoppable) && (
+            <div className="flex items-center gap-1.5 pt-0.5">
+              {card.stoppable && (
+                <Button variant="outline" size="xs" onClick={() => onStop(card)}>
+                  <Square className="h-3 w-3" />
+                  停止
+                </Button>
+              )}
+              {card.messageId && busy && (
+                <Button
+                  variant={card.state === "approval" ? "default" : "ghost"}
+                  size="xs"
+                  onClick={() => onJump(card)}
+                >
+                  {card.state === "approval" ? "去批准" : "定位消息"}
+                </Button>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </li>
   );
 }
