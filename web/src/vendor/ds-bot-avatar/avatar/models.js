@@ -17,6 +17,8 @@ export const ORDER = [
   'drop', 'pill', 'heart', 'cloud', 'gem',
   'moon', 'plus', 'pebble', 'peanut', 'slime',
   'ghost', 'chick', 'owl', 'jelly', 'mushroom',
+  'sin_pride', 'sin_wrath', 'sin_envy', 'sin_greed', 'sin_sloth', 'sin_gluttony', 'sin_lust',
+  'virtue_humility', 'virtue_kindness', 'virtue_patience', 'virtue_diligence', 'virtue_charity', 'virtue_temperance', 'virtue_chastity',
 ]
 
 const TO_WORLD = mm(rz(VIEW.roll), mm(rx(VIEW.pitch), ry(VIEW.yaw)))
@@ -160,6 +162,24 @@ const heart2 = (size, tip) => (x, y) => {
   return Math.sqrt(Math.min(px * px + (py - 1) ** 2, (px - m) ** 2 + (py - m) ** 2)) * Math.sign(px - py) * size
 }
 
+const union = (...fs) => p => {
+  let d = Infinity
+  for (let i = 0; i < fs.length; i += 1) d = Math.min(d, fs[i](p))
+  return d
+}
+
+const torus = (c, R, r, rot) => p => {
+  const v = [p[0] - c[0], p[1] - c[1], p[2] - c[2]]
+  const q = rot ? mul(rot, v) : v
+  return Math.hypot(Math.hypot(q[0], q[2]) - R, q[1]) - r
+}
+
+const fourStar = (outer, inner, dy = 0) => Array.from({ length: 8 }, (_, i) => {
+  const a = (i * 45 + 90) * Math.PI / 180
+  const r = i % 2 ? inner : outer
+  return [Math.cos(a) * r, Math.sin(a) * r + dy]
+})
+
 export function createModels() {
   const MODELS = {
     ball: {
@@ -299,6 +319,170 @@ export function createModels() {
         region: p => Math.max(Math.min(sphere([-0.4, 0.62, 0.42], 0.15)(p), sphere([0.34, 0.74, 0.36], 0.12)(p), sphere([0.02, 0.86, 0.06], 0.13)(p), sphere([0.72, 0.4, 0.38], 0.1)(p)), 0.06 - p[1]),
         fill: '#FFFFFF', opacity: 0.92,
       }],
+    },
+
+    // ---- 14 款简洁克制的 3D 造型（上一版干净比例，统一并入经典角色库） ----
+    sin_pride: {
+      sdf: union(
+        core(-0.1, [0.96, 0.96, 0.96]),
+        smin(0.05,
+          roundBox([0, 0.76, 0], [0.26, 0.08, 0.18], 0.04),
+          roundCone([-0.2, 0.78, 0], [-0.26, 1.04, 0], 0.07, 0.03),
+          roundCone([0, 0.8, 0], [0, 1.08, 0], 0.08, 0.03),
+          roundCone([0.2, 0.78, 0], [0.26, 1.04, 0], 0.07, 0.03)),
+      ),
+      eyes: eyesAt(-0.1),
+      eye: EYE,
+      paints: [{ region: p => 0.62 - p[1], fill: '#F5B82E', opacity: 1 }],
+      paintAll: true,
+    },
+    sin_wrath: {
+      sdf: smin(0.06,
+        roundBox([0, -0.1, 0], [0.74, 0.7, 0.62], 0.34),
+        roundCone([-0.42, 0.48, -0.02], [-0.56, 0.94, 0.02], 0.16, 0.04),
+        roundCone([0.42, 0.48, -0.02], [0.56, 0.94, 0.02], 0.16, 0.04)),
+      eyes: eyesAt(-0.1),
+      eye: EYE,
+      eyeTilt: [14, -14],
+    },
+    sin_envy: {
+      sdf: smin(0.08,
+        core(-0.08, [0.96, 0.94, 0.94]),
+        roundCone([-0.44, 0.48, -0.02], [-0.58, 0.92, -0.04], 0.18, 0.05),
+        roundCone([0.44, 0.48, -0.02], [0.58, 0.92, -0.04], 0.18, 0.05),
+        capsule([0.62, -0.58, -0.1], [0.92, -0.26, -0.1], 0.11)),
+      eyes: eyesAt(-0.08),
+      eye: EYE,
+      eyeTilt: [8, -8],
+    },
+    sin_greed: {
+      sdf: smin(0.08,
+        slab(poly(ngon(6, 0.88, 90, -0.04)), 0.46, 0.26),
+        sphere([0, -0.34, 0.56], 0.26)),
+      eyes: eyesAt(0.08, -0.02),
+      eye: 0.92,
+      paints: [{ region: sphere([0, -0.34, 0.56], 0.3), fill: '#FFFFFF', opacity: 0.78 }],
+    },
+    sin_sloth: {
+      sdf: union(
+        smin(0.24,
+          ellipsoid([-0.06, 0.12, 0], [0.54, 0.48, 0.56]),
+          ellipsoid([-0.56, -0.26, 0], [0.4, 0.38, 0.5]),
+          ellipsoid([0.52, -0.22, 0], [0.42, 0.4, 0.52]),
+          ellipsoid([0, -0.34, 0], [0.68, 0.3, 0.54])),
+        sphere([0.56, 0.72, 0.08], 0.18),
+      ),
+      eyes: eyesAt(-0.1),
+      eye: 0.88,
+      paints: [{ region: sphere([0.56, 0.72, 0.08], 0.22), fill: '#E9D5FF', opacity: 0.85 }],
+      paintAll: true,
+    },
+    sin_gluttony: {
+      sdf: union(
+        core(-0.04, [0.92, 0.96, 0.94]),
+        torus([0, -0.06, 0], 1.04, 0.09, mm(rx(18), rz(-16))),
+      ),
+      eyes: eyesAt(0.04),
+      eye: EYE,
+      paints: [{ region: torus([0, -0.06, 0], 1.04, 0.12, mm(rx(18), rz(-16))), fill: '#FFFFFF', opacity: 0.52 }],
+      paintAll: true,
+    },
+    sin_lust: {
+      sdf: smin(0.08,
+        slab(heart2(1.42, -0.86), 0.42, 0.18),
+        ellipsoid([0.74, -0.28, 0.12], [0.16, 0.28, 0.14], -26)),
+      eyes: eyesAt(0.02),
+      eye: EYE,
+      paints: [{ region: ellipsoid([0.74, -0.28, 0.12], [0.2, 0.32, 0.18], -26), fill: '#FFE4E6', opacity: 0.7 }],
+      paintAll: true,
+    },
+    virtue_humility: {
+      sdf: union(
+        smin(0.28, sphere([0, -0.28, 0], 0.64), roundCone([0, -0.22, 0], [0, 0.72, 0], 0.48, 0.06)),
+        sphere([0.36, 0.88, 0.04], 0.14),
+      ),
+      eyes: eyesAt(-0.18),
+      eye: EYE,
+      paints: [{ region: sphere([0.36, 0.88, 0.04], 0.18), fill: '#E0F2FE', opacity: 0.88 }],
+      paintAll: true,
+    },
+    virtue_kindness: {
+      sdf: smin(0.05,
+        core(-0.06, [0.88, 0.9, 0.88]),
+        // 左侧三羽弧形小天使翼（上扬轻盈）
+        ellipsoid([-0.86, 0.22, -0.14], [0.34, 0.12, 0.09], 34),
+        ellipsoid([-0.92, 0.04, -0.14], [0.28, 0.11, 0.09], 18),
+        ellipsoid([-0.84, -0.12, -0.14], [0.2, 0.09, 0.09], 4),
+        // 右侧三羽弧形小天使翼（对称上扬）
+        ellipsoid([0.86, 0.22, -0.14], [0.34, 0.12, 0.09], -34),
+        ellipsoid([0.92, 0.04, -0.14], [0.28, 0.11, 0.09], -18),
+        ellipsoid([0.84, -0.12, -0.14], [0.2, 0.09, 0.09], -4)),
+      eyes: eyesAt(-0.04),
+      eye: EYE,
+      paints: [{
+        region: p => 0.68 - Math.abs(p[0]),
+        fill: '#FFF7ED',
+        opacity: 0.94,
+      }],
+      paintAll: true,
+    },
+    virtue_patience: {
+      sdf: union(
+        core(-0.12, [0.94, 0.94, 0.94]),
+        torus([0, 0.86, 0], 0.46, 0.075, rx(10)),
+      ),
+      eyes: eyesAt(-0.12),
+      eye: EYE,
+      paints: [{ region: torus([0, 0.86, 0], 0.46, 0.11, rx(10)), fill: '#F8FAFC', opacity: 0.9 }],
+      paintAll: true,
+    },
+    virtue_diligence: {
+      sdf: union(
+        slab(poly(ngon(6, 0.76, 90, -0.04)), 0.38, 0.22),
+        torus([0, -0.04, 0], 0.92, 0.085, rx(90)),
+      ),
+      eyes: eyesAt(-0.02, -0.02),
+      eye: 0.92,
+      paints: [{ region: torus([0, -0.04, 0], 0.92, 0.11, rx(90)), fill: '#E2E8F0', opacity: 0.92 }],
+      paintAll: true,
+    },
+    virtue_charity: {
+      sdf: union(
+        roundBox([0, -0.16, 0], [0.7, 0.66, 0.56], 0.3),
+        slab(poly(fourStar(0.32, 0.11, 0.82)), 0.12, 0.05),
+      ),
+      eyes: eyesAt(-0.14),
+      eye: EYE,
+      paints: [{ region: p => 0.54 - p[1], fill: '#F5B82E', opacity: 1 }],
+      paintAll: true,
+    },
+    virtue_temperance: {
+      sdf: union(
+        slab(poly([[0, 0.92], [0.76, 0], [0, -0.92], [-0.76, 0]]), 0.38, 0.26),
+        sphere([-0.96, 0, 0], 0.14),
+        sphere([0.96, 0, 0], 0.14),
+      ),
+      eyes: eyesAt(-0.02, -0.03),
+      eye: 0.9,
+      paints: [{
+        region: p => Math.min(sphere([-0.96, 0, 0], 0.18)(p), sphere([0.96, 0, 0], 0.18)(p)),
+        fill: '#E0F2FE',
+        opacity: 0.88,
+      }],
+      paintAll: true,
+    },
+    virtue_chastity: {
+      sdf: union(
+        smin(0.1,
+          smin(0.24, sphere([0, -0.22, 0], 0.62), roundCone([0, -0.14, 0], [0, 0.68, 0], 0.44, 0.08)),
+          ellipsoid([-0.54, -0.22, 0.06], [0.24, 0.42, 0.22], 24),
+          ellipsoid([0.54, -0.22, 0.06], [0.24, 0.42, 0.22], -24)),
+        ellipsoid([0, 0.92, 0], [0.16, 0.08, 0.14]),
+      ),
+      eyes: eyesAt(-0.16, -0.02),
+      eye: 0.9,
+      paints: [{ region: p => 0.78 - p[1], fill: '#F5B82E', opacity: 1 }],
+      paintAll: true,
     },
   }
   return {

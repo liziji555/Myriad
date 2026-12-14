@@ -7,15 +7,17 @@ export type SinShapeId =
   | "sin_envy"
   | "sin_greed"
   | "sin_sloth"
-  | "sin_gluttony";
+  | "sin_gluttony"
+  | "sin_lust";
 
 export type VirtueShapeId =
   | "virtue_humility"
-  | "virtue_patience"
   | "virtue_kindness"
-  | "virtue_charity"
+  | "virtue_patience"
   | "virtue_diligence"
-  | "virtue_temperance";
+  | "virtue_charity"
+  | "virtue_temperance"
+  | "virtue_chastity";
 
 export type ArchetypeShapeId = SinShapeId | VirtueShapeId;
 
@@ -115,21 +117,23 @@ export const CLASSIC_SHAPES: readonly MascotShapeDef[] = [
 ];
 
 export const SIN_SHAPES: readonly MascotShapeDef[] = [
-  { id: "sin_pride", label: "傲慢", group: "sin", subtitle: "冠冕王座", specialAction: "抬冠仰首 · 王权脉动", defaultColor: "yellow" },
-  { id: "sin_wrath", label: "暴怒", group: "sin", subtitle: "炽焰角魔", specialAction: "蓄力怒颤 · 焰角迸火", defaultColor: "red" },
-  { id: "sin_envy", label: "嫉妒", group: "sin", subtitle: "翡翠魅影", specialAction: "斜睨扫视 · 幽影摇曳", defaultColor: "green" },
-  { id: "sin_greed", label: "贪婪", group: "sin", subtitle: "晶钻聚宝", specialAction: "金晶聚拢 · 贪光闪烁", defaultColor: "orange" },
-  { id: "sin_sloth", label: "懒惰", group: "sin", subtitle: "慵懒云枕", specialAction: "慢拍揉扁 · 漂浮打盹", defaultColor: "violet" },
-  { id: "sin_gluttony", label: "暴食", group: "sin", subtitle: "星渊吞噬", specialAction: "弹性鼓胀 · 引力吞吐", defaultColor: "magenta" },
+  { id: "sin_pride", label: "皇冠", defaultColor: "black" },
+  { id: "sin_wrath", label: "角魔", defaultColor: "red" },
+  { id: "sin_envy", label: "猫耳", defaultColor: "green" },
+  { id: "sin_greed", label: "晶钻", defaultColor: "yellow" },
+  { id: "sin_sloth", label: "梦云", defaultColor: "violet" },
+  { id: "sin_gluttony", label: "土星", defaultColor: "magenta" },
+  { id: "sin_lust", label: "晶心", defaultColor: "red" },
 ];
 
 export const VIRTUE_SHAPES: readonly MascotShapeDef[] = [
-  { id: "virtue_humility", label: "谦逊", group: "virtue", subtitle: "晨露玉珠", specialAction: "优雅轻鞠 · 涟漪微漾", defaultColor: "cyan" },
-  { id: "virtue_patience", label: "耐心", group: "virtue", subtitle: "禅石沙漏", specialAction: "稳态缓浮 · 禅环公转", defaultColor: "gray" },
-  { id: "virtue_kindness", label: "仁慈", group: "virtue", subtitle: "暖阳心翼", specialAction: "羽翼轻扇 · 暖光舒展", defaultColor: "orange" },
-  { id: "virtue_charity", label: "慷慨", group: "virtue", subtitle: "星礼光匣", specialAction: "微跃绽星 · 礼光播撒", defaultColor: "blue" },
-  { id: "virtue_diligence", label: "勤勉", group: "virtue", subtitle: "星核齿轮", specialAction: "光环疾转 · 充能微振", defaultColor: "blue" },
-  { id: "virtue_temperance", label: "节制", group: "virtue", subtitle: "平衡棱镜", specialAction: "钟摆微荡 · 清辉扫光", defaultColor: "cyan" },
+  { id: "virtue_humility", label: "露珠", defaultColor: "cyan" },
+  { id: "virtue_kindness", label: "羽翼", defaultColor: "orange" },
+  { id: "virtue_patience", label: "光环", defaultColor: "gray" },
+  { id: "virtue_diligence", label: "星环", defaultColor: "blue" },
+  { id: "virtue_charity", label: "星盒", defaultColor: "blue" },
+  { id: "virtue_temperance", label: "平衡", defaultColor: "cyan" },
+  { id: "virtue_chastity", label: "莲花", defaultColor: "gray" },
 ];
 
 export const MASCOT_SHAPES: readonly MascotShapeDef[] = [

@@ -9,7 +9,6 @@ import {
 } from "../api/mascotShapes";
 import type { PresenceState } from "../api/presence";
 import type { Bot } from "../api/types";
-import { ArchetypeMascot } from "./ArchetypeMascot";
 import { DsMark } from "./DsMark";
 import "../styles/mascot.css";
 
@@ -56,6 +55,7 @@ export function BotMascot({
 }: BotMascotProps) {
   const rootRef = useRef<HTMLSpanElement>(null);
   const [hovered, setHovered] = useState(false);
+  const [bursting, setBursting] = useState(false);
   const detectDark = () => {
     if (typeof document === "undefined") return false;
     const t = document.documentElement.dataset.theme;
@@ -91,6 +91,22 @@ export function BotMascot({
   const happy = interactive && hovered && awake;
   const playful = interactive && awake;
 
+  const triggerSpecial = () => {
+    if (!awake || !useArchetype) return;
+    setBursting(false);
+    requestAnimationFrame(() => setBursting(true));
+  };
+
+  useEffect(() => {
+    if (burstTick > 0) triggerSpecial();
+  }, [burstTick]);
+
+  useEffect(() => {
+    if (!bursting) return;
+    const t = setTimeout(() => setBursting(false), 1000);
+    return () => clearTimeout(t);
+  }, [bursting]);
+
   const style: CSSProperties = {
     "--sa-mascot-size": `${size}px`,
     "--sa-speed": String(timing.speed),
@@ -120,32 +136,22 @@ export function BotMascot({
       className={className ? `sa-mascot ${className}` : "sa-mascot"}
       style={style}
       data-state={canonicalState}
-      data-shape={isMaster && !image ? "taiji" : shapeDef.id}
+      data-shape={isMaster && !image && !useArchetype ? "taiji" : shapeDef.id}
+      data-archetype={useArchetype ? shapeDef.id : undefined}
+      data-burst={bursting ? "true" : undefined}
       data-color={colorDef.id}
       data-happy={happy ? "true" : undefined}
       onPointerEnter={playful ? () => setHovered(true) : undefined}
       onPointerLeave={playful ? () => setHovered(false) : undefined}
-      onClick={playful && image ? () => hop(rootRef.current) : undefined}
+      onClick={playful ? (image ? () => hop(rootRef.current) : useArchetype ? triggerSpecial : undefined) : undefined}
       aria-hidden="true"
     >
       {image ? (
         <img className="sa-mascot-photo" src={image} alt={name} draggable={false} />
-      ) : useArchetype && isArchetypeShape(shapeDef.id) ? (
-        <ArchetypeMascot
-          shape={shapeDef.id}
-          color={colorDef}
-          size={size}
-          state={canonicalState}
-          dark={isDark}
-          follow={tracking}
-          interactive={playful}
-          happy={happy}
-          burstTick={burstTick}
-        />
       ) : (
         <DsMark
           seed={id}
-          shape={isMaster ? "taiji" : shapeDef.id}
+          shape={isMaster && !useArchetype ? "taiji" : shapeDef.id}
           color={colorDef}
           size={size}
           state={canonicalState}

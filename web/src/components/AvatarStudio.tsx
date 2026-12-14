@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Flame, Sparkles, Upload, X } from "lucide-react";
+import { Upload, X } from "lucide-react";
 import {
-  CLASSIC_SHAPES,
   isArchetypeShape,
   MASCOT_COLORS,
   MASCOT_SHAPES,
   resolveMascotColor,
   resolveMascotShape,
-  SIN_SHAPES,
-  VIRTUE_SHAPES,
   type MascotColorId,
   type MascotShapeDef,
   type MascotShapeId,
@@ -67,8 +64,6 @@ async function cropAvatarFile(file: File): Promise<string> {
   return canvas.toDataURL("image/jpeg", 0.85);
 }
 
-type StudioTab = "sin" | "virtue" | "classic" | "upload";
-
 interface Props {
   botId: string;
   botName: string;
@@ -80,8 +75,8 @@ interface Props {
 
 /**
  * 形象工作室弹窗：
- * - 支持「六宗罪 (6)」「六美德 (6)」「经典立体 (20)」与「上传图片」四类定制；
- * - 实时预览 9 大基础状态 + 一键触发六宗罪/六美德专属特殊动作。
+ * - 统一收拢 34 款 3D 立体造型（无冗余分类）与自定义上传图片；
+ * - 实时预览 9 大状态、眼部跟鼠、摸头微笑与点击弹跳/专属动作。
  */
 export function AvatarStudioModal({
   botId,
@@ -96,21 +91,12 @@ export function AvatarStudioModal({
   const [shape, setShape] = useState<MascotShapeId>(defaultShape);
   const [color, setColor] = useState<MascotColorId>(defaultColor);
   const [image, setImage] = useState(initial.avatar_image);
-  const initialTab: StudioTab = initial.avatar_image
-    ? "upload"
-    : defaultShape.startsWith("sin_")
-      ? "sin"
-      : defaultShape.startsWith("virtue_")
-        ? "virtue"
-        : "sin";
-  const [tab, setTab] = useState<StudioTab>(initialTab);
+  const [tab, setTab] = useState<"mascot" | "upload">(initial.avatar_image ? "upload" : "mascot");
   const [previewState, setPreviewState] = useState<MascotState>("idle");
   const [burstTick, setBurstTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-
-  const activeShapeDef = MASCOT_SHAPES.find((s) => s.id === shape);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -127,9 +113,7 @@ export function AvatarStudioModal({
     setShape(def.id);
     setImage("");
     if (def.defaultColor) setColor(def.defaultColor);
-    if (isArchetypeShape(def.id)) {
-      setBurstTick((t) => t + 1);
-    }
+    if (isArchetypeShape(def.id)) setBurstTick((t) => t + 1);
   };
 
   const handleFile = async (file: File | undefined) => {
@@ -162,45 +146,6 @@ export function AvatarStudioModal({
     }
   };
 
-  const renderShapeGrid = (list: readonly MascotShapeDef[], cols = 3) => (
-    <div className={cn("grid gap-2", cols === 3 ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-4 sm:grid-cols-5")}>
-      {list.map((def) => {
-        const selected = tab !== "upload" && shape === def.id;
-        return (
-          <button
-            key={def.id}
-            type="button"
-            onClick={() => pickShape(def)}
-            className={cn(
-              "flex flex-col items-center gap-1.5 rounded-xl border p-2.5 text-center transition-all duration-150 cursor-pointer",
-              selected
-                ? "border-primary/75 bg-primary/10 shadow-xs"
-                : "border-border/80 bg-background/60 hover:border-border hover:bg-accent",
-            )}
-          >
-            <BotMascot
-              id={`${botId}-${def.id}`}
-              name={def.label}
-              shape={def.id}
-              color={selected ? color : (def.defaultColor ?? color)}
-              size={cols === 3 ? 44 : 34}
-              state="idle"
-              gaze={false}
-              interactive={false}
-              showBadge={false}
-            />
-            <div className="min-w-0">
-              <div className="truncate text-xs font-medium text-foreground">{def.label}</div>
-              {def.subtitle && (
-                <div className="truncate text-[10.5px] text-muted-foreground">{def.subtitle}</div>
-              )}
-            </div>
-          </button>
-        );
-      })}
-    </div>
-  );
-
   const modal = (
     <div
       className="sa-backdrop-animate fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4"
@@ -218,7 +163,7 @@ export function AvatarStudioModal({
               {botName ? `「${botName}」的专属形象` : "定制 Bot 专属形象"}
             </h2>
             <p className="mt-0.5 text-[11.5px] text-muted-foreground">
-              支持六宗罪、六美德 3D 立体造型与专属动作，保留全部 9 种基础状态
+              眼睛跟随鼠标、悬停微笑、点击弹跳，自由组合造型与配色
             </p>
           </div>
           <Button variant="ghost" size="icon" className="rounded-full" disabled={busy} onClick={onClose} aria-label="关闭">
@@ -229,7 +174,7 @@ export function AvatarStudioModal({
         <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 text-xs">
           {/* 实时 3D 舞台预览 */}
           <div className="flex flex-col items-center gap-4 rounded-2xl border border-border/80 bg-muted/50 p-4 sm:flex-row">
-            <div className="flex shrink-0 flex-col items-center gap-1.5 min-w-[104px]">
+            <div className="flex shrink-0 flex-col items-center gap-1 min-w-[96px]">
               <BotMascot
                 id={botId}
                 name={botName || "Bot"}
@@ -243,104 +188,119 @@ export function AvatarStudioModal({
                 interactive
                 burstTick={burstTick}
               />
-              {activeShapeDef?.specialAction && tab !== "upload" && (
+              <span className="text-[10.5px] text-muted-foreground">点击可互动</span>
+            </div>
+
+            <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+              {PREVIEW_STATES.map((st) => (
                 <button
+                  key={st.id}
                   type="button"
-                  onClick={() => setBurstTick((t) => t + 1)}
-                  className="inline-flex items-center gap-1 rounded-full bg-primary/12 px-2.5 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/20 cursor-pointer"
+                  onClick={() => setPreviewState(st.id)}
+                  className={cn(
+                    "rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                    previewState === st.id
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-background/80 text-muted-foreground hover:bg-background hover:text-foreground",
+                  )}
                 >
-                  <Sparkles className="h-3 w-3" />
-                  触发专属动作
+                  {st.label}
                 </button>
-              )}
-            </div>
-
-            <div className="flex min-w-0 flex-1 flex-col gap-2">
-              {activeShapeDef?.specialAction && tab !== "upload" && (
-                <div className="rounded-lg bg-background/80 px-2.5 py-1.5 text-[11.5px]">
-                  <span className="font-semibold text-foreground">
-                    {activeShapeDef.label} · {activeShapeDef.subtitle}
-                  </span>
-                  <span className="mx-1.5 text-muted-foreground">|</span>
-                  <span className="text-muted-foreground">特殊动作：{activeShapeDef.specialAction}</span>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-1.5">
-                {PREVIEW_STATES.map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => setPreviewState(st.id)}
-                    className={cn(
-                      "rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                      previewState === st.id
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-background/80 text-muted-foreground hover:bg-background hover:text-foreground",
-                    )}
-                  >
-                    {st.label}
-                  </button>
-                ))}
-              </div>
+              ))}
             </div>
           </div>
 
-          {/* 分类页签 */}
-          <div className="grid grid-cols-4 gap-1 rounded-xl bg-muted/65 p-1" role="tablist">
-            {(
-              [
-                { id: "sin", label: "六宗罪 (6)", icon: Flame },
-                { id: "virtue", label: "六美德 (6)", icon: Sparkles },
-                { id: "classic", label: "经典 (20)", icon: null },
-                { id: "upload", label: "上传图片", icon: Upload },
-              ] as const
-            ).map(({ id, label, icon: IconComp }) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                onClick={() => setTab(id)}
-                className={cn(
-                  "inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition-all cursor-pointer",
-                  tab === id
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {IconComp && <IconComp className="h-3 w-3" />}
-                {label}
-              </button>
-            ))}
+          {/* 极简两页签：角色造型 / 上传图片 */}
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-muted/65 p-1" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "mascot"}
+              onClick={() => setTab("mascot")}
+              className={cn(
+                "rounded-lg py-1.5 text-xs font-medium transition-all cursor-pointer",
+                tab === "mascot"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              角色造型 ({MASCOT_SHAPES.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "upload"}
+              onClick={() => setTab("upload")}
+              className={cn(
+                "inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-all cursor-pointer",
+                tab === "upload"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              上传图片
+            </button>
           </div>
 
-          {tab === "sin" && renderShapeGrid(SIN_SHAPES, 3)}
-          {tab === "virtue" && renderShapeGrid(VIRTUE_SHAPES, 3)}
-          {tab === "classic" && renderShapeGrid(CLASSIC_SHAPES, 5)}
-
-          {tab !== "upload" && (
-            <div className="flex flex-col gap-2">
-              <span className="text-[11.5px] font-medium text-foreground">立体配色</span>
-              <div className="flex flex-wrap gap-2">
-                {MASCOT_COLORS.map((c) => {
-                  const selected = color === c.id;
+          {tab === "mascot" && (
+            <>
+              <div className="grid max-h-[248px] grid-cols-5 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-6">
+                {MASCOT_SHAPES.map((def) => {
+                  const selected = shape === def.id;
                   return (
                     <button
-                      key={c.id}
+                      key={def.id}
                       type="button"
-                      title={c.label}
-                      aria-label={c.label}
-                      onClick={() => setColor(c.id)}
+                      title={def.label}
+                      aria-label={def.label}
+                      onClick={() => pickShape(def)}
                       className={cn(
-                        "h-6 w-6 rounded-full border-2 transition-transform cursor-pointer hover:scale-110",
-                        selected ? "border-foreground scale-110 ring-2 ring-primary/40" : "border-transparent",
+                        "flex flex-col items-center justify-center gap-1 rounded-xl border p-2 transition-all duration-150 cursor-pointer",
+                        selected
+                          ? "border-primary/75 bg-primary/10 shadow-xs"
+                          : "border-border/75 bg-background/60 hover:border-border hover:bg-accent",
                       )}
-                      style={{ backgroundColor: c.stops[1] }}
-                    />
+                    >
+                      <BotMascot
+                        id={`${botId}-${def.id}`}
+                        name={def.label}
+                        shape={def.id}
+                        color={selected ? color : (def.defaultColor ?? color)}
+                        size={36}
+                        state="idle"
+                        gaze={false}
+                        interactive={false}
+                        showBadge={false}
+                      />
+                    </button>
                   );
                 })}
               </div>
-            </div>
+
+              <div className="flex flex-col gap-2">
+                <span className="text-[11.5px] font-medium text-foreground">配色</span>
+                <div className="flex flex-wrap gap-2">
+                  {MASCOT_COLORS.map((c) => {
+                    const selected = color === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        title={c.label}
+                        aria-label={c.label}
+                        onClick={() => setColor(c.id)}
+                        className={cn(
+                          "h-6 w-6 rounded-full border-2 transition-transform cursor-pointer hover:scale-110",
+                          selected ? "border-foreground scale-110 ring-2 ring-primary/40" : "border-transparent",
+                        )}
+                        style={{ backgroundColor: c.stops[1] }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            </>
           )}
 
           {tab === "upload" && (
