@@ -53,7 +53,7 @@ describe("mascotShapes", () => {
     expect(resolveMascotColor("b-sub-1", "teal", false).id).toBe("cyan");
     expect(resolveMascotColor("b-sub-1", "pink", false).id).toBe("magenta");
     expect(resolveMascotColor("b-sub-1", "aurora", false).id).toBe("blue");
-    expect(MASCOT_SHAPES.length).toBe(20);
+    expect(MASCOT_SHAPES.length).toBe(32);
     expect(new Set(MASCOT_SHAPES.map((s) => s.id)).size).toBe(MASCOT_SHAPES.length);
     expect(MASCOT_COLORS.length).toBe(11);
     // 没存造型的 Bot：新角色和它以前在最早 8 款里的造型一一对应

@@ -196,7 +196,7 @@ export function BotProfilePanel({
   };
 
   return (
-    <div className="sa-bot-profile">
+    <div className="sa-bot-profile flex flex-col gap-3 p-4">
       {studioOpen && (
         <AvatarStudioModal
           botId={bot.id}
@@ -215,15 +215,19 @@ export function BotProfilePanel({
       )}
 
       {switcherBots.length > 1 && (
-        <div className="sa-profile-switcher" role="tablist" aria-label="切换查看的 Bot">
+        <div className="mb-3 flex flex-wrap gap-1.5" role="tablist" aria-label="切换查看的 Bot">
           {switcherBots.map((item) => (
             <button
               key={item.id}
               type="button"
               role="tab"
-              className="sa-profile-pill"
               aria-selected={item.id === bot.id}
               onClick={() => setSelectedId(item.id)}
+              className={
+                item.id === bot.id
+                  ? "inline-flex items-center gap-1.5 rounded-full bg-primary/12 px-2.5 py-1 text-xs font-medium text-primary cursor-pointer"
+                  : "inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+              }
             >
               <BotMascot
                 id={item.id}
@@ -243,7 +247,7 @@ export function BotProfilePanel({
       )}
 
       {/* 顶部大形象展示区：眼睛跟着鼠标、放上去会笑，一键打开形象工作室 */}
-      <section className="sa-profile-hero">
+      <section className="mb-4 flex items-center gap-3.5 rounded-2xl border border-border/80 bg-muted/45 p-3.5">
         <BotMascot
           id={bot.id}
           name={bot.name}
@@ -253,29 +257,29 @@ export function BotProfilePanel({
           image={bot.avatar_image}
           state={signal?.mascotState ?? (bot.enabled ? "idle" : "sleeping")}
           activeTool={signal?.activeTool}
-          size={76}
+          size={68}
           gaze
           interactive
         />
-        <div className="sa-profile-hero-meta">
-          <div className="sa-profile-hero-title">
-            <h3>{bot.name}</h3>
-            {bot.is_master && <MasterStar />}
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex items-center gap-1.5">
+            <h3 className="truncate text-sm font-semibold text-foreground">{bot.name}</h3>
+            {bot.is_master && <MasterStar size={14} />}
           </div>
-          <p className="sa-profile-hero-sub">
+          <p className="text-xs text-muted-foreground">
             {bot.role ? `${bot.role} · ` : ""}{signal?.text ?? (bot.enabled ? "空闲" : "休眠")}
           </p>
-          <div className="sa-profile-hero-actions">
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              className="sa-button sa-button-quiet"
+              className="sa-button"
               onClick={() => setStudioOpen(true)}
             >
               定制形象
             </button>
             <button
               type="button"
-              className="sa-button sa-button-quiet"
+              className="sa-button sa-button-secondary"
               onClick={() => onOpenBotChat(bot)}
             >
               1v1 对话

@@ -1,7 +1,25 @@
 import type { PresenceState } from "./presence";
 import type { Bot } from "./types";
 
-/** Myriad 自己的立体角色（模型见 vendor/ds-bot-avatar/avatar/models.js），三分之四侧面。 */
+export type SinShapeId =
+  | "sin_pride"
+  | "sin_wrath"
+  | "sin_envy"
+  | "sin_greed"
+  | "sin_sloth"
+  | "sin_gluttony";
+
+export type VirtueShapeId =
+  | "virtue_humility"
+  | "virtue_patience"
+  | "virtue_kindness"
+  | "virtue_charity"
+  | "virtue_diligence"
+  | "virtue_temperance";
+
+export type ArchetypeShapeId = SinShapeId | VirtueShapeId;
+
+/** Myriad 自己的立体角色（经典 20 款 + 六宗罪 6 款 + 六美德 6 款）。 */
 export type MascotShapeId =
   | "ball"
   | "square"
@@ -22,7 +40,8 @@ export type MascotShapeId =
   | "chick"
   | "owl"
   | "jelly"
-  | "mushroom";
+  | "mushroom"
+  | ArchetypeShapeId;
 
 export type MascotColorId =
   | "black"
@@ -51,6 +70,10 @@ export type MascotState =
 export interface MascotShapeDef {
   id: MascotShapeId;
   label: string;
+  group?: "classic" | "sin" | "virtue";
+  subtitle?: string;
+  specialAction?: string;
+  defaultColor?: MascotColorId;
 }
 
 export interface MascotColorDef {
@@ -68,28 +91,56 @@ export interface MascotColorDef {
 }
 
 
-export const MASCOT_SHAPES: readonly MascotShapeDef[] = [
-  { id: "ball", label: "圆球" },
-  { id: "square", label: "方块" },
-  { id: "star", label: "五角星" },
-  { id: "triangle", label: "三角" },
-  { id: "hexagon", label: "六边形" },
-  { id: "drop", label: "水滴" },
-  { id: "pill", label: "胶囊" },
-  { id: "heart", label: "爱心" },
-  { id: "cloud", label: "云朵" },
-  { id: "gem", label: "菱形" },
-  { id: "moon", label: "月牙" },
-  { id: "plus", label: "十字" },
-  { id: "pebble", label: "鹅卵石" },
-  { id: "peanut", label: "花生" },
-  { id: "slime", label: "史莱姆" },
-  { id: "ghost", label: "幽灵" },
-  { id: "chick", label: "小鸡" },
-  { id: "owl", label: "猫头鹰" },
-  { id: "jelly", label: "水母" },
-  { id: "mushroom", label: "蘑菇" },
+export const CLASSIC_SHAPES: readonly MascotShapeDef[] = [
+  { id: "ball", label: "圆球", group: "classic" },
+  { id: "square", label: "方块", group: "classic" },
+  { id: "star", label: "五角星", group: "classic" },
+  { id: "triangle", label: "三角", group: "classic" },
+  { id: "hexagon", label: "六边形", group: "classic" },
+  { id: "drop", label: "水滴", group: "classic" },
+  { id: "pill", label: "胶囊", group: "classic" },
+  { id: "heart", label: "爱心", group: "classic" },
+  { id: "cloud", label: "云朵", group: "classic" },
+  { id: "gem", label: "菱形", group: "classic" },
+  { id: "moon", label: "月牙", group: "classic" },
+  { id: "plus", label: "十字", group: "classic" },
+  { id: "pebble", label: "鹅卵石", group: "classic" },
+  { id: "peanut", label: "花生", group: "classic" },
+  { id: "slime", label: "史莱姆", group: "classic" },
+  { id: "ghost", label: "幽灵", group: "classic" },
+  { id: "chick", label: "小鸡", group: "classic" },
+  { id: "owl", label: "猫头鹰", group: "classic" },
+  { id: "jelly", label: "水母", group: "classic" },
+  { id: "mushroom", label: "蘑菇", group: "classic" },
 ];
+
+export const SIN_SHAPES: readonly MascotShapeDef[] = [
+  { id: "sin_pride", label: "傲慢", group: "sin", subtitle: "冠冕王座", specialAction: "抬冠仰首 · 王权脉动", defaultColor: "yellow" },
+  { id: "sin_wrath", label: "暴怒", group: "sin", subtitle: "炽焰角魔", specialAction: "蓄力怒颤 · 焰角迸火", defaultColor: "red" },
+  { id: "sin_envy", label: "嫉妒", group: "sin", subtitle: "翡翠魅影", specialAction: "斜睨扫视 · 幽影摇曳", defaultColor: "green" },
+  { id: "sin_greed", label: "贪婪", group: "sin", subtitle: "晶钻聚宝", specialAction: "金晶聚拢 · 贪光闪烁", defaultColor: "orange" },
+  { id: "sin_sloth", label: "懒惰", group: "sin", subtitle: "慵懒云枕", specialAction: "慢拍揉扁 · 漂浮打盹", defaultColor: "violet" },
+  { id: "sin_gluttony", label: "暴食", group: "sin", subtitle: "星渊吞噬", specialAction: "弹性鼓胀 · 引力吞吐", defaultColor: "magenta" },
+];
+
+export const VIRTUE_SHAPES: readonly MascotShapeDef[] = [
+  { id: "virtue_humility", label: "谦逊", group: "virtue", subtitle: "晨露玉珠", specialAction: "优雅轻鞠 · 涟漪微漾", defaultColor: "cyan" },
+  { id: "virtue_patience", label: "耐心", group: "virtue", subtitle: "禅石沙漏", specialAction: "稳态缓浮 · 禅环公转", defaultColor: "gray" },
+  { id: "virtue_kindness", label: "仁慈", group: "virtue", subtitle: "暖阳心翼", specialAction: "羽翼轻扇 · 暖光舒展", defaultColor: "orange" },
+  { id: "virtue_charity", label: "慷慨", group: "virtue", subtitle: "星礼光匣", specialAction: "微跃绽星 · 礼光播撒", defaultColor: "blue" },
+  { id: "virtue_diligence", label: "勤勉", group: "virtue", subtitle: "星核齿轮", specialAction: "光环疾转 · 充能微振", defaultColor: "blue" },
+  { id: "virtue_temperance", label: "节制", group: "virtue", subtitle: "平衡棱镜", specialAction: "钟摆微荡 · 清辉扫光", defaultColor: "cyan" },
+];
+
+export const MASCOT_SHAPES: readonly MascotShapeDef[] = [
+  ...CLASSIC_SHAPES,
+  ...SIN_SHAPES,
+  ...VIRTUE_SHAPES,
+];
+
+export function isArchetypeShape(id: string): id is ArchetypeShapeId {
+  return id.startsWith("sin_") || id.startsWith("virtue_");
+}
 
 export const MASCOT_COLORS: readonly MascotColorDef[] = [
   {

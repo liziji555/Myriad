@@ -555,3 +555,323 @@
 .sa-dsmark[data-poke] {
   cursor: pointer;
 }
+
+/* ---------- 六宗罪 & 六美德 3D 立体角色与 12 套专属特殊动作 ---------- */
+.sa-arch-mascot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sa-arch-rig {
+  transform-origin: 50px 58px;
+  animation: sa-arch-breathe 3.4s ease-in-out infinite;
+}
+
+.sa-arch-ground {
+  transform-origin: 50px 91px;
+  animation: sa-arch-ground-breathe 3.4s ease-in-out infinite;
+}
+
+/* 基础 9 大状态动作（与现有基本动作一致） */
+.sa-arch-mascot[data-state="thinking"] .sa-arch-rig {
+  animation: sa-arch-think 1.3s ease-in-out infinite;
+}
+.sa-arch-mascot[data-state="searching"] .sa-arch-rig {
+  animation: sa-arch-search 1.6s ease-in-out infinite;
+}
+.sa-arch-mascot[data-state="working"] .sa-arch-rig {
+  animation: sa-arch-work 0.9s ease-in-out infinite;
+}
+.sa-arch-mascot[data-state="sending"] .sa-arch-rig {
+  animation: sa-arch-send 1.2s ease-in-out infinite;
+}
+.sa-arch-mascot[data-state="waiting"] .sa-arch-rig {
+  animation: sa-arch-wait 1.5s ease-in-out infinite;
+}
+.sa-arch-mascot[data-state="done"] .sa-arch-rig {
+  animation: sa-arch-done 1.1s ease-in-out infinite;
+}
+.sa-arch-mascot[data-state="error"] .sa-arch-rig {
+  animation: sa-arch-error 0.55s ease-in-out infinite;
+}
+.sa-arch-mascot[data-state="sleeping"] .sa-arch-rig,
+.sa-arch-mascot[data-state="sleeping"] .sa-arch-acc,
+.sa-arch-mascot[data-state="sleeping"] .sa-arch-ground {
+  animation: none !important;
+  opacity: 0.72;
+}
+
+/* 1. 傲慢 Pride：抬冠仰首 + 王权脉动 */
+.sa-arch-crown {
+  transform-origin: 50px 18px;
+  animation: sa-sin-pride-crown 2.8s ease-in-out infinite;
+}
+.sa-arch-mascot[data-archetype="sin_pride"][data-burst="true"] .sa-arch-rig {
+  animation: sa-sin-pride-burst 0.95s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 2. 暴怒 Wrath：蓄力怒颤 + 焰角迸火 */
+.sa-arch-spark {
+  transform-origin: center;
+  animation: sa-sin-wrath-spark 1.4s ease-out infinite;
+}
+.sa-arch-spark-2 {
+  animation-delay: 0.55s;
+}
+.sa-arch-mascot[data-archetype="sin_wrath"][data-burst="true"] .sa-arch-rig {
+  animation: sa-sin-wrath-burst 0.7s ease-in-out;
+}
+
+/* 3. 嫉妒 Envy：斜睨扫视 + 幽影摇曳 */
+.sa-arch-ears {
+  transform-origin: 50px 26px;
+  animation: sa-sin-envy-sway 3.2s ease-in-out infinite;
+}
+.sa-arch-mascot[data-archetype="sin_envy"][data-burst="true"] .sa-arch-rig {
+  animation: sa-sin-envy-burst 0.9s ease-in-out;
+}
+
+/* 4. 贪婪 Greed：金晶聚拢 + 贪光闪烁 */
+.sa-arch-gems {
+  transform-origin: 50px 50px;
+  animation: sa-sin-greed-orbit 3.6s ease-in-out infinite;
+}
+.sa-arch-mascot[data-archetype="sin_greed"][data-burst="true"] .sa-arch-gems {
+  animation: sa-sin-greed-burst 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 5. 懒惰 Sloth：慢拍揉扁 + 漂浮打盹 */
+.sa-arch-mascot[data-archetype="sin_sloth"][data-state="idle"] .sa-arch-rig {
+  animation: sa-sin-sloth-sink 4.8s ease-in-out infinite;
+}
+.sa-arch-zzz {
+  animation: sa-sin-sloth-zzz 3.2s ease-in-out infinite;
+}
+.sa-arch-mascot[data-archetype="sin_sloth"][data-burst="true"] .sa-arch-rig {
+  animation: sa-sin-sloth-burst 1s ease-in-out;
+}
+
+/* 6. 暴食 Gluttony：弹性鼓胀 + 引力吞吐 */
+.sa-arch-vortex {
+  transform-origin: 50px 56px;
+  animation: sa-sin-gluttony-vortex 4s linear infinite;
+}
+.sa-arch-mascot[data-archetype="sin_gluttony"][data-burst="true"] .sa-arch-body {
+  transform-origin: 50px 56px;
+  animation: sa-sin-gluttony-burst 0.9s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* 7. 谦逊 Humility：优雅轻鞠 + 涟漪微漾 */
+.sa-arch-ripple {
+  transform-origin: 50px 88px;
+  animation: sa-virtue-humility-ripple 3s ease-out infinite;
+}
+.sa-arch-mascot[data-archetype="virtue_humility"][data-burst="true"] .sa-arch-rig {
+  animation: sa-virtue-humility-bow 0.95s ease-in-out;
+}
+
+/* 8. 耐心 Patience：稳态缓浮 + 禅环公转 */
+.sa-arch-halo {
+  transform-origin: 50px 14px;
+  animation: sa-virtue-patience-halo 4.4s ease-in-out infinite;
+}
+.sa-arch-mascot[data-archetype="virtue_patience"][data-burst="true"] .sa-arch-rig {
+  animation: sa-virtue-patience-burst 1s ease-in-out;
+}
+
+/* 9. 仁慈 Kindness：羽翼轻扇 + 暖光舒展 */
+.sa-arch-wing-l {
+  transform-origin: 22px 54px;
+  animation: sa-virtue-wing-l 2.2s ease-in-out infinite;
+}
+.sa-arch-wing-r {
+  transform-origin: 78px 54px;
+  animation: sa-virtue-wing-r 2.2s ease-in-out infinite;
+}
+.sa-arch-mascot[data-archetype="virtue_kindness"][data-burst="true"] .sa-arch-rig {
+  animation: sa-virtue-kindness-burst 0.9s ease-in-out;
+}
+
+/* 10. 慷慨 Charity：微跃绽星 + 礼光播撒 */
+.sa-arch-starburst {
+  transform-origin: 50px 16px;
+  animation: sa-virtue-charity-star 2.6s ease-in-out infinite;
+}
+.sa-arch-mascot[data-archetype="virtue_charity"][data-burst="true"] .sa-arch-rig {
+  animation: sa-virtue-charity-burst 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 11. 勤勉 Diligence：光环疾转 + 充能微振 */
+.sa-arch-gear {
+  transform-origin: 50px 50px;
+  animation: sa-virtue-diligence-spin 6s linear infinite;
+}
+.sa-arch-mascot[data-archetype="virtue_diligence"][data-burst="true"] .sa-arch-gear {
+  animation: sa-virtue-diligence-spin 0.8s linear infinite;
+}
+.sa-arch-mascot[data-archetype="virtue_diligence"][data-burst="true"] .sa-arch-rig {
+  animation: sa-arch-work 0.35s ease-in-out 2;
+}
+
+/* 12. 节制 Temperance：钟摆微荡 + 清辉扫光 */
+.sa-arch-scales {
+  transform-origin: 50px 22px;
+  animation: sa-virtue-temperance-tilt 3.4s ease-in-out infinite;
+}
+.sa-arch-mascot[data-archetype="virtue_temperance"][data-burst="true"] .sa-arch-scales {
+  animation: sa-virtue-temperance-burst 0.95s ease-in-out;
+}
+
+@keyframes sa-arch-breathe {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-3.5px) scale(1.015, 0.988); }
+}
+@keyframes sa-arch-ground-breathe {
+  0%, 100% { transform: scaleX(1); opacity: 0.9; }
+  50% { transform: scaleX(0.88); opacity: 0.65; }
+}
+@keyframes sa-arch-think {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-5px) rotate(-3.5deg); }
+}
+@keyframes sa-arch-search {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  25% { transform: translateX(-4px) rotate(-6deg); }
+  75% { transform: translateX(4px) rotate(6deg); }
+}
+@keyframes sa-arch-work {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-4px) scale(1.04, 0.95); }
+}
+@keyframes sa-arch-send {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  50% { transform: translate(4px, -4px) rotate(8deg); }
+}
+@keyframes sa-arch-wait {
+  0%, 70%, 100% { transform: translateY(0); }
+  85% { transform: translateY(-6px); }
+}
+@keyframes sa-arch-done {
+  0%, 100% { transform: translateY(0) scale(1); }
+  40% { transform: translateY(-8px) scale(1.06, 0.95); }
+}
+@keyframes sa-arch-error {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px) rotate(-4deg); }
+  75% { transform: translateX(4px) rotate(4deg); }
+}
+
+@keyframes sa-sin-pride-crown {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-3.5px) rotate(-2deg); }
+}
+@keyframes sa-sin-pride-burst {
+  0% { transform: translateY(0) scale(1); }
+  35% { transform: translateY(-9px) scale(1.08) rotate(-5deg); }
+  100% { transform: translateY(0) scale(1); }
+}
+@keyframes sa-sin-wrath-spark {
+  0% { transform: translateY(4px) scale(0.5); opacity: 0; }
+  45% { opacity: 1; }
+  100% { transform: translateY(-10px) scale(1.1); opacity: 0; }
+}
+@keyframes sa-sin-wrath-burst {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  20% { transform: translate(-4px, -2px) scale(1.08); }
+  40% { transform: translate(4px, -4px) scale(1.1); }
+  60% { transform: translate(-3px, -2px) scale(1.06); }
+  80% { transform: translate(2px, 0) scale(1.02); }
+}
+@keyframes sa-sin-envy-sway {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-4deg); }
+}
+@keyframes sa-sin-envy-burst {
+  0%, 100% { transform: translateX(0) skewX(0deg); }
+  30% { transform: translateX(-5px) skewX(-7deg); }
+  65% { transform: translateX(5px) skewX(6deg); }
+}
+@keyframes sa-sin-greed-orbit {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-3px) scale(1.04); }
+}
+@keyframes sa-sin-greed-burst {
+  0% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(0.84) rotate(180deg); }
+  100% { transform: scale(1) rotate(360deg); }
+}
+@keyframes sa-sin-sloth-sink {
+  0%, 100% { transform: translateY(1px) scale(1.03, 0.96); }
+  50% { transform: translateY(-1.5px) scale(0.99, 1.01); }
+}
+@keyframes sa-sin-sloth-zzz {
+  0%, 100% { transform: translate(0, 2px); opacity: 0.35; }
+  50% { transform: translate(3px, -4px); opacity: 0.95; }
+}
+@keyframes sa-sin-sloth-burst {
+  0%, 100% { transform: scale(1, 1); }
+  45% { transform: translateY(5px) scale(1.16, 0.82); }
+}
+@keyframes sa-sin-gluttony-vortex {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes sa-sin-gluttony-burst {
+  0%, 100% { transform: scale(1, 1); }
+  40% { transform: scale(1.18, 1.14); }
+  72% { transform: scale(0.92, 0.95); }
+}
+@keyframes sa-virtue-humility-ripple {
+  0% { transform: scale(0.82); opacity: 0.6; }
+  100% { transform: scale(1.24); opacity: 0; }
+}
+@keyframes sa-virtue-humility-bow {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  45% { transform: translateY(5px) rotate(10deg) scale(0.98, 0.94); }
+}
+@keyframes sa-virtue-patience-halo {
+  0%, 100% { transform: translateY(0) scaleX(1); opacity: 0.85; }
+  50% { transform: translateY(-2.5px) scaleX(1.08); opacity: 1; }
+}
+@keyframes sa-virtue-patience-burst {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+@keyframes sa-virtue-wing-l {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-16deg); }
+}
+@keyframes sa-virtue-wing-r {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(16deg); }
+}
+@keyframes sa-virtue-kindness-burst {
+  0%, 100% { transform: translateY(0) scale(1); }
+  40% { transform: translateY(-8px) scale(1.06); }
+}
+@keyframes sa-virtue-charity-star {
+  0%, 100% { transform: translateY(0) scale(0.92); opacity: 0.85; }
+  50% { transform: translateY(-3px) scale(1.12); opacity: 1; }
+}
+@keyframes sa-virtue-charity-burst {
+  0%, 100% { transform: translateY(0) scale(1); }
+  45% { transform: translateY(-9px) scale(1.09); }
+}
+@keyframes sa-virtue-diligence-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes sa-virtue-temperance-tilt {
+  0%, 100% { transform: rotate(-5deg); }
+  50% { transform: rotate(5deg); }
+}
+@keyframes sa-virtue-temperance-burst {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(-16deg); }
+  75% { transform: rotate(16deg); }
+  100% { transform: rotate(0deg); }
+}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
+  isArchetypeShape,
   mascotStateFromPresence,
   mascotTimingFor,
   resolveMascotColor,
@@ -8,6 +9,7 @@ import {
 } from "../api/mascotShapes";
 import type { PresenceState } from "../api/presence";
 import type { Bot } from "../api/types";
+import { ArchetypeMascot } from "./ArchetypeMascot";
 import { DsMark } from "./DsMark";
 import "../styles/mascot.css";
 
@@ -27,6 +29,8 @@ export interface BotMascotProps {
   interactive?: boolean;
   /** 是否在右下角显示状态角标或右上角显示主 Bot 金星。 */
   showBadge?: boolean;
+  /** 手动触发一次六宗罪/六美德专属特殊动作。 */
+  burstTick?: number;
   className?: string;
 }
 
@@ -47,6 +51,7 @@ export function BotMascot({
   gaze,
   interactive = true,
   showBadge = true,
+  burstTick = 0,
   className,
 }: BotMascotProps) {
   const rootRef = useRef<HTMLSpanElement>(null);
@@ -77,7 +82,8 @@ export function BotMascot({
 
   const canonicalState = mascotStateFromPresence(state, activeTool);
   const shapeDef = resolveMascotShape(id, shape, isMaster);
-  const colorDef = resolveMascotColor(id, color, isMaster);
+  const useArchetype = isArchetypeShape(shapeDef.id);
+  const colorDef = resolveMascotColor(id, color, isMaster && !useArchetype);
   const timing = mascotTimingFor(id);
 
   const awake = canonicalState !== "sleeping";
@@ -124,6 +130,18 @@ export function BotMascot({
     >
       {image ? (
         <img className="sa-mascot-photo" src={image} alt={name} draggable={false} />
+      ) : useArchetype && isArchetypeShape(shapeDef.id) ? (
+        <ArchetypeMascot
+          shape={shapeDef.id}
+          color={colorDef}
+          size={size}
+          state={canonicalState}
+          dark={isDark}
+          follow={tracking}
+          interactive={playful}
+          happy={happy}
+          burstTick={burstTick}
+        />
       ) : (
         <DsMark
           seed={id}
@@ -184,12 +202,15 @@ export function RoomMascotCollage({
   );
 }
 
-/** 主 Bot 头像右下角的星标。 */
-export function MasterStar({ className }: { className?: string }) {
+/** 主 Bot 标识星标（固定 14px，防止无样式表时撑满容器）。 */
+export function MasterStar({ className, size = 14 }: { className?: string; size?: number }) {
   return (
     <svg
-      className={className ? `sa-master-star ${className}` : "sa-master-star"}
+      width={size}
+      height={size}
+      className={className ? `sa-master-star inline-block shrink-0 text-amber-500 ${className}` : "sa-master-star inline-block shrink-0 text-amber-500"}
       viewBox="0 0 24 24"
+      fill="currentColor"
       role="img"
       aria-label="主 Bot"
     >
