@@ -1,0 +1,529 @@
+@import "tailwindcss";
+
+/*
+ * Myriad 全新重构样式系统（单文件零冗余 · DeepSeek Harness 风格蓝灰中性分层）
+ * - 彻底移除 7,113 行历史 app.css，所有组件统一基于 Tailwind CSS v4 + 语义变量构建；
+ * - 支持 Paper（浅色）、Obsidian（深色）、Slate（冷灰）及双色实时 DIY 主题；
+ * - 仅在浮层菜单/弹窗使用轻量化毛玻璃与 GPU 加速微动效，主界面零卡顿、零布局跳动。
+ */
+:root {
+  color-scheme: light dark;
+  --radius: 0.625rem;
+
+  /* 浅色默认：Paper（DeepSeek 风格蓝灰中性浅色） */
+  --sa-bg: #ffffff;
+  --sa-bg-side: #f7f8fa;
+  --sa-bg-raised: #ffffff;
+  --sa-bg-subtle: #f2f4f8;
+  --sa-fg: #181a20;
+  --sa-accent: #4176e6;
+  --sa-on-accent: #ffffff;
+  --sa-ok: #16a34a;
+  --sa-warn: #d97706;
+  --sa-danger: #dc2626;
+  --sa-handoff: #7c3aed;
+  --sa-focus-curve: #0d9488;
+  --sa-fg-muted: color-mix(in srgb, var(--sa-fg) 58%, transparent);
+  --sa-fg-faint: color-mix(in srgb, var(--sa-fg) 40%, transparent);
+  --sa-border: color-mix(in srgb, var(--sa-fg) 9%, transparent);
+  --sa-border-strong: color-mix(in srgb, var(--sa-fg) 16%, transparent);
+  --sa-hover: color-mix(in srgb, var(--sa-fg) 5.5%, transparent);
+  --sa-active: color-mix(in srgb, var(--sa-accent) 12%, transparent);
+  --sa-menu-surface: rgb(252 253 254 / 92%);
+  --sa-shadow: 0 1px 3px rgb(15 23 42 / 5%), 0 6px 20px rgb(15 23 42 / 6%);
+  --sa-shadow-prominent: 0 14px 40px rgb(15 23 42 / 14%), 0 2px 8px rgb(15 23 42 / 6%);
+  --sa-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --sa-avatar-mix: 16%;
+
+  /* Tailwind v4 / shadcn 语义映射 */
+  --background: var(--sa-bg);
+  --foreground: var(--sa-fg);
+  --card: var(--sa-bg-raised);
+  --card-foreground: var(--sa-fg);
+  --popover: var(--sa-bg-raised);
+  --popover-foreground: var(--sa-fg);
+  --primary: var(--sa-accent);
+  --primary-foreground: var(--sa-on-accent);
+  --secondary: var(--sa-bg-side);
+  --secondary-foreground: var(--sa-fg);
+  --muted: var(--sa-bg-subtle);
+  --muted-foreground: var(--sa-fg-muted);
+  --accent: var(--sa-hover);
+  --accent-foreground: var(--sa-fg);
+  --destructive: var(--sa-danger);
+  --destructive-foreground: #ffffff;
+  --border: var(--sa-border);
+  --input: var(--sa-border-strong);
+  --ring: var(--sa-accent);
+}
+
+:root[data-theme="paper"],
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="obsidian"],
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --sa-bg: #151517;
+  --sa-bg-side: #1b1b1e;
+  --sa-bg-raised: #222327;
+  --sa-bg-subtle: #28292e;
+  --sa-fg: #f1f3f7;
+  --sa-accent: #5686fe;
+  --sa-on-accent: #ffffff;
+  --sa-ok: #22c55e;
+  --sa-warn: #f59e0b;
+  --sa-danger: #f25a5a;
+  --sa-handoff: #a78bfa;
+  --sa-focus-curve: #2dd4bf;
+  --sa-menu-surface: rgb(36 37 42 / 92%);
+  --sa-shadow: 0 2px 10px rgb(0 0 0 / 28%), 0 10px 28px rgb(0 0 0 / 22%);
+  --sa-shadow-prominent: 0 18px 48px rgb(0 0 0 / 52%), 0 4px 12px rgb(0 0 0 / 28%);
+  --sa-avatar-mix: 22%;
+}
+
+:root[data-theme="slate"] {
+  color-scheme: dark;
+  --sa-bg: #12161e;
+  --sa-bg-side: #171c26;
+  --sa-bg-raised: #1e2431;
+  --sa-bg-subtle: #252c3b;
+  --sa-fg: #e7edf6;
+  --sa-accent: #2dd4bf;
+  --sa-on-accent: #091312;
+  --sa-ok: #34d399;
+  --sa-warn: #fbbf24;
+  --sa-danger: #f87171;
+  --sa-handoff: #a78bfa;
+  --sa-focus-curve: #2dd4bf;
+  --sa-menu-surface: rgb(28 34 46 / 92%);
+  --sa-shadow: 0 2px 10px rgb(0 0 0 / 32%), 0 10px 28px rgb(0 0 0 / 26%);
+  --sa-shadow-prominent: 0 18px 48px rgb(0 0 0 / 54%), 0 4px 12px rgb(0 0 0 / 30%);
+  --sa-avatar-mix: 22%;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="paper"]):not([data-theme="light"]):not([data-theme="slate"]) {
+    color-scheme: dark;
+    --sa-bg: #151517;
+    --sa-bg-side: #1b1b1e;
+    --sa-bg-raised: #222327;
+    --sa-bg-subtle: #28292e;
+    --sa-fg: #f1f3f7;
+    --sa-accent: #5686fe;
+    --sa-on-accent: #ffffff;
+    --sa-ok: #22c55e;
+    --sa-warn: #f59e0b;
+    --sa-danger: #f25a5a;
+    --sa-handoff: #a78bfa;
+    --sa-focus-curve: #2dd4bf;
+    --sa-menu-surface: rgb(36 37 42 / 92%);
+    --sa-shadow: 0 2px 10px rgb(0 0 0 / 28%), 0 10px 28px rgb(0 0 0 / 22%);
+    --sa-shadow-prominent: 0 18px 48px rgb(0 0 0 / 52%), 0 4px 12px rgb(0 0 0 / 28%);
+    --sa-avatar-mix: 22%;
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 13.5px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    text-autospace: normal;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+}
+
+/* 5px 精致自适应滚动条 */
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--sa-fg) 16%, transparent);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--sa-fg) 30%, transparent);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--sa-fg) 18%, transparent) transparent;
+  }
+}
+
+/* 统一 GPU 加速丝滑动效 */
+@keyframes sa-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes sa-modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes sa-menu-up {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes sa-menu-down {
+  from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes sa-panel-slide {
+  from { opacity: 0; transform: translateX(10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.sa-backdrop-animate {
+  animation: sa-backdrop-in 150ms var(--sa-ease-out) both;
+  backdrop-filter: blur(4px);
+}
+
+.sa-modal-animate {
+  animation: sa-modal-in 190ms var(--sa-ease-out) both;
+  box-shadow: var(--sa-shadow-prominent);
+}
+
+.sa-menu-up {
+  background: var(--sa-menu-surface);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: var(--sa-shadow-prominent);
+  transform-origin: bottom center;
+  animation: sa-menu-up 150ms var(--sa-ease-out) both;
+}
+
+.sa-menu-down {
+  background: var(--sa-menu-surface);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: var(--sa-shadow-prominent);
+  transform-origin: top left;
+  animation: sa-menu-down 150ms var(--sa-ease-out) both;
+}
+
+.sa-panel-slide {
+  animation: sa-panel-slide 180ms var(--sa-ease-out) both;
+}
+
+/* CSS Grid 平滑高度折叠容器（零布局跳动） */
+.sa-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 210ms var(--sa-ease-out), opacity 170ms ease;
+}
+
+.sa-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.sa-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sa-backdrop-animate,
+  .sa-modal-animate,
+  .sa-menu-up,
+  .sa-menu-down,
+  .sa-panel-slide {
+    animation: none !important;
+  }
+  .sa-collapse {
+    transition: none !important;
+  }
+}
+
+/* ─── 次级抽屉面板与形象/连接弹窗统一视觉底座（零冗余，复用同一套蓝灰令牌） ─── */
+@layer components {
+  .sa-palette-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgb(0 0 0 / 42%);
+  }
+
+  .sa-connect-panel,
+  .sa-studio-modal {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 500px;
+    max-height: 86vh;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: var(--sa-shadow-prominent);
+  }
+
+  .sa-connect-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .sa-connect-head h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .sa-connect-body,
+  .sa-studio-body,
+  .sa-panel-section,
+  .sa-panel-scroll {
+    padding: 14px 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .sa-panel-empty,
+  .sa-panel-note,
+  .sa-muted,
+  .sa-row-meta {
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+
+  .sa-panel-empty {
+    padding: 28px 16px;
+    text-align: center;
+  }
+
+  .sa-panel-error,
+  .sa-error {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--destructive) 30%, transparent);
+    background: color-mix(in srgb, var(--destructive) 10%, transparent);
+    color: var(--destructive);
+    font-size: 12px;
+  }
+
+  .sa-list,
+  .sa-card-list,
+  .sa-plugin-list,
+  .sa-member-list,
+  .sa-file-list,
+  .sa-task-list,
+  .sa-routine-list {
+    list-style: none;
+    margin: 0;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .sa-card,
+  .sa-plugin-card,
+  .sa-member-card,
+  .sa-task-card,
+  .sa-file-row,
+  .sa-routine-card,
+  .sa-profile-card,
+  .sa-org-card {
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .sa-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .sa-field label,
+  .sa-field > span {
+    font-weight: 500;
+    color: var(--foreground);
+  }
+
+  .sa-input,
+  .sa-textarea,
+  .sa-select,
+  .sa-field input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+  .sa-field textarea,
+  .sa-field select {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--input);
+    background: var(--background);
+    color: var(--foreground);
+    font-size: 12px;
+    outline: none;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .sa-input:focus,
+  .sa-textarea:focus,
+  .sa-select:focus,
+  .sa-field input:focus,
+  .sa-field textarea:focus,
+  .sa-field select:focus {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 18%, transparent);
+  }
+
+  .sa-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 140ms ease, background-color 140ms ease;
+  }
+
+  .sa-button:hover:not(:disabled) {
+    opacity: 0.92;
+  }
+
+  .sa-button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .sa-button-ghost,
+  .sa-button-secondary {
+    background: var(--secondary);
+    color: var(--foreground);
+  }
+
+  .sa-button-danger {
+    background: color-mix(in srgb, var(--destructive) 12%, transparent);
+    border-color: color-mix(in srgb, var(--destructive) 30%, transparent);
+    color: var(--destructive);
+  }
+
+  .sa-link {
+    background: none;
+    border: 0;
+    padding: 2px 6px;
+    border-radius: 6px;
+    color: var(--primary);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .sa-link:hover {
+    background: var(--sa-active);
+  }
+
+  .sa-tag,
+  .sa-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 11px;
+  }
+
+  .sa-studio-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 16px;
+    background: var(--muted);
+  }
+
+  .sa-studio-states,
+  .sa-studio-tabs,
+  .sa-studio-grid,
+  .sa-studio-colors,
+  .sa-studio-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .sa-studio-actions {
+    justify-content: flex-end;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border);
+  }
+}

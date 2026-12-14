@@ -69,47 +69,47 @@ export function StageBar({
     statusRow && statusText ? (
       <button
         type="button"
-        className="sa-island-status"
-        data-state={statusRow.state}
         disabled={!(statusRow.messageId || statusRow.taskId)}
         title={statusText}
         aria-label={`现场：${presenceSummary(presence)}`}
         onClick={() => onPick(statusRow)}
+        className={cn(
+          "max-w-[260px] truncate rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer disabled:cursor-default",
+          waiting.length > 0
+            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            : "bg-primary/10 text-primary hover:bg-primary/15",
+        )}
       >
         {statusText}
       </button>
     ) : null;
 
   return (
-    <header className="sa-stage">
-      {!docked ? (
-        <button
-          type="button"
-          className="sa-stage-room"
-          aria-expanded={roomsOpen}
-          title="展开侧栏"
-          onClick={onToggleRooms}
-        >
-          <BrandMark />
-          <span className="sa-brand">Myriad</span>
-          <span className="sa-stage-sep" aria-hidden="true">
-            /
-          </span>
-          <h1 className="sa-room-title">{room?.name ?? "Myriad"}</h1>
-          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-        </button>
-      ) : null}
-
-      {!docked ? (
-        statusButton
-      ) : (
-        <div className="sa-island">
+    <header className="sa-stage flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-background/95 px-3.5 select-none">
+      <div className="flex min-w-0 items-center gap-2">
+        {!docked ? (
           <button
             type="button"
-            className="sa-island-pill"
-            data-alert={waiting.length > 0 || undefined}
+            aria-expanded={roomsOpen}
+            title="展开侧栏"
+            onClick={onToggleRooms}
+            className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-accent cursor-pointer"
+          >
+            <BrandMark />
+            <span className="text-xs font-semibold tracking-tight text-foreground">Myriad</span>
+            <span className="text-muted-foreground/50" aria-hidden="true">/</span>
+            <h1 className="truncate text-[13px] font-medium text-foreground">{room?.name ?? "Myriad"}</h1>
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="button"
             title={singleBot ? `查看 ${singleBot.name} 档案` : `查看 ${members.length} 位成员`}
             onClick={onOpenIdentity}
+            className={cn(
+              "flex min-w-0 items-center gap-2 rounded-full border border-transparent px-2.5 py-1 transition-colors hover:bg-accent cursor-pointer",
+              waiting.length > 0 && "border-amber-500/40 bg-amber-500/5",
+            )}
           >
             {singleBot ? (
               <BotMascot
@@ -126,33 +126,41 @@ export function StageBar({
             ) : members.length >= 2 ? (
               <RoomMascotCollage members={members} size={22} />
             ) : null}
-            <h1 className="sa-room-title">{singleBot?.name ?? room?.name ?? "Myriad"}</h1>
+            <h1 className="truncate text-[13.5px] font-semibold tracking-tight text-foreground">
+              {singleBot?.name ?? room?.name ?? "Myriad"}
+            </h1>
             {members.length >= 2 && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" aria-label={`${members.length} 个成员`}>
+              <span className="inline-flex items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
                 <Users className="h-3 w-3" />
                 {members.length}
               </span>
             )}
             {waiting.length > 0 && (
-              <Badge variant="destructive" className="ml-1">
+              <Badge variant="destructive" className="ml-0.5">
                 {waiting.length} 待批
               </Badge>
             )}
           </button>
-          {statusButton}
-        </div>
-      )}
+        )}
+        {statusButton}
+      </div>
 
-      <div className="sa-stage-actions">
+      <div className="flex shrink-0 items-center gap-1.5">
         {!connected && (
           <Badge variant="destructive" role="status">
             重连中…
           </Badge>
         )}
-        <Button variant="outline" size="xs" className="gap-2 text-muted-foreground" onClick={onOpenPalette} title="命令面板">
+        <Button
+          variant="outline"
+          size="xs"
+          className="h-7.5 gap-2 rounded-full border-border/80 bg-muted/40 px-2.5 text-muted-foreground hover:text-foreground"
+          onClick={onOpenPalette}
+          title="命令面板"
+        >
           <Search className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">搜索</span>
-          <kbd className="rounded border border-border bg-muted px-1 font-mono text-[10px]">
+          <kbd className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
             {mac ? "⌘K" : "Ctrl K"}
           </kbd>
         </Button>
@@ -160,6 +168,7 @@ export function StageBar({
           <Button
             variant={pendingTasks > 0 ? "default" : "ghost"}
             size="xs"
+            className="h-7.5 rounded-full px-2.5"
             onClick={onShowTasks}
             title="房间任务"
           >
@@ -171,6 +180,7 @@ export function StageBar({
         <Button
           variant="ghost"
           size="icon"
+          className="rounded-full"
           title={`主题：${THEME_LABEL[theme]}`}
           aria-label={`切换主题：${THEME_LABEL[theme]}`}
           onClick={onCycleTheme}
@@ -181,10 +191,10 @@ export function StageBar({
           <Button
             variant="ghost"
             size="icon"
-            className={cn(trajectoryShown && "bg-accent text-foreground")}
-            aria-label={trajectoryShown ? "收起轨迹" : "显示轨迹"}
+            className={cn("rounded-full", trajectoryShown && "bg-primary/12 text-primary")}
+            aria-label={trajectoryShown ? "收起右侧面板" : "打开右侧面板"}
             aria-pressed={trajectoryShown}
-            title={trajectoryShown ? "收起右侧轨迹" : "显示右侧轨迹"}
+            title={trajectoryShown ? "收起右侧面板" : "打开右侧面板"}
             onClick={onToggleTrajectory}
           >
             <PanelRight className="h-3.5 w-3.5" />

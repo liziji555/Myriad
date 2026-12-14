@@ -81,18 +81,22 @@ export function WindowControls() {
 
   if (!invoke || !owned) return null;
   return (
-    <div className="sa-window-controls">
+    <div className="ml-1 flex shrink-0 items-center">
       {BUTTONS.map(({ action, label, path }) => (
         <button
           key={action}
           type="button"
-          className="sa-window-button"
           data-action={action}
           title={label}
           aria-label={label}
+          className={
+            action === "close"
+              ? "inline-flex h-8 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground cursor-pointer"
+              : "inline-flex h-8 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+          }
           onClick={() => void invoke("window_chrome", { action }).catch(() => {})}
         >
-          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
             <path d={path} />
           </svg>
         </button>
